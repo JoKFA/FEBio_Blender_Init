@@ -9,7 +9,8 @@
 | 文件 | 是什么 |
 |---|---|
 | `outline.md` | 大纲和写作计划（中文）：每一节写什么、证据在哪、配什么图，投稿前要解决的问题，候选参考文献 |
-| `paper.md` | 论文正文，**用英文写**。开头的 YAML 写标题、作者、摘要、参考文献文件；正文按 [大纲](outline.md) 第 2 节的章节排 |
+| `paper.cn.md` | 论文的**中文工作稿**，给项目内部讨论用：结构和 `paper.md` 相同，已经按大纲写成了文字，缺的地方标着 `TODO`。改数字时两份稿子一起改 |
+| `paper.md` | 论文正文，**用英文写**，投稿用这一份。开头的 YAML 写标题、作者、摘要、参考文献文件；正文按 [大纲](outline.md) 第 2 节的章节排 |
 | `references.bib` | 参考文献，BibTeX 格式。条目来自 [大纲](outline.md) 第 4 节。`keywords` 字段写 `verified` 的已在网上核对过，写 `unverified` 的是按记忆列出的，卷期页码在投稿前要逐条核对 |
 | `figures/` | 论文的图。现在只有一个清单（`figures/README.md`），图做好以后放在这里 |
 
@@ -34,13 +35,19 @@
 pandoc paper.md --citeproc -o paper.pdf
 ```
 
+中文稿要用支持中文的 LaTeX 引擎 XeLaTeX（字体在 `paper.cn.md` 开头的 `CJKmainfont` 里设，默认是 Windows 自带的微软雅黑）：
+
+```bash
+pandoc paper.cn.md --citeproc --pdf-engine=xelatex -o paper.cn.pdf
+```
+
 用 `pandoc-crossref` 时：
 
 ```bash
 pandoc paper.md --filter pandoc-crossref --citeproc -o paper.pdf
 ```
 
-生成的 `paper.pdf` 不提交（它是可以随时重新生成的文件）。**投稿时**多半要套期刊的 LaTeX 模板：先用 `pandoc paper.md -o paper.tex` 转成 LaTeX，再放进模板里做最后的排版。投哪个期刊还没定（[大纲](outline.md) 第 3.2 节）。
+两份稿子里的"第 [@sec:…] 节"这类章节引用要用 `pandoc-crossref` 才会变成编号。生成的 `paper.pdf`、`paper.cn.pdf` 不提交（它是可以随时重新生成的文件）。**投稿时**多半要套期刊的 LaTeX 模板：先用 `pandoc paper.md -o paper.tex` 转成 LaTeX，再放进模板里做最后的排版。投哪个期刊还没定（[大纲](outline.md) 第 3.2 节）。
 
 ## 保密
 
