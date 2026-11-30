@@ -16,7 +16,7 @@
 
 ### 2.1 现状（Situation）
 
-**Ziva 是什么、从哪来**（第 9 节 R37–R39，写作前再核对一遍）：
+**Ziva 是什么、从哪来**（第 8 节 R37–R39，写作前再核对一遍）：
 
 - 2015 年在温哥华成立的 Ziva Dynamics 开发，核心是基于有限元的肌肉和软组织仿真；主要产品 Ziva VFX 是 Maya 的插件，2017 年公开发布，用在影视和游戏的角色制作里；
 - 2022 年 1 月被 Unity 收购；
@@ -107,7 +107,7 @@ FEBio（有限元求解，不改它的代码）
 |---|---|---|
 | 1 实现没有错 | 除物理层以外的每一层（运动转换、landmark 层、训练接口）和原系统逐位一致，每项检查都有故意做错的对照组 | 已通过 |
 | 2 物理结果合理 | 五项合理性检查通过；表面质量不比 Ziva 自己差（参照线，ADR-43） | 已通过，翻转面只报告 |
-| 3 实验室能接着用 | 和 Ziva 的差别（mm）摆在研究员面前，研究员评审认为可以用于后续研究 | **评审还没做**（第 7 节） |
+| 3 实验室能接着用 | 和 Ziva 的差别（mm）摆在研究员面前，研究员评审认为可以用于后续研究 | **评审还没做**（第 6 节） |
 
 **交叉验证**：我们的计算结果和原 Ziva 的计算结果进行比较，按上面三层来报告：
 
@@ -139,7 +139,7 @@ FEBio（有限元求解，不改它的代码）
 | 和 Ziva 的差别是多少 mm（写明口径：哪一次 Ziva 运行、物理层还是最终形状、哪些帧、哪些顶点） | 生物力学上是准确的 |
 | 除物理层以外的每一层都和原系统逐位一致（有证据） | 比 Ziva 更准确 |
 
-"经实验室研究员评审可用于后续研究"这一句，要等评审做过才能写（第 7 节）。
+"经实验室研究员评审可用于后续研究"这一句，要等评审做过才能写（第 6 节）。
 
 ## 3. 贡献点（候选）
 
@@ -173,18 +173,14 @@ FEBio（有限元求解，不改它的代码）
 | 图 2 | 系统结构和 12 步流程：核心程序、FEBio、Blender 插件，哪一步由谁做，和实验室代码的分界 | 要画，结构按 [04 归档](archive/prototype/04-v1-architecture.md) 第 1 节，流程按 [16](16-pipeline.md) |
 | 图 3 | Blender 面板的三步截图 | 有（[15](15-prototype.md) 第 2.2 节的走查截图） |
 | 图 4 | 三层交叉验证的示意：哪几层逐位一致、差别落在哪一层 | 要画 |
-| 图 5 | 中性到 AA 的正面截帧：粗格子、细网格、Ziva 整张脸 | 有（[15](15-prototype.md) 的动图），要确认资产授权（第 7 节） |
+| 图 5 | 中性到 AA 的正面截帧：粗格子、细网格、Ziva 整张脸 | 有（[15](15-prototype.md) 的动图），要确认资产授权（第 6 节） |
 | 图 6 | 逐帧差别曲线：物理层和最终形状，对 Ziva 两次运行 | 数字在 E-19，要画 |
 | 图 7 | 上唇被带动的距离：细网格、粗格子、Ziva | 数字在 ADR-44，要画 |
 | 表 1 | Ziva 的设置和我们的设置，能对齐的和对不上的 | T-34 卡里的清单 |
 | 表 2 | 每项验证：检查什么、验收线、实测结果、反例对照 | T-34 卡、[07](07-validation.md) |
 | 表 3 | 速度：两边的机器、线程数、每帧耗时 | E-19、ADR-44 |
 
-## 6. 投稿去向（候选，没有核实过各自的要求）
-
-- **软件论文**（可以先投）：介绍开源工具、实现和验证方法，篇幅短，不依赖实验室论文先发表，但仍然要解决资产授权的问题（第 7 节）。
-
-## 7. 投稿前要先解决的问题
+## 6. 投稿前要先解决的问题
 
 有几条可能直接决定能不能投，要先和项目负责人、实验室商量。
 
@@ -198,7 +194,7 @@ FEBio（有限元求解，不改它的代码）
 | **甩头的时间步还没收敛**（T-33） | 影响甩头实验能不能进论文 | 我们 |
 | **只有嘴唇一块组织** | 审稿人很可能会问"整张脸呢"。地基阶段（ADR-45，多块组织、皮肤、逐帧接着算）做完以后，论文会扎实得多 | 项目负责人定顺序 |
 
-## 8. 要和项目负责人讨论的问题
+## 7. 要和项目负责人讨论的问题
 
 1. 贡献点里 C1（开源实现）、C2（交叉验证）、C3（网格拓扑）作为主线，合适吗？
 2. "交叉验证通过"按第 2.3 节的三层来写，可以吗？第 3 层（研究员评审）要不要等做完再投？
@@ -206,21 +202,21 @@ FEBio（有限元求解，不改它的代码）
 4. 资产授权（Q6）和 Ziva 对比能否发表，谁去确认？
 5. 论文写原型机（单嘴唇）就投，还是等地基阶段、至少加上第二块组织以后再投？
 
-## 9. 参考文献（候选）
+## 8. 参考文献（候选）
 
 按论文的章节分组，编号只在本文里用。**这是候选清单，不是定稿**：写作时再按目标期刊的格式整理，没用上的删掉，缺的补上。
 
 标记：**✔** 表示已在网上核对过作者、出处（核对用的页面附在条目后）；**○** 表示按记忆列出，作者和题目应该没错，但卷期、页码还要在写作前核对。
 
-### 9.1 背景：实验室的工作、Ziva 的来历和停售（第 1、2 节）
+### 8.1 背景：实验室的工作、Ziva 的来历和停售（第 1、2 节）
 
-- [R1] **实验室的论文**（审稿中）。题目、作者、引用方式要等实验室同意后再定（第 7 节第 1 条）；在那之前不写进任何对外的稿子。
+- [R1] **实验室的论文**（审稿中）。题目、作者、引用方式要等实验室同意后再定（第 6 节第 1 条）；在那之前不写进任何对外的稿子。
 - [R2] ✔ Unity. *An update about Ziva*. 2024-04-02（宣布停止销售和支持 Ziva 系列产品）. [unity.com/blog/news/update-about-ziva](https://unity.com/blog/news/update-about-ziva)
 - [R37] ✔ Ziva Dynamics 被 Unity 收购的报道，2022-01（同时提到公司 2015 年在温哥华成立、Ziva VFX 2017 年公开发布）. [BetaKit](https://betakit.com/ziva-dynamics-acquired-by-silicon-valleys-unity-technologies/)、[CG Channel](https://www.cgchannel.com/?p=133365)。写作时优先引 Unity 或 Ziva 的官方公告
-- [R38] ○ Ziva VFX 的产品文档（厂商文档，没有公开论文）。能不能引、怎么引，见第 7 节第 3 条
+- [R38] ○ Ziva VFX 的产品文档（厂商文档，没有公开论文）。能不能引、怎么引，见第 6 节第 3 条
 - [R39] ○ Sin F. S., Schroeder D., Barbič J. Vega: Non-linear FEM deformable object simulator. *Computer Graphics Forum* 32(1), 2013, 36–48.（Ziva 的联合创始人之一的开源有限元库，适合在介绍 Ziva 的技术背景和开源替代时引用）
 
-### 9.2 基于解剖的面部仿真（第 2 节相关工作）
+### 8.2 基于解剖的面部仿真（第 2 节相关工作）
 
 - [R3] ○ Lee Y., Terzopoulos D., Waters K. Realistic modeling for facial animation. *SIGGRAPH 1995*, 55–62.
 - [R4] ○ Sifakis E., Neverov I., Fedkiw R. Automatic determination of facial muscle activations from sparse motion capture marker data. *ACM Transactions on Graphics* 24(3), 2005, 417–425.
@@ -232,7 +228,7 @@ FEBio（有限元求解，不改它的代码）
 - [R10] ○ Park H., Grama Srinivasan S., Cong M., Kim D., Kim B., Swartz J., Museth K., Sifakis E. Near-realtime facial animation by deep 3D simulation super-resolution. *ACM Transactions on Graphics* 43(4), 2024.
 - [R11] ○ Kim T., Eberle D. Dynamic deformables: Implementation and production practicalities. *SIGGRAPH 2020 Courses*.（生产环境里的软组织仿真，可用来说明 Ziva 这一类工具的做法）
 
-### 9.3 生物力学的有限元平台和面部、口腔模型（第 2 节）
+### 8.3 生物力学的有限元平台和面部、口腔模型（第 2 节）
 
 - [R12] ○ Maas S. A., Ellis B. J., Ateshian G. A., Weiss J. A. FEBio: Finite elements for biomechanics. *Journal of Biomechanical Engineering* 134(1), 2012, 011005.
 - [R13] ✔ Maas S. A., Ateshian G. A., Weiss J. A. FEBio: History and advances. *Annual Review of Biomedical Engineering* 19, 2017, 279–299. doi:10.1146/annurev-bioeng-071516-044738（[PMC6141040](https://pmc.ncbi.nlm.nih.gov/articles/PMC6141040)）
@@ -241,7 +237,7 @@ FEBio（有限元求解，不改它的代码）
 - [R16] ✔ Stavness I., Lloyd J. E., Payan Y., Fels S. Coupled hard–soft tissue simulation with contact and constraints applied to jaw–tongue–hyoid dynamics. *International Journal for Numerical Methods in Biomedical Engineering* 27(3), 2011, 367–390. doi:10.1002/cnm.1423（[HAL](https://hal.archives-ouvertes.fr/hal-00599050)）
 - [R17] ✔ Barbarino G. G., Jabareen M., Trzewik J., Nkengne A., Stamatas G., Mazza E. Development and validation of a three-dimensional finite element model of the face. *Journal of Biomechanical Engineering* 131(4), 2009. doi:10.1115/1.3049857（[sciencegate](https://next.sciencegate.app/document/10.1115/1.3049857)；作者列表的后三位按记忆补，写作前再核对）
 
-### 9.4 四面体网格、规则格子、嵌入（第 4.2 节，C3）
+### 8.4 四面体网格、规则格子、嵌入（第 4.2 节，C3）
 
 - [R18] ○ Si H. TetGen, a Delaunay-based quality tetrahedral mesh generator. *ACM Transactions on Mathematical Software* 41(2), 2015, Article 11.（FEBio Studio 用它，遇到自相交的嘴唇网格会停下，[05 踩坑记录](05-febio-pits.md)）
 - [R19] ○ Hu Y., Zhou Q., Gao X., Jacobson A., Zorin D., Panozzo D. Tetrahedral meshing in the wild. *ACM Transactions on Graphics* 37(4), 2018.
@@ -251,35 +247,35 @@ FEBio（有限元求解，不改它的代码）
 - [R23] ○ Kuhn H. W. Some combinatorial lemmas in topology. *IBM Journal of Research and Development* 4(5), 1960, 518–524.（每个立方格切成 6 个四面体的切法，粗格子用它）
 - [R24] ✔ Nesme M., Kry P. G., Jeřábková L., Faure F. Preserving topology and elasticity for embedded deformable models. *ACM Transactions on Graphics* 28(3), 2009（SIGGRAPH 2009）. doi:10.1145/1531326.1531358（[项目页](https://www.cs.mcgill.ca/~cg/projects/composite)）。**和 C3 最相关**：粗的嵌入网格会把"靠得很近但力学上分开"的部分连在一起，这正是上下唇在粗格子里被焊住的现象
 
-### 9.5 蒙皮控制层（第 4.5 节）
+### 8.5 蒙皮控制层（第 4.5 节）
 
 - [R25] ○ Magnenat-Thalmann N., Laperrière R., Thalmann D. Joint-dependent local deformations for hand animation and object grasping. *Graphics Interface 1988*, 26–33.（线性蒙皮）
 - [R26] ○ Lewis J. P., Cordner M., Fong N. Pose space deformation: A unified approach to shape interpolation and skeleton-driven deformation. *SIGGRAPH 2000*, 165–172.
 - [R27] ○ Lewis J. P., Anjyo K., Rhee T., Zhang M., Pighin F., Deng Z. Practice and theory of blendshape facial models. *Eurographics 2014 State of the Art Reports*.
 
-### 9.6 材料模型（第 4、6 节：neo-Hookean 对 StVK）
+### 8.6 材料模型（第 4、6 节：neo-Hookean 对 StVK）
 
 - [R28] ○ Bonet J., Wood R. D. *Nonlinear Continuum Mechanics for Finite Element Analysis*. 2nd ed., Cambridge University Press, 2008.
 
-### 9.7 验证、确认和报告规范（第 5 节，C2）
+### 8.7 验证、确认和报告规范（第 5 节，C2）
 
 - [R29] ○ Anderson A. E., Ellis B. J., Weiss J. A. Verification, validation and sensitivity studies in computational biomechanics. *Computer Methods in Biomechanics and Biomedical Engineering* 10(3), 2007, 171–184.
 - [R30] ✔ Henninger H. B., Reese S. P., Anderson A. E., Weiss J. A. Validation of computational models in biomechanics. *Proceedings of the IMechE, Part H: Journal of Engineering in Medicine* 224(7), 2010, 801–812.（[PMC2941217](https://pmc.ncbi.nlm.nih.gov/articles/PMC2941217)）
 - [R31] ✔ Erdemir A., Guess T. M., Halloran J., Tadepalli S. C., Morrison T. M. Considerations for reporting finite element analysis studies in biomechanics. *Journal of Biomechanics* 45(4), 2012, 625–633. doi:10.1016/j.jbiomech.2011.11.038（[PMC3278509](https://pmc.ncbi.nlm.nih.gov/articles/PMC3278509)）。论文的实现和附录可以按它的报告条目逐项写
 - [R32] ○ ASME V&V 40-2018. *Assessing Credibility of Computational Modeling through Verification and Validation: Application to Medical Devices*. ASME, 2018.（是否引用要看投稿方向；我们不做医疗器械，只借它"可信度要和用途相称"的思路）
 
-### 9.8 可复现性（第 4.8 节，C5）
+### 8.8 可复现性（第 4.8 节，C5）
 
 - [R33] ○ Peng R. D. Reproducible research in computational science. *Science* 334(6060), 2011, 1226–1227.
 
-### 9.9 软件（按各自要求的方式引用）
+### 8.9 软件（按各自要求的方式引用）
 
 - [R34] FEBio 4 和 FEBio Studio：按官网要求引用 R12、R13，并写明版本（本项目用 4.13）。
 - [R35] Blender：按官方建议的软件引用方式，写明版本（本项目用 5.2）。
 - [R36] fTetWild 的 Python 包 `pytetwild`：引用 R20，并写明包的版本（本项目用 0.2.x，ADR-20）。
 
-### 9.10 还要找的
+### 8.10 还要找的
 
 - 软件或流程里"替换求解器后怎么证明结果对"的先例：比如游戏、影视流程里换物理引擎的报告，或者"差分测试"一类方法。现在手上没有，C2 的相关工作要靠它撑；
 - 嘴唇或口周区域的生物力学模型（比如 ArtiSynth 的面部和口腔模型）；
-- 介绍 Ziva 来历的一手资料（官方公告、技术说明），代替第 9.1 节里的新闻报道。
+- 介绍 Ziva 来历的一手资料（官方公告、技术说明），代替第 8.1 节里的新闻报道。
