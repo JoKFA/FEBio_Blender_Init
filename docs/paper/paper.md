@@ -1,12 +1,12 @@
 ---
 title: "Replacing a Discontinued Commercial Soft-Tissue Solver in Facial Animation Research: An Open Implementation with FEBio and Blender, and Its Cross-Validation"
-# Working title. Settle it together with the target venue (docs/17 section 3.2).
+# Working title. Settle it together with the target venue (outline.md section 3.2).
 author:
   - name: TODO
     affiliation: TODO
 date: "Draft, 2026-11-30"
 abstract: |
-  TODO: write about 200 words from the summary in docs/17 section 1, in three parts.
+  TODO: write about 200 words from the summary in outline.md section 1, in three parts.
   Situation: a research controller for facial expressions relies on the commercial Ziva plug-in in Maya for its
   soft-tissue physics; Ziva was discontinued in April 2024 and is closed source.
   Action: an open implementation that computes the physics with FEBio, plays and drives it from Blender, and joins
@@ -21,28 +21,28 @@ link-citations: true
 ---
 
 <!--
-How this file is organised: one section per section of the outline in docs/17 section 2, in the same order, each
+How this file is organised: one section per section of the outline in outline.md section 2, in the same order, each
 tagged with its SAR step. Under every heading, the TODO list says what to write; the numbers come from the files
-named in docs/17 ("材料" at the end of each outline section), never from memory. Delete a TODO when its paragraph
-is written. The lab's paper is cited only as [TODO: lab paper] until the lab agrees (docs/17 section 3.1).
+named in outline.md ("材料" at the end of each outline section), never from memory. Delete a TODO when its paragraph
+is written. The lab's paper is cited only as [TODO: lab paper] until the lab agrees (outline.md section 3.1).
 -->
 
 # Introduction {#sec:intro}
 
-<!-- SAR: situation. Outline: docs/17 section 2.1. -->
+<!-- SAR: situation. Outline: outline.md section 2.1. -->
 
 TODO:
 
 - The lab's research rests on a controller that drives 300 lip landmarks and the jaw; the soft-tissue physics under it ran in Ziva inside Maya [TODO: lab paper].
 - Ziva was discontinued in April 2024 [@unity2024ziva]; once the licences expire the lab has no physics, and Ziva is closed, so its method cannot be described.
 - Goal: replace Ziva and Maya with open software without changing the lab's controller or motion files, and show that the replacement is right.
-- Contributions (docs/17 section 2.1, C1–C5): an open implementation; a way to cross-validate a replaced solver; mesh topology as a modelling choice; training and playback as two separate lines; reproducible engineering.
+- Contributions (outline.md section 2.1, C1–C5): an open implementation; a way to cross-validate a replaced solver; mesh topology as a modelling choice; training and playback as two separate lines; reproducible engineering.
 
 **[Figure 1, to draw]** Before and after: the controller stays; Maya + Ziva becomes Blender + FEBio.
 
 # Background and Related Work {#sec:background}
 
-<!-- SAR: situation. Outline: docs/17 section 2.2. -->
+<!-- SAR: situation. Outline: outline.md section 2.2. -->
 
 ## Ziva and how the lab uses it
 
@@ -61,11 +61,11 @@ TODO, one paragraph each:
 - Tetrahedral meshing and embedded simulation meshes [@si2015tetgen; @hu2018tetwild; @hu2020ftetwild; @molino2003crystalline; @labelle2007isosurface; @kuhn1960some; @nesme2009preserving].
 - Skinning as a control layer [@magnenat1988joint; @lewis2000pose; @lewis2014practice].
 - Verification, validation and reporting in computational biomechanics [@anderson2007verification; @henninger2010validation; @erdemir2012considerations; @asme2018vv40].
-- Still to find (docs/17 section 4.10): precedents for showing that a replaced solver is right.
+- Still to find (outline.md section 4.10): precedents for showing that a replaced solver is right.
 
 # System Design {#sec:design}
 
-<!-- SAR: action. Outline: docs/17 section 2.3; source: the archived prototype design, docs/archive/prototype/04-v1-architecture.md, sections 1, 2, 4, 6, 9, 12. -->
+<!-- SAR: action. Outline: outline.md section 2.3; source: the archived prototype design, docs/archive/prototype/04-v1-architecture.md, sections 1, 2, 4, 6, 9, 12. -->
 
 TODO:
 
@@ -81,7 +81,7 @@ TODO:
 
 # Implementation {#sec:implementation}
 
-<!-- SAR: action. Outline: docs/17 section 2.4. -->
+<!-- SAR: action. Outline: outline.md section 2.4. -->
 
 ## Asset import and coordinates
 
@@ -119,7 +119,7 @@ TODO: run folders with provenance; tet meshes generated once, committed and hash
 
 # Verification and Results {#sec:results}
 
-<!-- SAR: result. Outline: docs/17 section 2.5. Ziva is a reference with no pass line (ADR-17). -->
+<!-- SAR: result. Outline: outline.md section 2.5. Ziva is a reference with no pass line (ADR-17). -->
 
 TODO:
 
@@ -144,25 +144,25 @@ TODO:
 
 # Discussion {#sec:discussion}
 
-<!-- SAR: result. Outline: docs/17 section 2.6. -->
+<!-- SAR: result. Outline: outline.md section 2.6. -->
 
 TODO:
 
 - Mesh topology as a modelling choice: the jaw carries the upper lip 0.22 mm on the fine mesh, 5.51 mm on the lattice, 4.80 mm in Ziva [@nesme2009preserving].
 - Training and playback are two lines: the lower lip moves 1.24 mm in the target shape and 12.79 mm in the played-back final shape (E-13).
 - Limitations: one tissue; no contact; the gravity sag gap (T-41); the head shake's time-step convergence (T-33); different material models, StVK against neo-Hookean [@bonet2008nonlinear].
-- Keep the claims inside docs/17 section 2.6 ("can say / cannot say").
+- Keep the claims inside outline.md section 2.6 ("can say / cannot say").
 
 **[Figure 7, to draw]** How far the jaw carries the upper lip: fine mesh, lattice, Ziva.
 
 # Conclusion {#sec:conclusion}
 
-<!-- SAR: result. Outline: docs/17 section 2.7. -->
+<!-- SAR: result. Outline: outline.md section 2.7. -->
 
 TODO: open FEBio and Blender replace Ziva and Maya in the lab's original use; which of the three layers is passed; code availability (except what licences restrict); next: several tissues, skin, continuing frame by frame.
 
 # Software and Data Availability {#sec:availability}
 
-TODO: FEBio 4.13 [@febio4software], Blender 5.2 [@blender5software], pytetwild 0.2.x [@pytetwild]; what of our code and data can be released (docs/17 section 3.1).
+TODO: FEBio 4.13 [@febio4software], Blender 5.2 [@blender5software], pytetwild 0.2.x [@pytetwild]; what of our code and data can be released (outline.md section 3.1).
 
 # References
