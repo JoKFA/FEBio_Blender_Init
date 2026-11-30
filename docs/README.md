@@ -57,7 +57,7 @@
 | [15-prototype.md](15-prototype.md)（[English](15-prototype.en.md)） | 已交付原型机一、二的实测结果页（数字自动绑定 `data/preview/` 存档） |
 | [16-pipeline.md](16-pipeline.md)（[English](16-pipeline.en.md)） | 当前原型已跑通的 12 步实操命令流（地基新命令见 `architecture/README.md`，待 `T-47` 切换后更新） |
 | [14-ziva-demo-walkthrough.md](14-ziva-demo-walkthrough.md) | 2026-11-10 实验室 Maya + Ziva 与钢琴界面操作录像记录 |
-| [17-paper-outline.md](17-paper-outline.md) | 系统论文大纲：按现状、方案、结果三步写原型机的软件实现和与 Ziva 的交叉验证；贡献点、结构、图表、投稿前要先解决的问题、候选参考文献 |
+| [paper/](paper/README.md) | 论文：大纲和写作计划 `outline.md`（按现状、方案、结果三步写原型机的软件实现和与 Ziva 的交叉验证），英文正文 `paper.md`，参考文献 `references.bib`，图；用 Pandoc 生成 PDF |
 
 ### 第三层：归档（`archive/` — 原样保存历史事实，平时不用读）
 
