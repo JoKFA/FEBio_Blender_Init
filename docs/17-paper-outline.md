@@ -1,14 +1,26 @@
-# 17 系统论文大纲（草稿，待讨论）
-
-**状态**：草稿，2026-11-24 起草，**还没有和项目负责人、实验室讨论过**。这里的方向、贡献点和投稿安排都只是提议，不是决定；讨论以后定下来的事记进 [10](10-decisions.md)，要问实验室的记进 [11](11-risks-and-questions.md)。
-
-**保密**：实验室的论文还在审稿中，本文只写我们自己的工作和项目文档里已有的数字，不引用实验室论文的内容。这份大纲在私有仓库里，不发到仓库以外的地方。
+# 17 系统论文大纲
 
 ## 1. 这篇论文是什么
 
-**类型**：系统论文。重点是三件事：**替换流程**、**验证方法**、**实测发现**。算法本身（有限元用 FEBio、蒙皮用线性蒙皮、四面体用 fTetWild 或规则格子）不是新的，新的是"怎样把一个闭源、已停售的商业物理层，从一个正在使用的研究控制器下面换掉，并且能证明换得对"。
+根据上次的短期讨论，现在重点转向**这个原型机是如何用软件实现的**，而不是上次讨论的如何用形式化语言来描述。全文按 SAR 的三步来组织：
 
-**一句话论点**（草稿）：研究用的面部控制器可以脱离闭源的商业软组织求解器继续工作；通过逐层的精确验证，替换带来的全部差别可以被归结到唯一被替换的物理层，再在没有真值的情况下，用原求解器作为参照（而不是靶子）来度量它。
+| 步骤 | 回答什么问题 | 在论文里的位置 |
+|---|---|---|
+| **现状（Situation）** | Ziva 停止支持了，而实验室大量的实验要基于 Ziva，我们怎么办？Ziva 是什么、从哪来、实验室怎么用它 | 第 1、2 节 |
+| **方案（Action）** | 我们的方案：用 FEBio 计算模拟结果，动画最后在 Blender 中显示播放；软件怎么搭、每一步怎么实现、遇到了什么问题、怎么解决的 | 第 3、4 节 |
+| **结果（Result）** | 我们的计算结果和原 Ziva 的计算结果进行比较，做交叉验证；先证明实现没有错，再看和 Ziva 差多少、实验室能不能接着用 | 第 5、6 节 |
+
+**类型**：软件实现论文（系统论文）。算法本身（有限元用 FEBio、蒙皮用线性蒙皮、四面体用 fTetWild 或规则格子）不是新的；新的是一套能真正用起来的开源实现，以及它怎样被证明可以替换一个闭源、已停售的商业物理层。
+
+**一句话论点**（草稿）：研究用的面部控制器可以不再依赖闭源的 Ziva：我们用开源的 FEBio 做物理计算、用 Blender 做界面和播放，实现了实验室原有的流程，并通过逐层的交叉验证证明，除了被替换的物理层以外，每一层都和原系统一致。
+
+**"交叉验证通过"指什么**：项目的规矩是和 Ziva 差多少**只作参照、不设合格线**（ADR-17）：两边的算法和网格不同，不可能逐点一样，硬定一个毫米数也没有依据。所以"通过"分成三层来写：
+
+| 层次 | 怎样算通过 | 现状 |
+|---|---|---|
+| 1 实现没有错 | 除物理层以外的每一层（运动转换、landmark 层、训练接口）和原系统逐位一致，每项检查都有故意做错的对照组 | 已通过（第 5 节） |
+| 2 物理结果合理 | 五项合理性检查通过；表面质量不比 Ziva 自己差（参照线，ADR-43） | 已通过，翻转面只报告 |
+| 3 实验室能接着用 | 和 Ziva 的差别（mm）摆在研究员面前，研究员评审认为可以用于后续研究 | **评审还没做**（第 7 节） |
 
 **能说和不能说**（照 [07 归档](archive/prototype/07-v1-validation-history.md) 第 7 节，论文的主张不能越过这条线）：
 
@@ -18,102 +30,154 @@
 | 和 Ziva 的差别是多少 mm（写明口径：哪一次 Ziva 运行、物理层还是最终形状、哪些帧、哪些顶点） | 生物力学上是准确的 |
 | 除物理层以外的每一层都和原系统逐位一致（有证据） | 比 Ziva 更准确 |
 
-"经实验室研究员评审可用于后续研究"这一句，要等评审做过才能写（第 6 节）。
+"经实验室研究员评审可用于后续研究"这一句，要等评审做过才能写（第 7 节）。
 
-## 2. 贡献点（候选）
+## 2. 三步展开
 
-按证据的强弱排序。每一条都写了现在的证据在哪里、还缺什么。
+### 2.1 现状（Situation）
+
+**Ziva 是什么、从哪来**（第 9 节 R37–R39，写作前再核对一遍）：
+
+- 2015 年在温哥华成立的 Ziva Dynamics 开发，核心是基于有限元的肌肉和软组织仿真；主要产品 Ziva VFX 是 Maya 的插件，2017 年公开发布，用在影视和游戏的角色制作里；
+- 2022 年 1 月被 Unity 收购；
+- 2024 年 4 月 2 日 Unity 宣布停止销售和支持 Ziva 系列产品（R2），许可到期以后就不能再用。
+
+**实验室怎么用它**：
+
+- 实验室的研究成果是一个控制器：给定目标表情，算出嘴唇周围 300 个 landmark 和下颌该怎么动；控制器下面的物理计算交给 Maya 里的 Ziva（[01](01-overview.md)，[14](14-ziva-demo-walkthrough.md)）；
+- 实验室的场景里，Ziva 的物理层有 41 块软组织、43 个材料、140 个粘连、10 块骨头、18 个肌肉纤维、2 层皮肤、1 个嵌入器，在时间轴上逐帧推进（[13](13-explanations.md) E-21）；
+- Ziva 是闭源的，内部怎么算看不到，也写不进论文的方法部分。
+
+**替代品要满足什么**（[02](02-requirements.md)）：实验室的控制器和运动文件不用改；在实验室原本的用法下替代 Ziva 的物理层（ADR-45）；开源、可以复现；能在不装 Maya 的电脑上跑。
+
+### 2.2 方案（Action）
+
+**整体思路**：用 FEBio 计算模拟结果，动画最后在 Blender 中显示播放。三部分各管一件事，只靠文件交换数据（ADR-03）：
+
+| 部分 | 做什么 | 用什么实现 |
+|---|---|---|
+| 核心程序 `asrp_core` | 读实验室的资产、生成场景、转换运动、生成 FEBio 输入、读回结果、叠加 landmark 层、打包回放、和 Ziva 比较 | Python 命令行程序 `asrp` |
+| 物理计算 | 有限元动力学求解 | FEBio（开源，生物力学专用，不改它的代码） |
+| 界面和播放 | 打开资产、选运动、Run、播放、和 Ziva 并排看 | Blender 插件，只管界面，不做计算 |
+
+**完整流程**：从 Maya 导出到 Blender 播放、和 Ziva 对比一共 12 步，每一步的命令和 `.py` 文件见 [16](16-pipeline.md)。论文里用一张流程图讲清楚（第 5 节图 2）。
+
+**实现中的关键问题和做法**（论文第 4 节的主体，每一条都是"遇到了什么 → 怎么解决 → 怎么证明解决了"）：
+
+| 问题 | 做法 | 出处 |
+|---|---|---|
+| 单位和坐标轴：Maya 场景是 Y 轴朝上的场景单位，FEBio 用 mm、Z 轴朝上 | 全流程只在导入时换算一次（× 0.962，Y → Z）；物理尺度 k 单独处理 | ADR-36，[16](16-pipeline.md) 第 4 节 |
+| 嘴唇只有表面网格，有限元要体积网格；而且嘴唇网格自己穿过自己，TetGen 拒绝切 | 两种四面体网格并存：fTetWild 的细网格（上下唇分开）和规则格子（上下唇连成一块，和 Ziva 一样）；显示网格嵌在四面体里 | ADR-20、ADR-44，[05 踩坑记录](05-febio-pits.md) |
+| Ziva 的粘连在 FEBio 里没有同名的东西 | 硬绑定、弹簧、锚点三种做法；Ziva 的软约束换算成弹簧刚度 | [05](05-ziva-to-febio.md) 第 3 节 |
+| FEBio 的坑：重力方向和手册相反、个人配置文件影响结果、中文路径 | 写入时反号并用检查守住；一律 `-noconfig`；路径只用 ASCII | [05 踩坑记录](05-febio-pits.md) |
+| landmark 层：先物理还是先蒙皮 | 照实验室的场景和源码：先物理、后蒙皮，landmark 不进 FEBio | ADR-29 |
+| 实验室的运动文件是 Python pickle，普通的读法会执行文件里的代码 | 只接受基本容器和数组的安全读取器，转换成我们的 JSON | T-34 |
+| 训练时不跑物理 | 不经过 Maya 的训练接口 `final_shape`：静止形状 + landmark 位移 | ADR-30，T-31 |
+| 研究员不想用命令行 | Blender 面板三步：打开资产、选运动、Run，结果在同一组物体上播放 | [16](16-pipeline.md) 第 7 节，[06](06-ui.md) |
+| 结果要能复现 | 运行文件夹加溯源记录；四面体网格只生成一次、提交、校验哈希；1 线程逐位相同 | ADR-20、ADR-38 |
+
+### 2.3 结果（Result）
+
+**交叉验证**：我们的计算结果和原 Ziva 的计算结果进行比较。按第 1 节的三层来报告：
+
+1. **实现没有错**：
+   - 运动转换：交给 FEBio 的下颌转角逐帧和 Ziva 记录的 `jaw01` 一致（验收线 0.01°）；
+   - landmark 层：Ziva 的蒙皮前 + 权重 × 我们转换出的位移 = Ziva 的蒙皮后（验收线 0.01 mm），整张脸和只留嘴唇两次都过（T-34）；
+   - 训练接口：复现实验室存下的 145 份训练结果，最坏差 0.000007 mm（ADR-42 的补充，T-31）；
+   - 每项检查都有故意做错的对照组（列错一位、错开一帧等），证明检查能抓到错误。
+
+   这一层通过以后，我们和 Ziva 的全部差别就只能来自被替换的物理层。
+
+2. **物理结果合理**：五项合理性检查通过；翻转面和短边和 Ziva 自己的数并排报告（Ziva 的最终形状自己也有 3–4 个翻转面，ADR-43）。
+
+3. **和 Ziva 差多少**（只作参照）：实验室真实的中性到 AA，第 36 帧物理层对 Ziva 整张脸，粗格子平均 1.88 mm、最大 5.12 mm；细网格平均 2.28 mm（[01](01-overview.md)，[13](13-explanations.md) E-19，ADR-44）。
+
+**实测中的发现**（放在讨论里）：
+
+- 网格是否把嘴缝"焊住"，决定上唇会不会被下颌带走：上唇中部被带动，细网格 0.22 mm、粗格子 5.51 mm、Ziva 4.80 mm（ADR-44，[13](13-explanations.md) E-20）；
+- 训练和回放是两条线：下唇在目标形状里只走 1.24 mm，回放的最终形状里走 12.79 mm（ADR-42，[13](13-explanations.md) E-13）；
+- 重力下垂比 Ziva 小得多，怀疑来自 Ziva 内部的尺度参数，**还没查清**（T-41），只能写进局限。
+
+**速度**：写明两边的机器和线程数；粗格子每帧约 0.01 秒，细网格约 0.8 秒（ADR-44，测时机器有别的任务，只作量级参考）。
+
+## 3. 贡献点（候选）
+
+按"软件实现论文"的角度重新排序。每一条都写了现在的证据在哪里、还缺什么。
 
 | # | 贡献 | 证据（已有） | 还缺 |
 |---|---|---|---|
-| C1 | **求解器替换的分层验证方法**：先证明物理层以外的每一层（运动转换、landmark 层、训练接口）和原系统逐位一致，差别就只能来自物理层；再用原求解器作参照、不设合格线（ADR-17）；加上参照线（ADR-43）和每项检查的反例对照 | 运动转换：下颌逐帧和 Ziva 记录的 `jaw01` 一致（验收线 0.01°）；landmark 层：Ziva 的蒙皮前 + 权重 × 转换出的位移 = Ziva 的蒙皮后（验收线 0.01 mm），整张脸和只留嘴唇两次都过（T-34）；训练接口复现实验室存下的 145 份训练结果，最坏差 0.000007 mm（ADR-42 的补充，T-31）；每项检查都有故意做错的对照组 | 把这些整理成一套可以推广的步骤；说明它适用于哪些"换求解器"的场景 |
-| C2 | **离散化的拓扑本身就是建模选择**：网格是否把嘴缝"焊住"，决定上唇会不会被下颌带走 | 同一段实验室的 AA：上唇中部被带动，细网格 0.22 mm、粗格子 5.51 mm、Ziva 4.80 mm；和 Ziva 整张脸第 36 帧平均差，细网格 2.28 mm、粗格子 1.88 mm（ADR-44，[13](13-explanations.md) E-20） | 格子位置的敏感性已有一组（平移半格，ADR-44）；还缺网格加密的系统对照，以及"这个效应在 Ziva 里来自它的粗网格"的直接证据 |
-| C3 | **训练线和回放线的分离**：控制器训练时用"静止形状 + landmark 位移"，回放时才是"物理逐帧算 + landmark 叠加"，两者的嘴唇差别很大 | 下唇在目标形状里只走 1.24 mm，回放的最终形状里走 12.79 mm（整张脸，第 36 帧对第 0 帧，ADR-42，[13](13-explanations.md) E-13）；不经过宿主软件的训练接口 `final_shape`（T-31） | 需要实验室确认这个描述符合他们的流程（11 的 Q20、Q21 一类问题） |
-| C4 | **商业求解器里隐藏的尺度参数**：重力下垂我们比 Ziva 小得多，怀疑来自 Ziva 求解器变换带来的第三种长度尺度 | T-34 开工时测得：全部顶点第 14 帧平均下垂，Ziva 只留嘴唇 1.777 mm、我们 0.093 mm | **还没查清**（T-41）。查清以前不能当贡献写，只能写在局限里 |
-| C5 | **可复现的工程做法** | 运行文件夹加溯源；提交并校验哈希的四面体网格（ADR-20、ADR-44）；1 线程逐位相同、多线程误差在 1×10⁻⁹ mm 以内（ADR-38）；读实验室 pickle 的安全读取器；踩过的坑（[05 踩坑记录](05-febio-pits.md)，比如 FEBio 的重力符号和手册相反） | 作为支撑写在方法和附录里，不单独当主贡献 |
-
-## 3. 形式化（问题的数学写法）
-
-把实验室的流程和我们的替换写成几个算子的组合。符号是草稿，写论文时再统一。
-
-- 控制器输出：每帧骨头驱动 $D(t)$（下颌、头的刚体变换）和 landmark 位移 $\Delta L(t)$；
-- 物理层：
-
-$$P(t) = \mathcal{E}\big(\Phi_{\mathrm{FEM}}(S,\ D(0..t))\big)$$
-
-  $S$ 是场景描述（网格、材料、粘连、求解设置），$\Phi_{\mathrm{FEM}}$ 是动力学有限元求解，$\mathcal{E}$ 是嵌入（四面体节点到显示顶点的重心插值）；
-
-- 回放的最终形状：$X_{\mathrm{play}}(t) = P(t) + W\,\Delta L(t)$，$W$ 是 landmark 的蒙皮权重（先物理、后蒙皮，ADR-29）；
-- 训练时的形状：$X_{\mathrm{train}} = X_{\mathrm{rest}} + W\,\Delta L$，不跑物理（ADR-30、[13](13-explanations.md) E-13）；
-- **验证的分解**（C1 的核心）：如果 $D$、$\Delta L$、$W$ 和原系统逐位一致，那么
-
-$$X_{\mathrm{play}}^{\mathrm{ours}}(t) - X_{\mathrm{play}}^{\mathrm{Ziva}}(t) = P^{\mathrm{ours}}(t) - P^{\mathrm{Ziva}}(t)$$
-
-  整体的差别全部来自被替换的物理层。差别按帧报平均、P95、最大（[07](07-validation.md) 第 4.2 节），只作参照（ADR-17）。
+| C1 | **一套能用的开源实现**：在不改实验室控制器和运动文件的前提下，用 FEBio + Blender 替代 Maya + Ziva，研究员在 Blender 里三步就能跑实验室的运动 | 原型机一、二交付（[15](15-prototype.md)）；Blender 面板从新开的 Blender 用鼠标走过四遍 | 实验室研究员亲自用一次；安装包（T-40） |
+| C2 | **交叉验证的做法**：先证明物理层以外的每一层和原系统逐位一致，差别就只能来自物理层；再用 Ziva 作参照、不设合格线（ADR-17）；加上参照线（ADR-43）和反例对照 | 第 2.3 节第 1、2 层的数字（T-34、T-31） | 整理成一套别的"换求解器"项目也能照着做的步骤 |
+| C3 | **网格的拓扑本身就是建模选择**：网格是否把嘴缝焊住，决定上唇会不会被下颌带走 | 第 2.3 节的上唇数字（ADR-44） | 网格加密的系统对照；"这个效应在 Ziva 里来自它的粗网格"的直接证据 |
+| C4 | **训练线和回放线的分离**，以及不经过 Maya 的训练接口 | 第 2.3 节的下唇数字（E-13），`final_shape`（T-31） | 实验室确认这个描述符合他们的流程 |
+| C5 | **可复现的工程做法**和踩过的坑 | 运行文件夹加溯源；提交并校验哈希的四面体网格；1 线程逐位相同、多线程误差在 1×10⁻⁹ mm 以内（ADR-38）；[05 踩坑记录](05-febio-pits.md) | 作为支撑写在实现和附录里 |
 
 ## 4. 论文结构
 
-| 节 | 内容 | 材料从哪来 |
-|---|---|---|
-| 1 引言 | 闭源商业软组织求解器停售，研究用的控制器被绑在它上面；需要开源、可复现的替代；列出贡献 C1–C3 | [01](01-overview.md)、ADR-01、ADR-17 |
-| 2 相关工作 | 基于解剖的面部仿真；生物力学有限元平台（FEBio、ArtiSynth、SOFA）；嵌入式仿真网格；线性蒙皮控制层；图形学和仿真里的可复现性 | 待查文献 |
-| 3 问题形式化 | 第 3 节的公式；训练线和回放线；替换要满足的条件 | [04 归档](archive/prototype/04-v1-architecture.md) 第 2 节、[13](13-explanations.md) E-13 |
-| 4 方法 | 4.1 资产和坐标：全流程唯一一次单位和坐标轴换算，物理尺度 k（ADR-36）<br>4.2 离散化：贴合表面的细网格和规则格子，嵌入，网格外顶点的外推（ADR-20、ADR-44）<br>4.3 粘连映射：硬绑定、弹簧、锚点；Ziva 软约束换算成弹簧刚度（[05](05-ziva-to-febio.md) 第 3 节）<br>4.4 生成 FEBio 模型：刚体驱动、动力学设置、踩过的坑<br>4.5 landmark 层和训练接口<br>4.6 和宿主无关的架构：核心程序独立运行，靠文件交换数据，Blender 只是界面（ADR-03、ADR-45） | [16](16-pipeline.md)、[04 归档](archive/prototype/04-v1-architecture.md)、[05](05-ziva-to-febio.md) |
-| 5 验证方案 | 逐层精确验证；五项合理性检查；和原求解器的差别指标；参照线（翻转面和短边，ADR-43）；反例对照；确定性 | [07](07-validation.md)、T-34 卡 |
-| 6 实验 | 实验室真实的中性到 AA；张嘴 12°；甩头；重力下垂；细网格对粗格子；对 Ziva 的两次运行（整张脸、只留嘴唇）；速度（写明机器和线程数） | [13](13-explanations.md) E-19、E-20，[15](15-prototype.md) |
-| 7 讨论 | 离散化拓扑作为建模选择；隐藏的尺度参数；能说和不能说的结论；局限：只有嘴唇一块组织、没有接触、下垂差距、甩头的时间步收敛（T-33）、本构不同（Ziva 的 StVK 对我们的 neo-Hookean） | ADR-44、T-41、[13](13-explanations.md) E-21 |
-| 8 结论和开放 | 代码开放（受授权限制的部分除外，第 6 节） | — |
+| 节 | SAR | 内容 | 材料从哪来 |
+|---|---|---|---|
+| 1 引言 | S | Ziva 停售，实验室的研究被绑在它上面；我们的目标；贡献 C1–C3 | [01](01-overview.md)、ADR-17、ADR-45 |
+| 2 背景和相关工作 | S | Ziva 的来历和做法；实验室的流程（控制器、landmark、Ziva）；基于解剖的面部仿真；生物力学有限元平台（FEBio、ArtiSynth、SOFA、Vega） | [14](14-ziva-demo-walkthrough.md)、[13](13-explanations.md) E-21，第 9 节文献 |
+| 3 系统设计 | A | 三部分的分工（核心程序、FEBio、Blender 插件）；只靠文件交换数据；从 Maya 到 Blender 的 12 步流程；场景、运动、回放包三种文件 | [16](16-pipeline.md)、ADR-03 |
+| 4 实现 | A | 4.1 资产导入和坐标换算<br>4.2 四面体网格：细网格和规则格子，嵌入<br>4.3 粘连的实现<br>4.4 生成 FEBio 模型和踩过的坑<br>4.5 运动转换和 landmark 层<br>4.6 训练接口<br>4.7 Blender 插件：三步面板、回放、和 Ziva 并排<br>4.8 可复现：运行文件夹、溯源、确定性 | 第 2.2 节的表，[16](16-pipeline.md)、[05 踩坑记录](05-febio-pits.md) |
+| 5 验证和结果 | R | 三层交叉验证（第 2.3 节）；实验：中性到 AA、张嘴 12°、甩头、重力下垂；细网格对粗格子；对 Ziva 两次运行（整张脸、只留嘴唇）；速度 | [07](07-validation.md)、[13](13-explanations.md) E-19、E-20，[15](15-prototype.md) |
+| 6 讨论 | R | 网格拓扑作为建模选择；训练和回放两条线；局限：只有嘴唇一块组织、没有接触、下垂差距（T-41）、甩头的时间步收敛（T-33）、本构不同（Ziva 的 StVK 对我们的 neo-Hookean） | ADR-44、[13](13-explanations.md) E-21 |
+| 7 结论和开放 | R | 代码开放（受授权限制的部分除外，第 7 节）；下一步：多块组织、皮肤、逐帧接着算（地基阶段，[09](09-roadmap-and-tasks.md)） | — |
 
 ## 5. 图表计划
 
 | 图表 | 说明 | 现在有没有 |
 |---|---|---|
-| 图 1 | 替换前后的管线对照：控制器不变，物理层从 Ziva 换成 FEBio | 要画 |
-| 图 2 | 逐层验证的示意：哪几层逐位一致、差别落在哪一层 | 要画 |
-| 图 3 | 中性到 AA 的正面动图截帧：粗格子、细网格、Ziva 整张脸 | 有（[15](15-prototype.md) 的动图），要确认资产授权（第 6 节） |
-| 图 4 | 逐帧差别曲线：物理层和最终形状，对 Ziva 两次运行 | 数字在 E-19，要画 |
-| 图 5 | 上唇被带动的距离：细网格、粗格子、Ziva（C2） | 数字在 ADR-44，要画 |
+| 图 1 | 替换前后对照：控制器不变，Maya + Ziva 换成 Blender + FEBio | 要画 |
+| 图 2 | 系统结构和 12 步流程：核心程序、FEBio、Blender 插件，哪一步由谁做 | 要画，内容按 [16](16-pipeline.md) |
+| 图 3 | Blender 面板的三步截图 | 有（[15](15-prototype.md) 第 2.2 节的走查截图） |
+| 图 4 | 三层交叉验证的示意：哪几层逐位一致、差别落在哪一层 | 要画 |
+| 图 5 | 中性到 AA 的正面截帧：粗格子、细网格、Ziva 整张脸 | 有（[15](15-prototype.md) 的动图），要确认资产授权（第 7 节） |
+| 图 6 | 逐帧差别曲线：物理层和最终形状，对 Ziva 两次运行 | 数字在 E-19，要画 |
+| 图 7 | 上唇被带动的距离：细网格、粗格子、Ziva | 数字在 ADR-44，要画 |
 | 表 1 | Ziva 的设置和我们的设置，能对齐的和对不上的 | T-34 卡里的清单 |
 | 表 2 | 每项验证：检查什么、验收线、实测结果、反例对照 | T-34 卡、[07](07-validation.md) |
-| 表 3 | 速度：两边的机器、线程数、每帧耗时 | E-19、ADR-44（写明机器当时有别的任务） |
+| 表 3 | 速度：两边的机器、线程数、每帧耗时 | E-19、ADR-44 |
 
-## 6. 投稿前要先解决的问题
+## 6. 投稿去向（候选，没有核实过各自的要求）
+
+- **软件论文**（可以先投）：介绍开源工具、实现和验证方法，篇幅短，不依赖实验室论文先发表，但仍然要解决资产授权的问题（第 7 节）。
+
+## 7. 投稿前要先解决的问题
 
 有几条可能直接决定能不能投，要先和项目负责人、实验室商量。
 
 | 问题 | 为什么关键 | 谁来定 |
 |---|---|---|
-| **实验室的论文还在审稿中** | 我们的工作建立在他们的控制器上，动机和背景都要引用它。投稿时间、作者署名、怎么引用，要和实验室商量 | 项目负责人和实验室 |
+| **实验室的论文还在审稿中** | 我们的工作建立在他们的控制器上，动机和背景都要引用它。投稿时间、作者署名、怎么引用，要和实验室商量；在那之前，论文里不能引用实验室论文的内容 | 项目负责人和实验室 |
 | **资产可能是商业授权的模型**（11 的 Q6，还没答复） | 论文里的图和数据都来自这个头模。授权不允许的话，要么取得许可，要么换一个开放的头部模型重跑 | 实验室 |
 | **和 Ziva 的对比能不能公开发表** | 要查 Ziva 的许可条款里有没有限制公开基准测试（还没查） | 项目负责人 |
-| **实验室研究员的评审还没做** | 按 [07](07-validation.md)，这是验收的根本标准；没有它，引言和结论里的"可用于研究"不能写 | 实验室 |
+| **实验室研究员的评审还没做** | 是交叉验证的第 3 层；没有它，"可用于研究"不能写 | 实验室 |
 | **下垂差距还没查清**（T-41） | 是最大的一项已知差距，审稿人一定会问 | 我们 |
 | **甩头的时间步还没收敛**（T-33） | 影响甩头实验能不能进论文 | 我们 |
-| **只有嘴唇一块组织** | 审稿人很可能会问"整张脸呢"。ADR-45 的地基工作（多块组织、皮肤、接着算，[13](13-explanations.md) E-21 的两处结构改动）做完以后，论文会扎实得多 | 项目负责人定顺序 |
-
-## 7. 投稿去向（候选，没有核实过各自的要求）
-
-- **系统或方法论文**：图形学或仿真方向的期刊，或生物力学计算方法方向的期刊。具体去哪里，要看讨论后定下的重点：偏图形学写法就突出 C2（离散化），偏生物力学就突出 C1（验证方法）；
-- **软件论文**（可以先投）：介绍开源工具和验证方法，篇幅短，不依赖实验室论文先发表，但仍然要解决资产授权的问题。
+| **只有嘴唇一块组织** | 审稿人很可能会问"整张脸呢"。地基阶段（ADR-45，多块组织、皮肤、逐帧接着算）做完以后，论文会扎实得多 | 项目负责人定顺序 |
 
 ## 8. 要和项目负责人讨论的问题
 
-1. 投系统论文还是先投软件论文，还是两篇都做？
-2. 贡献点里 C1、C2、C3 作为主线，合适吗？C4 要不要等 T-41 有结论再决定？
+1. 贡献点里 C1（开源实现）、C2（交叉验证）、C3（网格拓扑）作为主线，合适吗？
+2. "交叉验证通过"按第 1 节的三层来写，可以吗？第 3 层（研究员评审）要不要等做完再投？
 3. 作者署名和投稿时间，怎么和实验室商量？
 4. 资产授权（Q6）和 Ziva 对比能否发表，谁去确认？
-5. 论文要不要等地基工作（ADR-45）完成、至少加上第二块组织以后再投？
+5. 论文写原型机（单嘴唇）就投，还是等地基阶段、至少加上第二块组织以后再投？
 
 ## 9. 参考文献（候选）
 
 按论文的章节分组，编号只在本文里用。**这是候选清单，不是定稿**：写作时再按目标期刊的格式整理，没用上的删掉，缺的补上。
 
-标记：**✔** 表示 2026-11-24 已在网上核对过作者、出处和 DOI（核对用的页面附在条目后）；**○** 表示按记忆列出，作者和题目应该没错，但卷期、页码还要在写作前核对。
+标记：**✔** 表示已在网上核对过作者、出处（核对用的页面附在条目后）；**○** 表示按记忆列出，作者和题目应该没错，但卷期、页码还要在写作前核对。
 
-### 9.1 背景：Ziva 停售、实验室的工作（第 1 节引言）
+### 9.1 背景：实验室的工作、Ziva 的来历和停售（第 1、2 节）
 
-- [R1] **实验室的论文**（审稿中）。题目、作者、引用方式要等实验室同意后再定（第 6 节第 1 条）；在那之前不写进任何对外的稿子。
+- [R1] **实验室的论文**（审稿中）。题目、作者、引用方式要等实验室同意后再定（第 7 节第 1 条）；在那之前不写进任何对外的稿子。
 - [R2] ✔ Unity. *An update about Ziva*. 2024-04-02（宣布停止销售和支持 Ziva 系列产品）. [unity.com/blog/news/update-about-ziva](https://unity.com/blog/news/update-about-ziva)
+- [R37] ✔ Ziva Dynamics 被 Unity 收购的报道，2022-01（同时提到公司 2015 年在温哥华成立、Ziva VFX 2017 年公开发布）. [BetaKit](https://betakit.com/ziva-dynamics-acquired-by-silicon-valleys-unity-technologies/)、[CG Channel](https://www.cgchannel.com/?p=133365)。写作时优先引 Unity 或 Ziva 的官方公告
+- [R38] ○ Ziva VFX 的产品文档（厂商文档，没有公开论文）。能不能引、怎么引，见第 7 节第 3 条
+- [R39] ○ Sin F. S., Schroeder D., Barbič J. Vega: Non-linear FEM deformable object simulator. *Computer Graphics Forum* 32(1), 2013, 36–48.（Ziva 的联合创始人之一的开源有限元库，适合在介绍 Ziva 的技术背景和开源替代时引用）
 
 ### 9.2 基于解剖的面部仿真（第 2 节相关工作）
 
@@ -136,34 +200,34 @@ $$X_{\mathrm{play}}^{\mathrm{ours}}(t) - X_{\mathrm{play}}^{\mathrm{Ziva}}(t) = 
 - [R16] ✔ Stavness I., Lloyd J. E., Payan Y., Fels S. Coupled hard–soft tissue simulation with contact and constraints applied to jaw–tongue–hyoid dynamics. *International Journal for Numerical Methods in Biomedical Engineering* 27(3), 2011, 367–390. doi:10.1002/cnm.1423（[HAL](https://hal.archives-ouvertes.fr/hal-00599050)）
 - [R17] ✔ Barbarino G. G., Jabareen M., Trzewik J., Nkengne A., Stamatas G., Mazza E. Development and validation of a three-dimensional finite element model of the face. *Journal of Biomechanical Engineering* 131(4), 2009. doi:10.1115/1.3049857（[sciencegate](https://next.sciencegate.app/document/10.1115/1.3049857)；作者列表的后三位按记忆补，写作前再核对）
 
-### 9.4 离散化：四面体网格、规则格子、嵌入（第 4.2 节，C2）
+### 9.4 四面体网格、规则格子、嵌入（第 4.2 节，C3）
 
-- [R18] ○ Si H. TetGen, a Delaunay-based quality tetrahedral mesh generator. *ACM Transactions on Mathematical Software* 41(2), 2015, Article 11.（FEBio Studio 用它，遇到自相交的嘴唇网格会停下，[05](05-ziva-to-febio.md) 坑 9）
+- [R18] ○ Si H. TetGen, a Delaunay-based quality tetrahedral mesh generator. *ACM Transactions on Mathematical Software* 41(2), 2015, Article 11.（FEBio Studio 用它，遇到自相交的嘴唇网格会停下，[05 踩坑记录](05-febio-pits.md)）
 - [R19] ○ Hu Y., Zhou Q., Gao X., Jacobson A., Zorin D., Panozzo D. Tetrahedral meshing in the wild. *ACM Transactions on Graphics* 37(4), 2018.
 - [R20] ○ Hu Y., Schneider T., Wang B., Zorin D., Panozzo D. Fast tetrahedral meshing in the wild. *ACM Transactions on Graphics* 39(4), 2020.（fTetWild，细网格用它，ADR-20）
 - [R21] ○ Molino N., Bridson R., Teran J., Fedkiw R. A crystalline, red green strategy for meshing highly deformable objects with tetrahedra. *12th International Meshing Roundtable*, 2003, 103–114.
 - [R22] ○ Labelle F., Shewchuk J. R. Isosurface stuffing: Fast tetrahedral meshes with good dihedral angles. *ACM Transactions on Graphics* 26(3), 2007.
-- [R23] ○ Kuhn H. W. Some combinatorial lemmas in topology. *IBM Journal of Research and Development* 4(5), 1960, 518–524.（每个立方格切成 6 个四面体的切法，S1 和粗格子都用它）
-- [R24] ✔ Nesme M., Kry P. G., Jeřábková L., Faure F. Preserving topology and elasticity for embedded deformable models. *ACM Transactions on Graphics* 28(3), 2009（SIGGRAPH 2009）. doi:10.1145/1531326.1531358（[项目页](https://www.cs.mcgill.ca/~cg/projects/composite)）。**和 C2 最相关**：粗的嵌入网格会把"靠得很近但力学上分开"的部分连在一起，这正是上下唇在粗格子里被焊住的现象
+- [R23] ○ Kuhn H. W. Some combinatorial lemmas in topology. *IBM Journal of Research and Development* 4(5), 1960, 518–524.（每个立方格切成 6 个四面体的切法，粗格子用它）
+- [R24] ✔ Nesme M., Kry P. G., Jeřábková L., Faure F. Preserving topology and elasticity for embedded deformable models. *ACM Transactions on Graphics* 28(3), 2009（SIGGRAPH 2009）. doi:10.1145/1531326.1531358（[项目页](https://www.cs.mcgill.ca/~cg/projects/composite)）。**和 C3 最相关**：粗的嵌入网格会把"靠得很近但力学上分开"的部分连在一起，这正是上下唇在粗格子里被焊住的现象
 
-### 9.5 蒙皮控制层（第 3、4.5 节）
+### 9.5 蒙皮控制层（第 4.5 节）
 
 - [R25] ○ Magnenat-Thalmann N., Laperrière R., Thalmann D. Joint-dependent local deformations for hand animation and object grasping. *Graphics Interface 1988*, 26–33.（线性蒙皮）
 - [R26] ○ Lewis J. P., Cordner M., Fong N. Pose space deformation: A unified approach to shape interpolation and skeleton-driven deformation. *SIGGRAPH 2000*, 165–172.
 - [R27] ○ Lewis J. P., Anjyo K., Rhee T., Zhang M., Pighin F., Deng Z. Practice and theory of blendshape facial models. *Eurographics 2014 State of the Art Reports*.
 
-### 9.6 材料模型（第 4、7 节：neo-Hookean 对 StVK）
+### 9.6 材料模型（第 4、6 节：neo-Hookean 对 StVK）
 
 - [R28] ○ Bonet J., Wood R. D. *Nonlinear Continuum Mechanics for Finite Element Analysis*. 2nd ed., Cambridge University Press, 2008.
 
-### 9.7 验证、确认和报告规范（第 5 节，C1）
+### 9.7 验证、确认和报告规范（第 5 节，C2）
 
 - [R29] ○ Anderson A. E., Ellis B. J., Weiss J. A. Verification, validation and sensitivity studies in computational biomechanics. *Computer Methods in Biomechanics and Biomedical Engineering* 10(3), 2007, 171–184.
 - [R30] ✔ Henninger H. B., Reese S. P., Anderson A. E., Weiss J. A. Validation of computational models in biomechanics. *Proceedings of the IMechE, Part H: Journal of Engineering in Medicine* 224(7), 2010, 801–812.（[PMC2941217](https://pmc.ncbi.nlm.nih.gov/articles/PMC2941217)）
-- [R31] ✔ Erdemir A., Guess T. M., Halloran J., Tadepalli S. C., Morrison T. M. Considerations for reporting finite element analysis studies in biomechanics. *Journal of Biomechanics* 45(4), 2012, 625–633. doi:10.1016/j.jbiomech.2011.11.038（[PMC3278509](https://pmc.ncbi.nlm.nih.gov/articles/PMC3278509)）。论文的方法和附录可以按它的报告条目逐项写
+- [R31] ✔ Erdemir A., Guess T. M., Halloran J., Tadepalli S. C., Morrison T. M. Considerations for reporting finite element analysis studies in biomechanics. *Journal of Biomechanics* 45(4), 2012, 625–633. doi:10.1016/j.jbiomech.2011.11.038（[PMC3278509](https://pmc.ncbi.nlm.nih.gov/articles/PMC3278509)）。论文的实现和附录可以按它的报告条目逐项写
 - [R32] ○ ASME V&V 40-2018. *Assessing Credibility of Computational Modeling through Verification and Validation: Application to Medical Devices*. ASME, 2018.（是否引用要看投稿方向；我们不做医疗器械，只借它"可信度要和用途相称"的思路）
 
-### 9.8 可复现性（第 4.6、5 节，C5）
+### 9.8 可复现性（第 4.8 节，C5）
 
 - [R33] ○ Peng R. D. Reproducible research in computational science. *Science* 334(6060), 2011, 1226–1227.
 
@@ -175,6 +239,6 @@ $$X_{\mathrm{play}}^{\mathrm{ours}}(t) - X_{\mathrm{play}}^{\mathrm{Ziva}}(t) = 
 
 ### 9.10 还要找的
 
-- 图形学或仿真里"替换求解器后怎么证明结果对"的先例：比如游戏、影视流程里换物理引擎的报告，或者"差分测试"一类方法。现在手上没有，C1 的相关工作要靠它撑；
+- 软件或流程里"替换求解器后怎么证明结果对"的先例：比如游戏、影视流程里换物理引擎的报告，或者"差分测试"一类方法。现在手上没有，C2 的相关工作要靠它撑；
 - 嘴唇或口周区域的生物力学模型（比如 ArtiSynth 的面部和口腔模型）；
-- Ziva 的技术说明：没有公开论文，只能引用厂商文档；要先确认能不能引、怎么引（第 6 节第 3 条）。
+- 介绍 Ziva 来历的一手资料（官方公告、技术说明），代替第 9.1 节里的新闻报道。
