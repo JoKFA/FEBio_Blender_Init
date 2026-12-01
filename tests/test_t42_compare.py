@@ -185,8 +185,11 @@ def test_an_export_without_a_complete_seal_is_not_complete_and_says_why(tmp_path
     if seal == "bad_bytes":  # the two byte counts that disagree are both given
         size = (export / "lips_physics.points.f32").stat().st_size
         assert str(size) in why and str(size + 12) in why, why
-    other = ziva_export.identity(export, "lips_final")  # the other stream's seal is intact: still complete
-    assert other["complete"] is True, other["why_not_complete"]
+    other = ziva_export.identity(export, "lips_final")
+    if seal == "none":  # no seal.json: no stream has a seal, so the other stream is not complete either
+        assert other["complete"] is False and "seal.json" in " ".join(other["why_not_complete"]), other
+    else:  # only lips_physics's entry is missing or wrong: the other stream's seal is intact, still complete
+        assert other["complete"] is True, other["why_not_complete"]
 
 
 def test_the_command_refuses_an_export_without_seal(tmp_path, asset, capsys):
@@ -240,7 +243,7 @@ def lab(tmp_path_factory) -> dict:
                        ("AU12", motion_of(trip, "dataV22_AU0_neutral to AU12"))):
         motions[name] = work / f"{name}.json"
         assert cli.main(["convert-motion", str(path), str(scene / "scene.json"), str(motions[name]),
-                         "--starts-at-rest"]) == 0, name
+                         "--starts-at-rest", "--transitions", str(trip / "probes" / "inventory.json")]) == 0, name
     return {"trip": trip, "scene": scene, "motions": motions}
 
 
