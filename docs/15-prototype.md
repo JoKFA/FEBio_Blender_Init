@@ -77,7 +77,7 @@
 - **2  Choose a motion**：在列表里点一条（三个标题见第 1 节的表）。
   - 每条标题下一行小字写帧数、帧率、“lab motion”或“test motion”。打开资产后默认选中实验室的中性到 AA；压下的那一条是选中的。
 - **3  Run**：按 **Run**。
-  - 显示进度条和 "Frame N / M"，可按 **Cancel**；算完后状态写 Complete，结果自动在那五个物体上播放（Space 键或 **Pause** 暂停）。粗格子一两秒算完，细网格约半分钟。
+  - 显示进度条和 "Frame N / M"，可按 **Cancel**；算完后状态写 Complete，结果自动在那五个物体上播放（Space 键或 **Pause** 暂停）。算完以后 Checks 小节第一行写这次运行的实测耗时（运行报告里生成、求解、后处理三段之和；粗格子实测 3.3 到 3.6 秒，细网格更长），面板不预先写秒数。
 - **Results**：想换一层，按 **Physics only** 或 **Final shape**。
   - 嘴唇换成另一层的形状，骨头不变。中性到 AA 默认显示 Final shape，甩头和张嘴 12° 只有 Physics only。
 - **Compare with Ziva**（默认收着）：第一次按 **Ziva reference folder** 选 Ziva 导出文件夹（实验室数据，在项目之外，只选一次），然后按 **Compare**。

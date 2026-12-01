@@ -117,7 +117,7 @@ is in [06 archive](archive/prototype/06-v1-panel-details.md) sections 2 and 3.
 - **3  Run**: press **Run**.
   - A progress bar and "Frame N / M". You can press **Cancel**. When it finishes the status says Complete, and the result plays automatically on
     the five objects (Space or **Pause** pauses it).
-  - The coarse lattice takes a second or two, the fine mesh about half a minute.
+  - When the run is done the Checks section starts with the measured time of this run (the generate, solve and post-processing times of the run report added up; 3.3 to 3.6 seconds measured for the coarse lattice, longer for the fine mesh). The panel does not write seconds in advance.
 - **Results**: to change layer: press **Physics only** or **Final shape**.
   - The lips change to the other layer's shape, the bones stay. Neutral to AA shows Final shape by default. Head shake and jaw open 12° have
     Physics only.
@@ -158,7 +158,7 @@ fourth (seen from the front). The window is 1920 × 1080 and the sidebar is at i
 |---|---|
 | The panel after installing and choosing the project folder once. The three steps, Results, Compare with Ziva and Checks are all visible on one screen | ![The panel, asset not yet opened](../data/preview/walk_1_panel.png) |
 | After pressing Open asset: the five objects and the landmark dots appear, the cube is hidden, and the lab's neutral to AA is selected by default | ![After opening the asset](../data/preview/walk_2_asset_open.png) |
-| Press Run: after about two seconds it says Complete and plays automatically. Stopped at frame 36 (the last frame of the motion), final shape | ![Neutral to AA, frame 36](../data/preview/walk_3_aa_result.png) |
+| Press Run: when the solve is done it says Complete and plays automatically. Stopped at frame 36 (the last frame of the motion), final shape | ![Neutral to AA, frame 36](../data/preview/walk_3_aa_result.png) |
 | Compare with Ziva: after choosing the reference folder and pressing Compare, the numbers on the panel equal the numbers for the coarse lattice against Ziva full face at frame 46 in the table in section 3.3 | ![The comparison numbers](../data/preview/walk_4_compare_numbers.png) |
 | Tick Show difference as colours: blue places are close to Ziva, red places differ by 5 mm or more | ![The difference painted as colours](../data/preview/walk_5_difference_colours.png) |
 | Tick Show Ziva's lips: the grey-blue one is Ziva's lips, overlapping our red lips in the same place | ![Ziva's lips](../data/preview/walk_6_ziva_lips.png) |
