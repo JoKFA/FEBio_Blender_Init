@@ -50,5 +50,11 @@ def lab_data() -> Path | None:
     return Path(folder) if folder else None
 
 
+def baselines() -> Path | None:
+    """The sealed baseline store from ASRP_BASELINES or .local/paths.json, or None."""
+    folder = os.environ.get("ASRP_BASELINES") or _read(PATHS).get("baselines")
+    return Path(folder) if isinstance(folder, str) and folder else None
+
+
 HOW_TO_SET = ("set ASRP_ZIVA_TRIP / ASRP_LAB_DATA, or write .local/ziva_trip_pointer.json / .local/paths.json "
               "(tools/local_paths.py); the data stays outside the repo")
