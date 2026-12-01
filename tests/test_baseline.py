@@ -876,6 +876,7 @@ def sealed_inputs(label: Path) -> tuple[Path, Path]:
 def c01(label: Path, work: Path) -> None:
     """check, a fresh `asrp run --threads 1` on the sealed inputs, compare; prints what the card's 正向验收 lists."""
     print(f"\n=== C01 {label.name} ===")
+    work.mkdir(parents=True, exist_ok=True)
     checked = tool("check", label, cwd=work)
     print(f"check exit {checked.returncode}: {said(checked).strip()}")
     assert checked.returncode == 0
@@ -899,6 +900,8 @@ def c01(label: Path, work: Path) -> None:
             print(f"pc2        {cache}: read-back error {err:.3e} mm (float32 of the float64 layer)")
     proc, report = compare(label, run_dir, work)
     print(proc.stdout.strip())
+    says = generated_says(generated_section(report))  # reported, not judged (ruling on the generated solver input)
+    print(f"generated  solver input {'same' if says == {True} else 'changed' if says == {False} else 'unreadable'}")
     assert proc.returncode == 0 and report["passed"] is True
     for verdict in ("inputs", "geometry", "pc2"):
         assert report[verdict]["passed"] is True
