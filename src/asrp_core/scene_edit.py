@@ -6,14 +6,14 @@ revision. Only the declaration (when a number really changes) and the entity tab
 
 import json
 import math
+import unicodedata
 from pathlib import Path
 
 from asrp_core import revision_store, scene_view
 from asrp_core.revision_store import RevisionError, canonical, strict_json
-from asrp_core.v1_revision import V1Revision, freeze_v1
+from asrp_core.v1_revision import LABEL_MAX, V1Revision, freeze_v1, valid_display_name
 
 PATCH_FORMAT = "asrp-scene-patch/1"
-MATERIAL_FIELDS = ("E_mpa", "nu", "density_t_per_mm3")
 OP_KEYS = {
     "rename": {"op", "id", "display_name"},
     "set_material": {"op", "id", "field", "value"},
@@ -47,9 +47,9 @@ def _number(value, field: str, at: str):
 
 
 def _label(value, at: str) -> str:
-    if (not isinstance(value, str) or not value.strip()
-            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value)):
-        raise _invalid("A display name must be text with no control characters and not blank", at)
+    if not valid_display_name(value):
+        raise _invalid(f"A display name must be text, not blank, at most {LABEL_MAX} characters, with no "
+                       "control, format or separator characters", at)
     return value
 
 
@@ -64,8 +64,9 @@ def parse_patch(data: bytes) -> tuple[list[dict], str | None]:
         raise RevisionError("unsupported_format", "Expected an asrp-scene-patch/1 patch", "patch", PATCH_FORMAT,
                             patch["format"] if isinstance(patch["format"], str) else None)
     note = patch.get("note")
-    if "note" in patch and not isinstance(note, str):
-        raise _invalid("note must be text", "patch.note")
+    if "note" in patch and (not isinstance(note, str)
+                            or any(unicodedata.category(c) == "Cc" and c not in "\n\t" for c in note)):
+        raise _invalid("note must be text with no control character other than newline and tab", "patch.note")
     ops = patch.get("ops")
     if not isinstance(ops, list) or not ops:
         raise _invalid("ops must be a non-empty array", "patch.ops")
@@ -92,7 +93,7 @@ def _validated(ops: list, entities: dict, tree: dict) -> list[tuple]:
         if name == "set_mass_damping":
             solver = tree.get("solver")
             param = solver.get("damping") if isinstance(solver, dict) else None
-            if not scene_view.is_editable("scene", "solver.damping") or not _is_param(param):
+            if not _is_param(param):
                 raise _invalid("The scene has no solver.damping to edit", at)
             plan.append(("param", param, _number(op["value"], "damping", f"{at}.value")))
             continue
@@ -105,12 +106,13 @@ def _validated(ops: list, entities: dict, tree: dict) -> list[tuple]:
         field = op["field"]
         if row["kind"] != "tissue":
             raise _invalid("set_material needs a soft tissue", f"{at}.id")
-        if not isinstance(field, str) or field not in MATERIAL_FIELDS:
-            raise _invalid(f"field must be one of {list(MATERIAL_FIELDS)}", f"{at}.field")
         item = next(t for t in tree["soft_tissues"] if t["name"] == row["legacy_key"])
-        param = item["material"].get(field) if isinstance(item.get("material"), dict) else None
-        if not scene_view.is_editable("tissue", f"material.{field}", item) or not _is_param(param):
-            raise _invalid("Only an existing neo-Hookean material parameter can be edited", at)
+        if not scene_view.is_editable("tissue", f"material.{field}", item):
+            names = [path.removeprefix("material.") for path in scene_view.EDITABLE_MATERIAL]
+            raise _invalid(f"Only {names} of a neo-Hookean tissue can be edited", at)
+        param = item["material"].get(field)
+        if not _is_param(param):
+            raise _invalid("The tissue has no such material parameter to edit", at)
         plan.append(("param", param, _number(op["value"], field, f"{at}.value")))
     return plan
 
