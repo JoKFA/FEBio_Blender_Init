@@ -25,9 +25,9 @@ def copy_s1(tmp_path) -> Path:
 
 def edit_scene(folder: Path, change) -> Path:
     path = folder / "scene.json"
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     change(data)
-    path.write_text(json.dumps(data, indent=2))
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return path
 
 
@@ -51,7 +51,7 @@ def test_the_s1_example_files_are_what_the_builder_writes(tmp_path):
 
 
 def test_the_s1_scene_reads_back_unchanged(tmp_path):
-    original = json.loads((S1 / "scene.json").read_text())
+    original = json.loads((S1 / "scene.json").read_text(encoding="utf-8"))
     loaded = scene.load(S1 / "scene.json")
     assert loaded.to_json() == original
     scene.write(tmp_path / "scene.json", loaded)
@@ -87,7 +87,7 @@ def test_every_parameter_says_where_it_came_from():
             for v in node:
                 yield from params(v)
 
-    found = list(params(json.loads((S1 / "scene.json").read_text())))
+    found = list(params(json.loads((S1 / "scene.json").read_text(encoding="utf-8"))))
     assert len(found) >= 12
     assert all(p["source"] in scene.SOURCES for p in found)
 
@@ -113,7 +113,7 @@ def test_a_missing_file_is_an_error(tmp_path):
 
 def test_a_changed_file_is_an_error(tmp_path):
     folder = copy_s1(tmp_path)
-    with (folder / "skull.obj").open("a") as f:
+    with (folder / "skull.obj").open("a", encoding="utf-8") as f:
         f.write("# touched\n")
     report, text = errors_of(folder / "scene.json")
     assert "skull.obj has changed since the scene was written" in text
@@ -222,9 +222,9 @@ def test_a_prescribed_bone_needs_no_motion_when_only_the_scene_is_checked():
 
 def test_a_prescribed_bone_whose_driver_has_no_motion_is_an_error(tmp_path):
     folder = copy_s1(tmp_path)
-    traj = json.loads((folder / "trajectory.json").read_text())
+    traj = json.loads((folder / "trajectory.json").read_text(encoding="utf-8"))
     traj["drivers"] = {"head": traj["drivers"]["jaw_hinge"]}
-    (folder / "trajectory.json").write_text(json.dumps(traj))
+    (folder / "trajectory.json").write_text(json.dumps(traj), encoding="utf-8")
     report, text = errors_of(folder / "scene.json", folder / "trajectory.json")
     assert not report.ok
     assert "bone 'jaw' follows driver 'jaw_hinge', but the trajectory has no motion for it" in text
@@ -233,18 +233,18 @@ def test_a_prescribed_bone_whose_driver_has_no_motion_is_an_error(tmp_path):
 
 def test_a_trajectory_whose_frame_count_does_not_add_up_is_an_error(tmp_path):
     folder = copy_s1(tmp_path)
-    traj = json.loads((folder / "trajectory.json").read_text())
+    traj = json.loads((folder / "trajectory.json").read_text(encoding="utf-8"))
     traj["frames"] = 50
-    (folder / "trajectory.json").write_text(json.dumps(traj))
+    (folder / "trajectory.json").write_text(json.dumps(traj), encoding="utf-8")
     report, text = errors_of(folder / "scene.json", folder / "trajectory.json")
     assert not report.ok and "46 transforms but the file says frames = 50" in text
 
 
 def test_a_trajectory_at_another_frame_rate_is_an_error(tmp_path):
     folder = copy_s1(tmp_path)
-    traj = json.loads((folder / "trajectory.json").read_text())
+    traj = json.loads((folder / "trajectory.json").read_text(encoding="utf-8"))
     traj["fps"] = 24
-    (folder / "trajectory.json").write_text(json.dumps(traj))
+    (folder / "trajectory.json").write_text(json.dumps(traj), encoding="utf-8")
     report, text = errors_of(folder / "scene.json", folder / "trajectory.json")
     assert not report.ok and "24 frames per second, the scene's solver runs at 30" in text
 
@@ -254,10 +254,10 @@ def test_a_trajectory_at_another_frame_rate_is_an_error(tmp_path):
 
 def test_an_edited_tet_mesh_is_an_error_that_says_regenerate(tmp_path):
     folder = copy_s1(tmp_path)
-    text = (folder / "tissue_tet.json").read_text()
+    text = (folder / "tissue_tet.json").read_text(encoding="utf-8")
     marker = '"nodes": [\n    [0.0, 0.0, 0.0]'
     assert marker in text
-    (folder / "tissue_tet.json").write_text(text.replace(marker, '"nodes": [\n    [0.0, 0.0, 0.5]'))
+    (folder / "tissue_tet.json").write_text(text.replace(marker, '"nodes": [\n    [0.0, 0.0, 0.5]'), encoding="utf-8")
     report, msg = errors_of(folder / "scene.json")
     assert not report.ok
     assert "has been changed since it was written" in msg and "regenerate it with tools/build_tetmesh.py" in msg
@@ -266,7 +266,7 @@ def test_an_edited_tet_mesh_is_an_error_that_says_regenerate(tmp_path):
 @pytest.mark.parametrize("text", ["[]", "null"])
 def test_a_tet_mesh_file_that_is_not_a_json_object_is_reported_not_raised(tmp_path, text):
     folder = copy_s1(tmp_path)
-    (folder / "tissue_tet.json").write_text(text)
+    (folder / "tissue_tet.json").write_text(text, encoding="utf-8")
     report, msg = errors_of(folder / "scene.json")
     assert not report.ok
     assert "is not an asrp-tetmesh v1 file" in msg and "regenerate it with tools/build_tetmesh.py" in msg
@@ -470,18 +470,18 @@ def test_a_spring_attachment_without_a_stiffness_is_an_error(tmp_path):
 
 def test_a_derived_drivers_source_must_have_motion_in_the_trajectory(tmp_path):
     folder = copy_s1(tmp_path)
-    traj = json.loads((folder / "trajectory.json").read_text())
+    traj = json.loads((folder / "trajectory.json").read_text(encoding="utf-8"))
     traj["drivers"] = {"head": traj["drivers"]["jaw_hinge"]}
-    (folder / "trajectory.json").write_text(json.dumps(traj))
+    (folder / "trajectory.json").write_text(json.dumps(traj), encoding="utf-8")
     report, text = errors_of(edit_scene(folder, with_anchor), folder / "trajectory.json")
     assert "anchor 'corner_anchor' follows driver 'corner_blend', derived from 'jaw_hinge'" in text
 
 
 def test_a_motion_written_for_a_derived_driver_is_ignored_with_a_warning(tmp_path):
     folder = copy_s1(tmp_path)
-    traj = json.loads((folder / "trajectory.json").read_text())
+    traj = json.loads((folder / "trajectory.json").read_text(encoding="utf-8"))
     traj["drivers"]["corner_blend"] = traj["drivers"]["jaw_hinge"]
-    (folder / "trajectory.json").write_text(json.dumps(traj))
+    (folder / "trajectory.json").write_text(json.dumps(traj), encoding="utf-8")
     report = scene.check(edit_scene(folder, with_anchor), folder / "trajectory.json")
     assert report.ok and any("'corner_blend' is derived from 'jaw_hinge'" in w for w in report.warnings)
 
@@ -508,7 +508,7 @@ def test_driver_motion_gives_the_derived_driver_half_the_jaw_angle_about_the_sam
 def test_a_name_with_a_character_the_febio_input_cannot_hold_is_an_error(tmp_path):
     folder = copy_s1(tmp_path)
     path = folder / "scene.json"
-    path.write_text(path.read_text().replace('"skull"', '"skull&jaw"'))
+    path.write_text(path.read_text(encoding="utf-8").replace('"skull"', '"skull&jaw"'), encoding="utf-8")
     report, text = errors_of(path)
     assert not report.ok and "bone name 'skull&jaw'" in text and "FEBio input" in text
 
@@ -548,13 +548,13 @@ def test_an_unused_derived_driver_without_source_motion_is_skipped_but_a_used_on
 
 
 def trajectory_with_landmarks(folder, names):
-    traj = json.loads((folder / "trajectory.json").read_text())
+    traj = json.loads((folder / "trajectory.json").read_text(encoding="utf-8"))
     traj["landmarks"] = {"names": names, "translations_mm": [[[0.0, 0.0, 0.1]] * len(names)] * traj["frames"]}
-    (folder / "trajectory.json").write_text(json.dumps(traj))
+    (folder / "trajectory.json").write_text(json.dumps(traj), encoding="utf-8")
 
 
 def give_scene_landmarks(folder, names):
-    (folder / "skin.json").write_text("{}")
+    (folder / "skin.json").write_text("{}", encoding="utf-8")
     digest = hashlib.sha256((folder / "skin.json").read_bytes()).hexdigest()
 
     def add(data):

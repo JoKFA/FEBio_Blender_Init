@@ -39,6 +39,7 @@ import io
 import json
 import math
 import pickle
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -545,6 +546,39 @@ def lab_data_from_bytes(data: bytes, path="the file", what: str = "lab data file
     except Exception as e:  # a damaged or truncated file: EOFError, ValueError, ... depending on where it breaks
         raise TrajectoryError(f"{path} cannot be read as a {what} ({type(e).__name__}: {e}); "
                               "fetch the file again") from None
+
+
+def lab_transitions_of(table_path, motion_path) -> list[str]:
+    """The names of the lab's transitions whose motion file is `motion_path`, from the lab's transition table.
+
+    `table_path` is the table the caller gives (the trip's copy, probes/inventory.json: "transitions" ->
+    "deformation_paths", each entry named "<from> to <to>" with a `path` ending in the job and run folder of its
+    motion file). The motion file is found by those two folder names. The core never looks for the table itself.
+    An unreadable table, or a motion file the table does not list, is a TrajectoryError that says so."""
+    table_path = Path(table_path)
+    try:
+        table = json.loads(table_path.read_text(encoding="utf-8"))["transitions"]["deformation_paths"]
+        if not isinstance(table, dict):
+            raise TypeError
+    except (OSError, ValueError, KeyError, TypeError):
+        raise TrajectoryError(f"{table_path.name} cannot be read as the lab's transition table (expected "
+                              "transitions -> deformation_paths, each transition with a path)") from None
+    job_run = Path(motion_path).resolve().parts[-3:-1]
+    names = []
+    for name, entry in table.items():
+        parts = str(entry.get("path") or "").replace("\\", "/").rstrip("/").split("/") if isinstance(entry, dict) else []
+        if len(parts) >= 2 and tuple(parts[-2:]) == tuple(job_run):
+            names.append(name)
+    if not names:
+        raise TrajectoryError(f"the transition table {table_path.name} does not list this motion file (job and run "
+                              f"folder {'/'.join(job_run)}); what pose its segment starts from is not known, so it is "
+                              "not converted")
+    return names
+
+
+def starts_at_neutral(transition_name: str) -> bool:
+    """A transition is named "<from> to <to>" (or "<from>_to_<to>"); it starts at the rest pose when <from> is neutral."""
+    return "neutral" in re.split(r"_to_| to ", transition_name, maxsplit=1)[0].lower()
 
 
 def read_lab_motion(path) -> np.ndarray:

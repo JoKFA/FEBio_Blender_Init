@@ -40,7 +40,7 @@ The full commands are in "Setup (Windows)" and "Install the Blender add-on" of t
 [15](15-prototype.en.md) section 2.1.
 
 1. **Core program**: install `uv` , install FEBio (free to download after registering at febio.org), run `uv sync` in the project folder, then
-   run `uv run asrp doctor` . Every line should say `ok` ;
+   run `uv run asrp doctor` . Every line should say `ok` (including the `uv` line: the panel starts the core with `uv run --no-sync`, which does not go online to sync the environment, so run `uv sync` once in the project folder first);
 2. **Blender add-on**: in the project folder, build the add-on package with Blender's `extension build` command. It lands under `dist/` . In
    Blender, go to Edit > Preferences > Add-ons > Install from Disk, choose this package, and tick ASRP;
 3. **Project folder**: the first time you open the panel (press N in the 3D view, ASRP tab), choose the project folder once when prompted (Choose
@@ -150,7 +150,7 @@ the panel. The same `scene.json` can be paired with different motions.
 new code needs to be written**:
 
 ```bash
-uv run asrp convert-motion <the lab's motion file> <scene.json> <output trajectory.json> --starts-at-rest --title "<name shown on the panel>"
+uv run asrp convert-motion <the lab's motion file> <scene.json> <output trajectory.json> --starts-at-rest --transitions <transition table> --title "<name shown on the panel>"
 ```
 
 - `src/asrp_core/trajectory.py` : format, reading, writing and validation of the motion file; generation of hinge motions; `read_lab_motion`
@@ -162,8 +162,7 @@ uv run asrp convert-motion <the lab's motion file> <scene.json> <output trajecto
 `asrp set-motion-title <file> "<title>"` changes the name shown on the panel.
 The conversion today handles only "one transition starting from neutral". How to convert the lab's motion files in general is still open under
 [T-10](tasks/T-10.md) .
-`--starts-at-rest` is only a declaration today, and the program does not check the start: a file that does not start from neutral converts with
-no error and gives a wrong result. Confirm yourself that the segment starts from neutral before using it (fixed by [T-42](tasks/T-42.md)).
+A motion file does not carry its own start. What says where a segment starts is the lab's transition table (every transition is named "<from> to <to>" and points to the job and run folder of its motion file; in the fetched data it is `probes/inventory.json`). `--transitions` is required: the caller names the table, and the program never looks for it by itself. It finds the transition by the motion file's job and run folder and converts only when the start is neutral; a file the table does not list, a start that is not neutral, and a missing table are all refused with the reason. `--starts-at-rest` is still written, as the caller's declaration. The `source` of the converted motion records which transition of the table was used ([T-42](tasks/T-42.md)).
 For what the format must contain, see [04](archive/prototype/04-v1-architecture.md) section 5.2, and for how the fields are written, see the notes at the top of
 `trajectory.py` .
 

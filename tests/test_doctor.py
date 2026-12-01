@@ -49,7 +49,7 @@ def test_cli_json_reports_every_check(capsys, monkeypatch):
     report = json.loads(capsys.readouterr().out)
 
     names = [c["name"] for c in report]
-    assert names == ["python", "febio", "blender", "ascii path"]
+    assert names == ["python", "uv", "febio", "blender", "ascii path"]
     assert report[0]["status"] == "ok"
     assert code == 0
 

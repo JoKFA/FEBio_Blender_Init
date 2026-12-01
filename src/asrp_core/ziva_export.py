@@ -58,7 +58,8 @@ def identity(folder, stream_id: str) -> dict:
     """What the card asks of every stream (docs/09 T-11): the run id (the export folder's name), the stream id, the
     real frames, the file's length, how far the motion file covers, and the read-back result. Plus whether the
     stream may be used as a complete run: it may not when its file is a prefix of the requested frames or does
-    not match its own seal. "complete" and "why_not_complete" say so; the export's overall status is ignored."""
+    not match its own seal: no seal.json, no entry for the stream's file, a byte count or sha256 that differs from
+    the file. "complete" and "why_not_complete" say so; the export's overall status is ignored."""
     folder = Path(folder)
     report = session(folder)
     entry = _stream(report, stream_id, folder)
@@ -90,10 +91,17 @@ def identity(folder, stream_id: str) -> dict:
     elif real and coverage["last"] < real[-1]:
         problems.append(f"the motion record ends at frame {coverage['last']}, before the stream's frame {real[-1]}")
     seal = _json(folder, "seal.json", required=False)
-    sealed = None if seal is None else seal.get("files", {}).get(samples.name)
+    files = seal.get("files") if seal is not None else None
+    sealed = files.get(samples.name) if isinstance(files, dict) else None
     sha_ok = None
-    if sealed is not None:
-        sha_ok = hashlib.sha256(samples.read_bytes()).hexdigest() == sealed["sha256"]
+    if seal is None:
+        problems.append("there is no seal.json, so the file's content is not vouched for")
+    elif not isinstance(sealed, dict):
+        problems.append(f"seal.json has no entry for {samples.name}, so the file's content is not vouched for")
+    else:
+        if sealed.get("bytes") != size:
+            problems.append(f"{samples.name} has {size} bytes but seal.json records {sealed.get('bytes')} bytes")
+        sha_ok = hashlib.sha256(samples.read_bytes()).hexdigest() == sealed.get("sha256")
         if not sha_ok:
             problems.append(f"{samples.name} does not match the sha256 in seal.json")
     back = _json(folder, "readback_report.json", required=False)

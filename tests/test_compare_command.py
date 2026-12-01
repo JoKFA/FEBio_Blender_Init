@@ -190,20 +190,20 @@ def make_export(folder: Path, frames=5, listed=None, requested=None, fps=30.0, m
     for sid in ("lips_physics", "lips_final"):
         points = (rng.normal(size=(frames, vertices, 3)) * 10).astype("<f4")
         (folder / f"{sid}.points.f32").write_bytes(points.tobytes())
-        (folder / f"{sid}.obj").write_text("".join(f"v {p[0]} {p[1]} {p[2]}\n" for p in points[0]) + "f 1 2 3\nf 1 3 4\n")
+        (folder / f"{sid}.obj").write_text("".join(f"v {p[0]} {p[1]} {p[2]}\n" for p in points[0]) + "f 1 2 3\nf 1 3 4\n", encoding="utf-8")
         files[f"{sid}.points.f32"] = {"bytes": points.nbytes, "sha256": hashlib.sha256(points.tobytes()).hexdigest()}
         streams.append({"id": sid, "role": sid.split("_")[1], "vertices": vertices, "topology": "abc", "frames": listed,
                         "rest_obj": f"{sid}.obj", "samples": f"{sid}.points.f32", "topology_varies": True})
     (folder / "session_report.json").write_text(json.dumps({
-        "streams": streams, "requested_frames": requested or [0, len(listed) - 1], "fps": fps, "linear_unit": "cm"}))
+        "streams": streams, "requested_frames": requested or [0, len(listed) - 1], "fps": fps, "linear_unit": "cm"}), encoding="utf-8")
     if motion:
         key = "|head|jaw01"
         (folder / "motion.json").write_text(json.dumps({
-            "frame_ids": list(range(frames)), "frames": [{key: list(np.eye(4).ravel())} for _ in range(frames)]}))
+            "frame_ids": list(range(frames)), "frames": [{key: list(np.eye(4).ravel())} for _ in range(frames)]}), encoding="utf-8")
     if seal:
-        (folder / "seal.json").write_text(json.dumps({"files": files}))
+        (folder / "seal.json").write_text(json.dumps({"files": files}), encoding="utf-8")
     (folder / "readback_report.json").write_text(json.dumps({"ok": True, "alembic_verified": True,
-                                                             "streams_checked": 2, "max_error": 1e-6, "problems": []}))
+                                                             "streams_checked": 2, "max_error": 1e-6, "problems": []}), encoding="utf-8")
     return folder
 
 
@@ -365,7 +365,7 @@ def imported(tmp_path_factory) -> dict:
     scene = work / "scene"
     assert cli.main(["import-asset", str(REPO / "data" / "lab_export"), str(scene), "--tissue-settings", "lab"]) == 0
     assert cli.main(["convert-motion", str(motion), str(scene / "scene.json"), str(work / "aa.json"),
-                     "--starts-at-rest"]) == 0
+                     "--starts-at-rest", "--transitions", str(trip / "probes" / "inventory.json")]) == 0
     return {"scene": scene, "motion": work / "aa.json"}
 
 
@@ -375,7 +375,7 @@ def fake_run(tmp: Path, imported: dict, ziva, shift=(0.0, 0.0, 0.0), roll=0, fra
     folder = tmp / "run"
     shutil.copytree(imported["scene"], folder)
     shutil.copy(imported["motion"], folder / "trajectory.json")
-    (folder / "run_report.json").write_text(json.dumps({"run_id": "fake_run", "status": "complete", "frames": frames}))
+    (folder / "run_report.json").write_text(json.dumps({"run_id": "fake_run", "status": "complete", "frames": frames}), encoding="utf-8")
     header = {"format": "asrp-display/2", "units": "mm", "fps": 30.0, "frames": frames, "vertex_count": 10240,
               "mesh": "meshes/lips.obj", "note": "made from Ziva's numbers for a test"}
     (folder / "physics").mkdir()
