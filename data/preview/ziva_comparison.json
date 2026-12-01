@@ -319,7 +319,7 @@
    "d": {
     "name": "the tet mesh stays valid",
     "passed": false,
-    "message": "122 tet volumes leave [0.5, 2.0] times their rest volume: smallest volume / rest volume 0.8431 at frame 37, largest 3.987 at frame 37; the elements next to an attachment are torn and the display mesh they carry is wrong. Soften the motion, spread the attachment or remesh"
+    "message": "122 tet volumes leave [0.5, 2.0] times their rest volume (a tet is counted once for every frame it is out): smallest volume / rest volume 0.8431 at frame 37, largest 3.987 at frame 37; the solution is not to be trusted where those tets are, and the display mesh they carry may be wrong there. The check does not say where or why: find the tets in the run before changing anything (docs/explanations/E-25)"
    }
   },
   "physics": {

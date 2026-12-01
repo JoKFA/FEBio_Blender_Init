@@ -25,9 +25,12 @@ Five checks, each a function of plain arrays so that a test can make it fail on 
 (d) `tet_mesh_valid`: on every frame, every tet's signed volume has the sign it had at rest (ratio of its
     volume to its rest volume above 0), and the ratio stays inside [VOLUME_RATIO_MIN, VOLUME_RATIO_MAX] =
     [0.5, 2.0], both ends allowed. A tet turned inside out means the solution is not a real deformation and the
-    display mesh it carries is wrong even though the run "converged"; a tet that doubled or halved its volume
-    means the elements next to an attachment are torn, which the tissue's stiffness cannot produce under gravity
-    and a jaw. The same function reports the smallest and largest volume ratio and the frame of each.
+    display mesh it carries is wrong even though the run "converged"; a tet that doubled or halved its volume is
+    deformed further than the tissue's stiffness lets gravity and a jaw deform it as a whole, so the solution is
+    not to be trusted where that tet is. The check says that it happened, not why: which tets, where and from
+    what cause has to be looked at in the run (docs/explanations/E-25 has the case of the fine lips mesh, where
+    it is a few small tets at the mouth corners, far from any attachment). The same function reports the
+    smallest and largest volume ratio and the frame of each.
 
 `relative_motion` is not a check either: how far the free display vertices move against a rigid body (the head)
 beyond a reference frame (the settled shape), per frame. Reported, not judged (T-28).
@@ -254,10 +257,12 @@ def tet_mesh_valid(rest_nodes: np.ndarray, tets: np.ndarray, node_frames: np.nda
                      "them is wrong. Soften the motion, raise the substeps or remesh", numbers)
     if outside:
         return Check("the tet mesh stays valid", False,
-                     f"{outside} tet volumes leave [{VOLUME_RATIO_MIN}, {VOLUME_RATIO_MAX}] times their rest volume: "
-                     f"smallest volume / rest volume {lowest:.4g} at frame {lowest_frame}, largest {highest:.4g} at "
-                     f"frame {highest_frame}; the elements next to an attachment are torn and the display mesh they "
-                     "carry is wrong. Soften the motion, spread the attachment or remesh", numbers)
+                     f"{outside} tet volumes leave [{VOLUME_RATIO_MIN}, {VOLUME_RATIO_MAX}] times their rest volume "
+                     f"(a tet is counted once for every frame it is out): smallest volume / rest volume {lowest:.4g} "
+                     f"at frame {lowest_frame}, largest {highest:.4g} at frame {highest_frame}; the solution is not to "
+                     "be trusted where those tets are, and the display mesh they carry may be wrong there. The check "
+                     "does not say where or why: find the tets in the run before changing anything "
+                     "(docs/explanations/E-25)", numbers)
     return Check("the tet mesh stays valid", True,
                  f"on all {len(node_frames)} frames every one of the {len(tets)} tets keeps its orientation; volume / rest "
                  f"volume is between {lowest:.3f} (frame {lowest_frame}) and {highest:.3f}", numbers)
