@@ -102,7 +102,7 @@ def test_the_page_matches_the_archives():
 
 def test_the_check_can_fail_when_a_number_in_the_page_is_changed_and_names_the_block(tmp_path):
     tool = load_tool()
-    text = tool.read_text(DOC, encoding="utf-8")
+    text = DOC.read_text(encoding="utf-8")
     spans, problems = tool.find_blocks(text)
     assert not problems and "aa-distance" in spans
     start, end = spans["aa-distance"]
@@ -127,7 +127,7 @@ def test_the_check_can_fail_when_an_archive_number_is_changed(archive_copy):
 
 def test_every_marker_pair_is_well_formed_and_known():
     tool = load_tool()
-    text = tool.read_text(DOC, encoding="utf-8")
+    text = DOC.read_text(encoding="utf-8")
     spans, problems = tool.find_blocks(text)
     assert not problems, problems
     assert set(spans) == set(tool.BLOCKS), "the page and the tool disagree on the block names"
@@ -137,7 +137,7 @@ def test_every_marker_pair_is_well_formed_and_known():
 
 def test_a_broken_marker_is_reported(tmp_path):
     tool = load_tool()
-    text = tool.read_text(DOC, encoding="utf-8").replace("<!-- END generated: gravity -->", "", 1)
+    text = DOC.read_text(encoding="utf-8").replace("<!-- END generated: gravity -->", "", 1)
     assert tool.find_blocks(text)[1]
     copy = tmp_path / "15-prototype.md"
     copy.write_text(text, encoding="utf-8", newline="\n")
@@ -147,7 +147,7 @@ def test_a_broken_marker_is_reported(tmp_path):
 def test_a_claim_the_archives_stop_saying_fails_the_check(archive_copy):
     """The running text names the tets of each mesh and says coarse is below fine in every number of the table."""
     tool = load_tool()
-    text = tool.read_text(DOC, encoding="utf-8")
+    text = DOC.read_text(encoding="utf-8")
     assert tool.quote_problems(text, archive_copy) == []
     edit_json(archive_copy / "prototype_ziva_comparison_coarse.json",
               lambda d: d["speed"]["ours"]["mesh"].__setitem__("tets", 127))
@@ -162,7 +162,7 @@ def test_a_claim_the_archives_stop_saying_fails_the_check(archive_copy):
 
 def test_a_quote_cannot_outlive_its_source(monkeypatch):
     tool = load_tool()
-    text = tool.read_text(DOC, encoding="utf-8")
+    text = DOC.read_text(encoding="utf-8")
     assert tool.quote_problems(text) == []
     monkeypatch.setattr(tool, "QUOTES", [("docs/10-decisions.md", "a string no decision holds 0.0")])
     problems = tool.quote_problems(text)
