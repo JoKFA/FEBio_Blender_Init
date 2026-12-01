@@ -420,6 +420,26 @@ def test_C02_a_bad_cache_is_refused_and_named(tmp_path, case):
     assert tree(folder) == before
 
 
+@pytest.mark.parametrize("case", ["nan_in_physics", "infinity_in_final"])
+def test_C02_a_cache_holding_a_non_finite_value_is_refused(tmp_path, case):
+    # coordinator ruling on open point 6: NaN or an infinite float32 in a cache is `invalid`, naming the file.
+    # The bad value sits on frame 1, not frame 0, so a check of the first frame alone does not catch it.
+    folder = hand_package(tmp_path / "pkg")
+    physics, final = hand_frames()
+    if case == "nan_in_physics":
+        name, frames = "playback.pc2", physics
+        frames[1][1][0] = float("nan")
+    else:
+        name, frames = "playback_final.pc2", final
+        frames[1][3][2] = float("inf")
+    (folder / name).write_bytes(pc2_bytes(frames))
+    value = read_pc2(folder / name)["frames"][1][1 if case == "nan_in_physics" else 3]
+    assert not all(math.isfinite(c) for c in value)  # the struct writer really put the bad float32 there
+    before = tree(folder)
+    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where=name)
+    assert tree(folder) == before
+
+
 def test_C02_a_cache_with_a_wrong_magic_is_refused(tmp_path):
     folder = hand_package(tmp_path / "pkg")
     (folder / "playback.pc2").write_bytes(pc2_bytes(_frames()[0], magic=b"POINTCACHE3\0"))
@@ -494,6 +514,43 @@ def test_C02_a_bare_pc2_without_playback_json_is_refused(tmp_path):
 
 
 # --- what is not a stand-alone package ----------------------------------------------------------------------
+
+
+def _reference_content():
+    verts = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 3.0, 0.0], [0.0, 3.0, 0.0]]
+    frames = np.array([verts] * 3, dtype=float)
+    frames[1:, 2, 2] = [0.5, 1.25]
+    return verts, [[0, 1, 2], [0, 2, 3]], frames, frames + np.array([0.0, 0.0, 4.0])
+
+
+def test_C02_an_external_reference_package_is_unsupported_not_a_bundle(tmp_path):
+    # Coordinator ruling on open point 5. What marks such a package: `write_reference_bundle` always writes a
+    # top-level "topology" key (topology_note is a required argument; its one caller, ziva_compare.write_ziva_package,
+    # passes TOPOLOGY_NOTE), and neither `write_surface_bundle` nor `write_bundle` ever writes that key.
+    # source["kind"] is the caller's free choice, so it is not relied on here: the source below has only "feb".
+    folder = tmp_path / "ziva_like"
+    folder.mkdir()
+    verts, faces, frames, finals = _reference_content()
+    playback.write_reference_bundle(folder, verts, faces, frames, 30.0, {"feb": "ziva_x"}, "fixed topology note",
+                                    final_frames=finals)
+    assert "topology" in json.loads((folder / "playback.json").read_text(encoding="utf-8"))
+    before = tree(folder)
+    err = refused(inspect(folder, cwd=tmp_path / "work"), "unsupported_format")
+    assert "reference" in err["message"].lower(), err  # says it is an external reference package
+    assert tree(folder) == before
+
+
+def test_C02_the_same_content_from_the_surface_writer_is_still_a_bundle(tmp_path):
+    # guard for the rule above: same vertices, faces, frames and layers, written by the run writer, no "topology"
+    folder = tmp_path / "ours"
+    folder.mkdir()
+    feb = tmp_path / "ziva_x"
+    feb.write_text("<febio_spec/>", encoding="utf-8")
+    verts, faces, frames, finals = _reference_content()
+    playback.write_surface_bundle(folder, verts, faces, frames, 30.0, feb, "ziva", "lips.obj", finals)
+    assert "topology" not in json.loads((folder / "playback.json").read_text(encoding="utf-8"))
+    m = succeeded(inspect(folder, cwd=tmp_path / "work"))
+    check_bundle_manifest(m, expected(folder), folder)
 
 
 def test_C02_an_explicit_results_json_that_does_not_exist_is_missing(tmp_path):
