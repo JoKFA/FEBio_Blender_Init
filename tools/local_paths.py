@@ -56,5 +56,6 @@ def baselines() -> Path | None:
     return Path(folder) if isinstance(folder, str) and folder else None
 
 
-HOW_TO_SET = ("set ASRP_ZIVA_TRIP / ASRP_LAB_DATA, or write .local/ziva_trip_pointer.json / .local/paths.json "
+HOW_TO_SET = ("set ASRP_ZIVA_TRIP / ASRP_LAB_DATA / ASRP_BASELINES, "
+              "or write .local/ziva_trip_pointer.json / .local/paths.json "
               "(tools/local_paths.py); the data stays outside the repo")

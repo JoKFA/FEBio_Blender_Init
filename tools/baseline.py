@@ -22,6 +22,8 @@ INPUTS = "inputs"
 GENERATED_SOLVER_INPUT = "model.feb"
 LAYERS = {"physics": "playback.pc2", "final": "playback_final.pc2"}
 PC2_HEADER = struct.Struct("<12siiffi")
+THREAD_VARIABLES = {"OMP_NUM_THREADS", "MKL_NUM_THREADS"}
+VERDICTS = ("inputs", "geometry", "pc2", "environment")
 
 
 def display_path(layer: str) -> str:
@@ -99,12 +101,23 @@ def shape_difference(sealed: tuple, new: tuple) -> dict:
             "sealed_vertices": sealed[1], "new_vertices": new[1]}
 
 
-def snapshots(run_dir: Path) -> tuple[dict, dict]:
-    prov = read_object(run_dir / "provenance.json")
+def listed_inputs(prov: dict) -> dict:
     inputs = prov.get("inputs")
     if not isinstance(inputs, dict) or not {"scene.json", "trajectory.json"} <= inputs.keys():
         raise ValueError("provenance.json: expected inputs including scene.json and trajectory.json")
-    return prov, inputs
+    return inputs
+
+
+def require_complete(prov: dict) -> None:
+    status = prov.get("status", "<missing>")
+    if status != "complete":
+        raise ValueError(f"provenance.json: expected run status 'complete', got {status!r}")
+
+
+def run_environment(prov: dict) -> tuple[dict, dict]:
+    software, parameters = prov.get("software"), prov.get("parameters")
+    threads = parameters.get("febio_env") if isinstance(parameters, dict) else None
+    return software if isinstance(software, dict) else {}, threads if isinstance(threads, dict) else {}
 
 
 def seal_inputs(run_dir: Path, seal: Path, inputs: dict) -> dict:
@@ -127,13 +140,13 @@ def seal_results(run_dir: Path, seal: Path) -> dict:
         if layer == "final" and not (run_dir / name).exists() and not (run_dir / cache).exists():
             continue
         array = read_display(run_dir / name)
-        results[name] = {"frames": array.shape[0], "vertices": array.shape[1]}
+        counts = {"frames": array.shape[0], "vertices": array.shape[1]}
+        results[name] = counts
         if (run_dir / cache).exists():
-            pc2 = read_pc2(run_dir / cache)
-            if pc2.shape != array.shape:
-                raise ValueError(f"{cache}: {shape_difference(array.shape, pc2.shape)}")
-            results[cache] = {"frames": pc2.shape[0], "vertices": pc2.shape[1],
-                              "max_readback_error_mm": float(np.abs(pc2.astype(np.float64) - array).max())}
+            result = judge_cache(inside(run_dir, cache), array)
+            if not result["passed"]:
+                raise ValueError(f"{cache}: expected the layer rounded to float32, got {result}")
+            results[cache] = {**counts, "max_readback_error_mm": result["max_readback_error_mm"]}
     for name, metadata in results.items():
         dst = seal / name
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -152,11 +165,10 @@ def capture(args: argparse.Namespace) -> int:
     if os.path.lexists(label):
         raise ValueError(f"baseline already exists: {label}")
 
-    exe = Path(sys.executable).parent / ("asrp.exe" if os.name == "nt" else "asrp")
     store.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".capture-", dir=store) as work:
         runs, seal = Path(work) / "runs", Path(work) / "seal"
-        done = subprocess.run([str(exe) if exe.is_file() else "asrp", "run", str(args.scene.resolve()),
+        done = subprocess.run([sys.executable, "-m", "asrp_core.cli", "run", str(args.scene.resolve()),
                                str(args.motion.resolve()), "--threads", "1", "--runs-dir", str(runs)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         folders = list(runs.iterdir()) if runs.is_dir() else []
@@ -164,15 +176,20 @@ def capture(args: argparse.Namespace) -> int:
             details = "\n".join((done.stdout + done.stderr).splitlines()[-5:])
             raise ValueError(f"asrp run wrote no results (exit {done.returncode})\n{details}".rstrip())
         run_dir = folders[0]
-        prov, inputs = snapshots(run_dir)
-        software, parameters = prov.get("software"), prov.get("parameters")
-        threads = parameters.get("febio_env") if isinstance(parameters, dict) else None
-        if (not isinstance(software, dict) or not all(software.get(k) for k in ("python", "febio"))
-                or not isinstance(threads, dict) or threads.get("OMP_NUM_THREADS") != "1"):
-            raise ValueError("provenance.json: missing solver environment or expected one thread")
+        prov = read_object(run_dir / "provenance.json")
+        require_complete(prov)
+        software, threads = run_environment(prov)
+        for name in ("febio", "python"):
+            version = software.get(name)
+            if not isinstance(version, str) or not version:
+                raise ValueError(f"provenance.json: missing or invalid {name} version")
+        for name in sorted(THREAD_VARIABLES | threads.keys()):
+            if threads.get(name) != "1":
+                raise ValueError(f"provenance.json: expected {name}='1', got {threads.get(name)!r}")
         record = {"format": FORMAT, "asrp_exit_code": done.returncode,
                   "software": software, "thread_environment": threads,
-                  "inputs": seal_inputs(run_dir, seal, inputs), "results": seal_results(run_dir, seal)}
+                  "inputs": seal_inputs(run_dir, seal, listed_inputs(prov)),
+                  "results": seal_results(run_dir, seal)}
         write_json(seal / MANIFEST, record)
         seal.rename(label)
     print(f"sealed {label} (asrp run exit {done.returncode})")
@@ -217,13 +234,23 @@ def check(args: argparse.Namespace) -> int:
     return 0
 
 
+def json_summary(value):
+    if isinstance(value, dict):
+        return {"type": "object", "keys": len(value)}
+    if isinstance(value, list):
+        return {"type": "array", "length": len(value)}
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    return value
+
+
 def first_json_difference(sealed, new, item: str) -> dict | None:
     """Return one changed value per file so large motions don't flood the report."""
     if isinstance(sealed, dict) and isinstance(new, dict):
         for key in sorted(sealed.keys() | new.keys()):
             if key not in sealed or key not in new:
-                return {"item": f"{item}.{key}", "sealed": sealed.get(key, "<missing>"),
-                        "new": new.get(key, "<missing>")}
+                return {"item": f"{item}.{key}", "sealed": json_summary(sealed.get(key, "<missing>")),
+                        "new": json_summary(new.get(key, "<missing>"))}
             difference = first_json_difference(sealed[key], new[key], f"{item}.{key}")
             if difference is not None:
                 return difference
@@ -235,7 +262,7 @@ def first_json_difference(sealed, new, item: str) -> dict | None:
             if difference is not None:
                 return difference
     elif type(sealed) is not type(new) or sealed != new:
-        return {"item": item, "sealed": sealed, "new": new}
+        return {"item": item, "sealed": json_summary(sealed), "new": json_summary(new)}
     return None
 
 
@@ -252,11 +279,11 @@ def input_difference(name: str, old: Path, new: Path, sealed_digest: str, new_di
     return {"item": name, "sealed_sha256": sealed_digest, "new_sha256": new_digest}
 
 
-def compare_inputs(root: Path, run_dir: Path, sealed: dict) -> dict:
+def compare_inputs(root: Path, run_dir: Path, sealed: dict, prov: dict) -> dict:
     issues = []
     try:
-        _, listed = snapshots(run_dir)
-    except (OSError, ValueError) as e:
+        listed = listed_inputs(prov)
+    except ValueError as e:
         return {"passed": False, "issues": [{"item": "provenance.json", "error": str(e)}]}
     given_names = (sealed.keys() | listed.keys()) - {GENERATED_SOLVER_INPUT}
     for name in sorted(given_names):
@@ -266,6 +293,12 @@ def compare_inputs(root: Path, run_dir: Path, sealed: dict) -> dict:
         except (OSError, ValueError) as e:
             issues.append({"item": name, "error": str(e)})
             continue
+        if name in listed:
+            metadata = listed[name]
+            recorded_digest = metadata.get("sha256") if isinstance(metadata, dict) else None
+            if digest != recorded_digest:
+                issues.append({"item": name, "error": "input does not match the run's recorded SHA-256",
+                               "recorded_sha256": json_summary(recorded_digest), "new_sha256": digest})
         if name not in sealed or name not in listed:
             issues.append({"item": name, "sealed_sha256": sealed.get(name), "new_sha256": digest,
                            "error": "input inventory differs"})
@@ -286,10 +319,13 @@ def compare_generated(run_dir: Path, sealed_digest: str | None) -> dict:
             "sealed_sha256": sealed_digest, "new_sha256": new_digest}
 
 
-def worst_difference(sealed: np.ndarray, new: np.ndarray) -> tuple[float, dict]:
+def worst_difference(sealed: np.ndarray, new: np.ndarray, mismatches: np.ndarray | None = None) -> tuple[float, dict]:
     with np.errstate(over="ignore"):
         difference = np.abs(new - sealed)
-    frame, vertex, component = map(int, np.unravel_index(difference.argmax(), difference.shape))
+    index = difference.argmax()
+    if mismatches is not None and difference.flat[index] == 0:
+        index = mismatches.argmax()  # Locate a signed-zero mismatch even when the numerical error is zero.
+    frame, vertex, component = map(int, np.unravel_index(index, difference.shape))
     idx = (frame, vertex, component)
     maximum = float(difference[idx])
     return maximum, {"frame": frame, "vertex": vertex, "component": "xyz"[component],
@@ -308,39 +344,38 @@ def compare_layer(root: Path, run_dir: Path, name: str, was_sealed: bool, tolera
     return {"passed": maximum <= tolerance, "worst": worst}
 
 
-def compare_cache(run_dir: Path, layer: str, cache: str) -> dict:
-    pc2 = read_pc2(inside(run_dir, cache)).astype(np.float64)
-    own = read_display(inside(run_dir, display_path(layer)))
+def judge_cache(path: Path, own: np.ndarray) -> dict:
+    pc2 = read_pc2(path)
     if own.shape != pc2.shape:
         return {"passed": False, **shape_difference(own.shape, pc2.shape)}
     with np.errstate(over="ignore"):
-        reference = own.astype("<f4").astype(np.float64)
+        reference = own.astype("<f4")
     if not np.isfinite(reference).all():
-        raise ValueError(f"{display_path(layer)}: coordinate outside float32 range")
-    maximum, worst = worst_difference(reference, pc2)
+        raise ValueError(f"{path}: reference layer contains a coordinate outside float32 range")
+    mismatches = reference.view("<u4") != pc2.view("<u4")
+    decoded = pc2.astype(np.float64)
+    _, worst = worst_difference(reference.astype(np.float64), decoded, mismatches)
     worst["expected_float32_mm"] = worst.pop("sealed_mm")
-    return {"passed": maximum == 0.0, "worst": worst,
-            "max_readback_error_mm": float(np.abs(pc2 - own).max())}
+    return {"passed": not mismatches.any(), "worst": worst,
+            "max_readback_error_mm": float(np.abs(decoded - own).max())}
 
 
-def verdicts(args: argparse.Namespace, record: dict) -> dict:
+def compare_geometry(args: argparse.Namespace, results: dict, prov: dict) -> dict:
+    try:
+        require_complete(prov)
+    except ValueError as e:
+        return {"passed": False, "error": str(e)}
     root, run_dir = args.baseline, args.run_dir
-    layers, caches = [], []
-    for name, cache in LAYERS.items():
+    layers = []
+    for name in LAYERS:
         relative = display_path(name)
-        was_sealed = relative in record["results"]
+        was_sealed = relative in results
         if was_sealed or (run_dir / relative).exists():
             try:
                 result = compare_layer(root, run_dir, name, was_sealed, args.tolerance_mm)
             except (OSError, ValueError) as e:
                 result = {"passed": False, "error": str(e)}
             layers.append({"layer": name, **result})
-        if cache in record["results"] or (run_dir / cache).exists():
-            try:
-                result = compare_cache(run_dir, name, cache)
-            except (OSError, ValueError) as e:
-                result = {"passed": False, "error": str(e)}
-            caches.append({"layer": name, "cache": cache, **result})
     worst = max((entry for entry in layers if "worst" in entry),
                 key=lambda entry: float("inf") if entry["worst"]["difference_mm"] == "overflow"
                 else entry["worst"]["difference_mm"], default=None)
@@ -348,27 +383,76 @@ def verdicts(args: argparse.Namespace, record: dict) -> dict:
                 "layers": layers}
     if worst is not None:
         geometry["worst"] = {"layer": worst["layer"], **worst["worst"]}
-    return {"inputs": compare_inputs(root, run_dir, record["inputs"]), "geometry": geometry,
-            "pc2": {"passed": all(entry["passed"] for entry in caches), "caches": caches}}
+    return geometry
+
+
+def compare_caches(run_dir: Path, results: dict) -> dict:
+    caches = []
+    for layer, name in LAYERS.items():
+        if name in results:
+            try:
+                own = read_display(inside(run_dir, display_path(layer)))
+                verdict = judge_cache(inside(run_dir, name), own)
+            except (OSError, ValueError) as e:
+                verdict = {"passed": False, "error": str(e)}
+        elif (run_dir / name).exists():
+            verdict = {"passed": False, "error": f"unexpected cache {name}"}
+        else:
+            continue
+        caches.append({"layer": layer, "cache": name, **verdict})
+    return {"passed": all(entry["passed"] for entry in caches), "caches": caches}
+
+
+def compare_environment(record: dict, prov: dict) -> dict:
+    software, threads = run_environment(prov)
+    sealed_software, sealed_threads = record.get("software"), record.get("thread_environment")
+    sealed_software = sealed_software if isinstance(sealed_software, dict) else {}
+    sealed_threads = sealed_threads if isinstance(sealed_threads, dict) else {}
+    names = THREAD_VARIABLES | sealed_threads.keys() | threads.keys()
+    thread_environment = {name: {"sealed": sealed_threads.get(name), "new": threads.get(name)}
+                          for name in sorted(names)}
+    febio = {"sealed": sealed_software.get("febio"), "new": software.get("febio")}
+    issues = [name for name, values in [("febio", febio), *thread_environment.items()]
+              if not isinstance(values["sealed"], str) or not values["sealed"] or values["sealed"] != values["new"]]
+    python = {"sealed": sealed_software.get("python"), "new": software.get("python")}
+    for versions in (febio, python, *thread_environment.values()):
+        versions.update({side: json_summary(value) for side, value in versions.items()})
+    return {"passed": not issues, "febio": febio, "thread_environment": thread_environment,
+            "python": python, "issues": issues}
+
+
+def failed_verdicts(error: Exception) -> dict:
+    return {name: {"passed": False, "error": str(error)} for name in VERDICTS}
+
+
+def verdicts(args: argparse.Namespace, record: dict) -> dict:
+    try:
+        prov = read_object(args.run_dir / "provenance.json")
+    except (OSError, ValueError) as e:
+        return failed_verdicts(e)
+    return {"inputs": compare_inputs(args.baseline, args.run_dir, record["inputs"], prov),
+            "geometry": compare_geometry(args, record["results"], prov),
+            "pc2": compare_caches(args.run_dir, record["results"]),
+            "environment": compare_environment(record, prov)}
 
 
 def compare(args: argparse.Namespace) -> int:
     try:
         record = load_seal(args.baseline)
     except (OSError, ValueError) as e:
-        report = {name: {"passed": False, "error": str(e)} for name in ("inputs", "geometry", "pc2")}
+        checks = failed_verdicts(e)
         generated = {"file": GENERATED_SOLVER_INPUT, "status": "unavailable", "error": str(e)}
     else:
-        report = verdicts(args, record)
+        checks = verdicts(args, record)
         generated = compare_generated(args.run_dir, record["inputs"].get(GENERATED_SOLVER_INPUT))
-    for name, result in report.items():
-        print(f"{name} {'PASS' if result['passed'] else 'FAIL'} {json.dumps(result, ensure_ascii=True)}")
-    report["passed"] = all(result["passed"] for result in report.values())
-    report["generated"] = generated
-    print(f"generated {json.dumps(generated, ensure_ascii=True)}")
+    passed = all(result["passed"] for result in checks.values())
     if args.report is not None:
-        write_json(args.report, report)
-    return 0 if report["passed"] else 1
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        write_json(args.report, {**checks, "passed": passed, "generated": generated})
+    for name, result in checks.items():
+        print(f"{name} {'PASS' if result['passed'] else 'FAIL'} {json.dumps(result, ensure_ascii=True)}")
+    print(f"generated {json.dumps(generated, ensure_ascii=True)}")
+    return 0 if passed else 1
 
 
 def tolerance_mm(text: str) -> float:
