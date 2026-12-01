@@ -20,6 +20,7 @@ asrp_core. Never the product's own output.
 import json
 import struct
 import subprocess
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -668,3 +669,71 @@ def test_two_processes_editing_one_parent_both_publish(tmp_path, s1):
     state = check_store(store)
     assert len(state["events"]) == 3 and set(state["revisions"]) == {r0, outs[0]["revision"], outs[1]["revision"]}
     assert (store / "scenes" / r0 / "scene.json").read_bytes() == manifest(S1, S1_INVENTORY)
+
+
+# --- coordinator's ruling after review: labels and notes the spec did not think of ---------------------------------
+
+# A label may not hold a character of these Unicode categories (control, format, line and paragraph separator).
+BAD_LABEL_CATEGORIES = {"Cc", "Cf", "Zl", "Zp"}
+LABEL_MAX = 120  # characters (code points), by the ruling
+BAD_LABEL_CHARS = {  # name: character; each one's category is checked against the ruling by unicodedata below
+    "U+2028 line separator": " ",
+    "U+2029 paragraph separator": " ",
+    "U+202E right-to-left override": "‮",
+    "U+200B zero-width space": "​",
+    "U+0085 next line": "\x85",
+    "NUL": "\x00",
+}
+GOOD_LABELS = ["左 下颌, (jaw)! - v2.", "a" * LABEL_MAX, "唇" * LABEL_MAX]
+BAD_NOTE_CHARS = {"NUL": "\x00", "U+0007 bell": "\x07"}
+
+
+def test_the_ruling_lists_are_what_unicodedata_says():
+    for c in BAD_LABEL_CHARS.values():
+        assert unicodedata.category(c) in BAD_LABEL_CATEGORIES, (hex(ord(c)), unicodedata.category(c))
+    for label in GOOD_LABELS:
+        assert not {unicodedata.category(c) for c in label} & BAD_LABEL_CATEGORIES and len(label) <= LABEL_MAX
+    for c in BAD_NOTE_CHARS.values():
+        assert unicodedata.category(c) == "Cc" and c not in "\n\t"
+    assert {unicodedata.category(c) for c in "\n\t"} == {"Cc"}  # newline and tab are controls, allowed by the ruling
+    assert len("唇" * LABEL_MAX) == LABEL_MAX and len(("唇" * LABEL_MAX).encode("utf-8")) == 3 * LABEL_MAX
+
+
+LABEL_REFUSALS = {**{f"label with {k}": f"a{c}b" for k, c in BAD_LABEL_CHARS.items()},
+                  "label of 121 characters": "a" * (LABEL_MAX + 1),
+                  "Chinese label of 121 characters": "唇" * (LABEL_MAX + 1)}
+
+
+@pytest.mark.parametrize("case", LABEL_REFUSALS, ids=list(LABEL_REFUSALS))
+def test_a_label_the_ruling_forbids_refuses_the_whole_batch(tmp_path, refusal_store, case):
+    """The bad label is in the second op, after a valid numeric edit, so a half-applied batch would show."""
+    store, imp = refusal_store
+    before = snapshot(store)
+    ops = [GOOD, {"op": "rename", "id": "bone.jaw", "display_name": LABEL_REFUSALS[case]}]
+    err = error(edit(store, imp["revision"], tmp_path / "p", ops=ops))
+    assert err["code"] == "invalid", err
+    assert snapshot(store) == before, "a refused batch changed the store (a revision, a blob or an event)"
+
+
+@pytest.mark.parametrize("label", GOOD_LABELS, ids=["spaces, Chinese, punctuation", "120 ASCII", "120 Chinese"])
+def test_a_label_the_ruling_allows_is_kept_verbatim(tmp_path, s1, label):
+    store, imp = s1
+    out = edited(edit(store, imp["revision"], tmp_path / "p", ops=[{"op": "rename", "id": "bone.jaw",
+                                                                   "display_name": label}]), imp["revision"], store)
+    assert out["revision"] == sha(expected_manifest(S1, S1_INVENTORY, (S1 / "scene.json").read_bytes(),
+                                                    {"bone.jaw": label}))
+
+
+@pytest.mark.parametrize("case", BAD_NOTE_CHARS, ids=list(BAD_NOTE_CHARS))
+def test_a_note_with_a_control_character_is_refused(tmp_path, refusal_store, case):
+    store, imp = refusal_store
+    before = snapshot(store)
+    err = error(edit(store, imp["revision"], tmp_path / "p", ops=[GOOD], note=f"a{BAD_NOTE_CHARS[case]}b"))
+    assert err["code"] == "invalid", err
+    assert snapshot(store) == before
+
+
+def test_a_note_with_a_newline_and_a_tab_is_stored_exactly(tmp_path, s1):
+    store, imp = s1
+    note = "第一行\n\tsecond line, indented"
+    edited(edit(store, imp["revision"], tmp_path / "p", ops=[GOOD], note=note), imp["revision"], store, note=note)
