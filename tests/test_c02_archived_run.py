@@ -356,9 +356,11 @@ def expected(root: Path) -> dict:
                                     "reason": None, "producer": producer, "header": file_entry(root, head),
                                     "array": file_entry(root, arr), "dtype": "float64", "shape": shape,
                                     "first_row": 0})
-                else:  # reason checked separately
+                else:  # fixed reason codes (SPEC 5.1 for bones; coordinator ruling for a layer not applied)
+                    reason = ({"physics": "legacy_no_vertex_array", "final": "no_display_postprocess"}[layer]
+                              if kind == "bone" else "landmark_layer_not_applied")
                     streams.append({"object_id": oid, "surface_id": fid, "layer": layer, "available": False,
-                                    "producer": None, "header": None, "array": None, "dtype": None, "shape": None,
+                                    "reason": reason, "producer": None, "header": None, "array": None, "dtype": None, "shape": None,
                                     "first_row": None})
             if kind == "bone":
                 motion = (traj["drivers"][row["driver"]] if row["motion"] == "prescribed" else [IDENTITY] * t)
@@ -414,7 +416,7 @@ def check_run_manifest(m: dict, root: Path):
     assert all(set(x) == STREAM_KEYS for x in streams), streams
     keys = [(x["object_id"], x["surface_id"], x["layer"]) for x in streams]
     assert len(set(keys)) == len(keys)  # no key twice
-    assert [{k: v for k, v in x.items() if k != "reason"} for x in streams] == exp["streams"]
+    assert streams == exp["streams"]  # every field, reason included
     for x in streams:
         if x["available"]:
             assert x["reason"] is None
