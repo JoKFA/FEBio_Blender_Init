@@ -1202,6 +1202,9 @@ class ASRP_PT_setup(bpy.types.Panel):
         if rows.get("error") or not rows:
             wrapped(context, layout, rows.get("error") or "The physics setup is empty. Press Open asset again.", "ERROR", alert=True)
             return
+        if not isinstance(rows.get("binding"), dict):  # a .blend saved before scenes were opened from a store: open it again, never patch it
+            wrapped(context, layout, "This setup is from an older version. Press Open asset again.", "ERROR", alert=True)
+            return
         keep = sorted({r["name"] for key in ("tissues", "bones") for r in rows[key] if " " in r["name"]}, key=len, reverse=True)
         layout.label(text="Soft tissue")
         for t in rows["tissues"]:

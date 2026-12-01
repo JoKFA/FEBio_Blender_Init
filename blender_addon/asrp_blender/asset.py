@@ -586,6 +586,8 @@ def open_scene(context, store: str, revision: str = "", store_id: str = "", sour
     the view of the revision is printed by the core (`asrp scene inspect`) and every mesh, the landmark dots and the Physics
     setup are built from it. Replaces the objects of an earlier Open in this Blender Scene and leaves every other object alone.
     Nothing of the scene is touched unless the whole view was read and built. Raises ValueError."""
+    if not store:
+        raise ValueError("Choose the scene store folder first")
     if source:
         done = scene_view.import_v1(source, store, store_id or None)
         store_id, revision = done["store_id"], done["revision"]
