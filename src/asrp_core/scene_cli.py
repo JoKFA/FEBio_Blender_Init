@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from asrp_core import revision_store, scene_view, v1_revision
+from asrp_core import revision_store, scene_edit, scene_view, v1_revision
 from asrp_core.cli_common import error_exit, write_json
 from asrp_core.revision_store import RevisionError, canonical
 
@@ -42,6 +42,26 @@ def _inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _edit(args: argparse.Namespace) -> int:
+    try:
+        if args.patch == "-":
+            data = sys.stdin.buffer.read()
+        else:
+            try:
+                data = Path(args.patch).read_bytes()
+            except FileNotFoundError as exc:
+                raise RevisionError("missing", "Patch file is missing", args.patch) from exc
+        result = scene_edit.edit(Path(args.store).resolve(), args.revision, data, args.expect_store_id)
+    except RevisionError as exc:
+        return error_exit(exc)
+    except OSError as exc:
+        return error_exit(RevisionError("io", str(exc), exc.filename))
+    except (ValueError, RuntimeError) as exc:
+        return error_exit(RevisionError("invalid", str(exc)))
+    write_json(sys.stdout, result)
+    return 0
+
+
 def add_scene_commands(sub) -> None:
     parser = sub.add_parser("scene", help="work with immutable scene revisions")
     scene_commands = parser.add_subparsers(dest="scene_command", required=True)
@@ -57,3 +77,10 @@ def add_scene_commands(sub) -> None:
     command.add_argument("--store", required=True)
     command.add_argument("--expect-store-id")
     command.set_defaults(func=_inspect)
+    command = scene_commands.add_parser("edit", help="publish a child revision from a parent and a patch",
+                                        allow_abbrev=False)
+    command.add_argument("revision", metavar="R")
+    command.add_argument("--store", required=True)
+    command.add_argument("--patch", required=True, metavar="FILE-OR-DASH")
+    command.add_argument("--expect-store-id")
+    command.set_defaults(func=_edit)
