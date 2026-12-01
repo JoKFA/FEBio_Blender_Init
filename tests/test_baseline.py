@@ -639,6 +639,91 @@ def test_a_cache_holding_float32_of_the_sealed_value_instead_of_its_own_run_fail
     assert cache in json.dumps(report["pc2"]), report["pc2"]
 
 
+# --- the generated solver input (ruling "Given inputs and generated solver input are different things") ----------
+
+SAME_WORDS, CHANGED_WORDS = ("same", "identical", "equal", "match", "unchanged"), ("changed", "differ", "modified")
+
+
+def generated_section(report: dict):
+    found = [v for k, v in report.items() if "generated" in str(k).lower()]
+    assert len(found) == 1, f"expected one 'generated' section in the report, keys {list(report)}"
+    return found[0]
+
+
+def generated_says(section) -> set[bool]:
+    """What the section says about the solver input: {True} same, {False} changed; both or neither is unreadable.
+    Read from a yes/no under a key that says same or changed, or from a word standing alone as a value."""
+    said_same = set()
+    for path, v in leaves(section):
+        key = last_key(path)
+        if isinstance(v, bool):
+            if any(w in key for w in CHANGED_WORDS):
+                said_same.add(not v)
+            elif any(w in key for w in SAME_WORDS):
+                said_same.add(v)
+        elif isinstance(v, str):
+            word = v.strip().lower()
+            if word in ("same", "identical", "unchanged", "byte-identical"):
+                said_same.add(True)
+            elif word in ("changed", "different", "differs", "modified"):
+                said_same.add(False)
+    return said_same
+
+
+def test_the_generated_section_reader_tells_same_from_changed():
+    assert generated_says({"file": "model.feb", "identical": True}) == {True}
+    assert generated_says({"file": "model.feb", "byte_identical": False}) == {False}
+    assert generated_says({"model.feb": {"changed": True}}) == {False}
+    assert generated_says({"file": "model.feb", "status": "same"}) == {True}
+    assert generated_says({"file": "model.feb", "status": "changed", "same": True}) == {True, False}  # unreadable
+    assert generated_says({"file": "model.feb"}) == set()
+    assert generated_section({"passed": True, "generated": {"x": 1}}) == {"x": 1}
+
+
+@needs_febio
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_changed_generated_solver_input_is_reported_but_does_not_fail_compare(sealed, tmp_path, changed):
+    """A later card rewrites the generator: the same given inputs and the same coordinates still pass, and the
+    changed model.feb is visible in the report's own section."""
+    label = sealed_ok(sealed)
+    run_dir = copy_run(sealed["rerun"], tmp_path / "run")
+    feb = run_dir / "model.feb"
+    before = feb.read_bytes()
+    assert find_bytes(label, before) is not None  # the sealed solver input is the rerun's byte for byte
+    if changed:
+        feb.write_bytes(before + b"<!-- written by another generator -->\n")
+        assert feb.read_bytes() != before
+
+    proc, report = compare(label, run_dir, tmp_path)
+
+    assert proc.returncode == 0 and report["passed"] is True, said(proc)
+    for verdict in ("inputs", "geometry", "pc2"):
+        assert report[verdict]["passed"] is True, report[verdict]
+    g = generated_section(report)
+    assert "model.feb" in json.dumps(g), g
+    assert generated_says(g) == {not changed}, g
+
+
+@needs_febio
+def test_check_fails_naming_the_sealed_solver_input_when_it_changed_or_is_missing(sealed, tmp_path):
+    label = sealed_ok(sealed)
+    feb = (sealed["rerun"] / "model.feb").read_bytes()
+    changed = sealed_copy(label, tmp_path / "changed" / LABEL)
+    target = find_bytes(changed, feb)
+    assert target is not None, "model.feb not sealed"
+    raw = bytearray(target.read_bytes())
+    raw[len(raw) // 2] ^= 0x01
+    target.write_bytes(bytes(raw))
+    proc = tool("check", changed, cwd=tmp_path)
+    assert proc.returncode != 0 and named(proc, target, changed), said(proc)
+
+    missing = sealed_copy(label, tmp_path / "missing" / LABEL)
+    gone = find_bytes(missing, feb)
+    gone.unlink()
+    proc = tool("check", missing, cwd=tmp_path)
+    assert proc.returncode != 0 and named(proc, gone, missing), said(proc)
+
+
 def sealed_copy(label: Path, where: Path) -> Path:
     shutil.copytree(label, where)
     return where
