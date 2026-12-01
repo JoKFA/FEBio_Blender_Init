@@ -760,9 +760,10 @@ def set_cache(obj, folder: Path, manifest: dict, cache_file: str) -> None:
 
     check_point_cache(folder, manifest, cache_file)
     cache_file = Path(folder) / cache_file
-    for mod in [m for m in obj.modifiers if m.name == "ASRP result"]:
+    old = [m for m in obj.modifiers if m.name == "ASRP result" and m.type == "MESH_CACHE"]
+    for mod in old[1:]:
         obj.modifiers.remove(mod)
-    cache = obj.modifiers.new("ASRP result", "MESH_CACHE")
+    cache = old[0] if old else obj.modifiers.new("ASRP result", "MESH_CACHE")  # the modifier stays: its place in the stack too
     cache.cache_format = "PC2"
     cache.filepath = str(cache_file)
     cache.deform_mode = "OVERWRITE"
