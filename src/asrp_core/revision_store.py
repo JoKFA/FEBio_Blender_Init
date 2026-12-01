@@ -43,14 +43,17 @@ class RevisionError(Exception):
 
 
 def logical_path(name: str, reserved: frozenset[str] = frozenset()) -> str:
-    """The one rule for a relative file name taken from a record: forward-slash form, no empty, dot or dot-dot
-    segment, no Windows device or short name, and a first segment that is not one of `reserved` (lower-case
-    names, compared case-insensitively)."""
+    """The one rule for a relative file name taken from a record (a scene reference or a name in a results record):
+    forward-slash form, no empty, dot or dot-dot segment, no Windows device or short name, and a first segment that
+    is not one of `reserved` (lower-case names, compared case-insensitively). `ntpath.isreserved` also refuses a
+    segment with a control or forbidden character or a trailing dot or space, but it reads `C:` or `C:x` as a drive
+    and passes them, so a colon (drive letter, data stream) is refused here."""
     path = name.replace("\\", "/")
     parts = path.split("/")
-    if (any(part in ("", ".", "..") or ntpath.isreserved(part) or SHORT_NAME.search(part) for part in parts)
+    if (":" in path or any(part in ("", ".", "..") or ntpath.isreserved(part) or SHORT_NAME.search(part)
+                           for part in parts)
             or parts[0].casefold() in reserved):
-        raise RevisionError("invalid", "Unsafe or reserved scene dependency path", name)
+        raise RevisionError("invalid", "Unsafe or reserved relative file path", name)
     return path
 
 
