@@ -19,7 +19,9 @@ Nothing expected is taken from the product's own output.
 
 import hashlib
 import json
+import math
 import os
+import re
 import shutil
 import stat
 import struct
@@ -683,6 +685,93 @@ def test_store_identity_is_checked(tmp_path):
     assert not (tmp_path / "no store here").exists(), "inspect must not create a store"
     usage = asrp("scene", "inspect", S1_R, cwd=tmp_path)
     assert usage.returncode == 2 and usage.stdout == b"", show(usage)
+
+
+# The plate with zeros written three negative ways (rows 1, 2, 3 of 0-based rows; columns y, z, x) and positive zeros
+# elsewhere. NEG_ZERO_PLACES lists exactly the (row, column) places that carry a negative zero.
+NEG_ZERO_OBJ = """# plate: signed zeros
+v 0.0 0.0 0.0
+v 2.0 -0.0 0.0
+v 2.0 2.0 -0
+v -0.000000 2.0 0.0
+v 1.0 3.0 0.5
+v 3.0 1.0 0.25
+f 3 1 2
+f 1 4 5 3
+f 2 6 3 5 4
+"""
+POS_ZERO_OBJ = NEG_ZERO_OBJ.replace("-0.000000", "0.0").replace("-0.0", "0.0").replace("-0\n", "0.0\n")
+NEG_ZERO_PLACES = {(1, 1), (2, 2), (3, 0)}
+
+
+def test_negative_zero_obj_reads_as_intended(tmp_path):
+    """Guard: the two OBJs differ only in the sign of the three zeros, and the reader sees the signs."""
+    (tmp_path / "n.obj").write_text(NEG_ZERO_OBJ, encoding="ascii", newline="\n")
+    (tmp_path / "p.obj").write_text(POS_ZERO_OBJ, encoding="ascii", newline="\n")
+    neg, faces = read_obj(tmp_path / "n.obj")
+    pos, pos_faces = read_obj(tmp_path / "p.obj")
+    assert faces == pos_faces and neg == pos  # equal by value ...
+    signs = {(r, c) for r, row in enumerate(neg) for c, x in enumerate(row) if math.copysign(1.0, x) < 0}
+    assert signs == NEG_ZERO_PLACES  # ... but negative exactly at those places
+    assert not any(math.copysign(1.0, x) < 0 for row in pos for x in row)
+    assert "-" not in POS_ZERO_OBJ
+
+
+def test_the_view_keeps_negative_zero_and_only_the_fingerprint_folds_it(tmp_path):
+    """Spec section 4 (and section 6 step 3, which compares float32 bits from the view): vertices_mm keeps every
+    source number bit for bit, a negative zero included; only reference_sha256 folds -0.0 to 0.0, so it equals the
+    fingerprint of the same geometry written with positive zeros."""
+    views = {}
+    for name, obj in (("neg", NEG_ZERO_OBJ), ("pos", POS_ZERO_OBJ)):
+        folder = rich_scene(tmp_path / name, plate_obj=obj)
+        store = tmp_path / f"store {name}"
+        out = published(folder, store, tmp_path)
+        views[name] = view_of(store, out["revision"], tmp_path)
+    neg_points, faces = read_obj(tmp_path / "neg" / "plate.obj")
+    folded = [[x if x else 0.0 for x in p] for p in neg_points]  # every zero positive
+    expected = fingerprint(folded, faces)
+    for sid in ("surface.bone.skull.rest", "surface.bone.plate.rest"):
+        neg = next(s for s in views["neg"]["surfaces"] if s["id"] == sid)
+        pos = next(s for s in views["pos"]["surfaces"] if s["id"] == sid)
+        signs = {(r, c) for r, row in enumerate(neg["vertices_mm"]) for c, x in enumerate(row)
+                 if struct.pack("<d", x) != struct.pack("<d", abs(x))}
+        assert signs == NEG_ZERO_PLACES, f"{sid}: negative zeros in the view at {sorted(signs)}"
+        assert [struct.pack("<3d", *p) for p in neg["vertices_mm"]] == [struct.pack("<3d", *p) for p in neg_points]
+        assert not any(math.copysign(1.0, x) < 0 for row in pos["vertices_mm"] for x in row)
+        assert neg["reference_sha256"] == expected == pos["reference_sha256"], sid
+
+
+# Faces naming one vertex twice while still having three distinct ones (the second face, 0-based index 1, of the
+# plate); Blender's mesh.validate() deletes such a face, so the view must refuse it.
+REPEATED_CORNER_PLATES = {
+    "adjacent repeat": PLATE_OBJ.replace("f 1/1 4/1 5/1 3/1", "f 1 2 2 3"),
+    "separated repeat": PLATE_OBJ.replace("f 1/1 4/1 5/1 3/1", "f 1 2 3 2"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REPEATED_CORNER_PLATES))
+def test_a_face_naming_a_vertex_twice_is_invalid(tmp_path, case):
+    """Ruling after the Blender 5.2.1 measurement: a face that names one vertex more than once is refused as
+    `invalid` wherever the repeat sits, at import or at inspect; no view, nothing published or changed, and the error
+    lets a reader find the face (the OBJ or surface, and the face)."""
+    assert REPEATED_CORNER_PLATES[case] != PLATE_OBJ
+    folder = rich_scene(tmp_path / "bad", plate_obj=REPEATED_CORNER_PLATES[case])
+    assert asrp("check", folder / "scene.json", cwd=tmp_path).returncode == 0  # valid v1: only the new boundary
+    store = tmp_path / "store"
+    imp = asrp("scene", "import-v1", folder, "--store", store, cwd=tmp_path)
+    if imp.returncode == 1:
+        err = assert_error(imp, "invalid")
+        assert not (store / "scenes").exists() or not any((store / "scenes").iterdir()), "nothing may be published"
+    else:
+        assert imp.returncode == 0, f"SET-UP (ticket 001) failed, not the scene view:\n{show(imp)}"
+        out = one_object(imp.stdout)
+        before = tree(store)
+        err = assert_error(inspect(store, out["revision"], tmp_path), "invalid")
+        assert tree(store) == before, "a refused inspect changed the store"
+    where = f"{err['at']} {err['message']}"
+    assert any(s in where for s in ("plate.obj", "surface.bone.skull.rest", "surface.bone.plate.rest")), err
+    # the face: the word and its number, 0-based (1) or 1-based (2), as a number of its own (not inside a digest)
+    assert "face" in where.lower() and re.search(r"(?<![0-9A-Za-z])[12](?![0-9A-Za-z])", where), err
 
 
 @pytest.mark.parametrize("case", sorted(BAD_PLATES))
