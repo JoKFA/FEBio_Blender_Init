@@ -12,6 +12,7 @@ build themselves. Never the product's own output. Every command goes through the
 
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -156,6 +157,18 @@ def test_the_helpers_reject_what_they_must(tmp_path):
     with pytest.raises(AssertionError):
         check_store(store)
     jaw.write_bytes(good)
+    (store / "jobs").mkdir()  # job records (spec section 7) may sit in the store
+    (store / "jobs" / "record.json").write_bytes(b"{}")
+    check_store(store)
+    (store / "views").mkdir()  # any other top-level entry may not
+    with pytest.raises(AssertionError):
+        check_store(store)
+    (store / "views").rmdir()
+    shutil.rmtree(store / "jobs")
+    (store / "jobs").write_bytes(b"")  # jobs must be a folder
+    with pytest.raises(AssertionError):
+        check_store(store)
+    (store / "jobs").unlink()
     (store / "scenes" / sha(m) / "view.json").write_bytes(b"{}")  # anything beside the manifest
     with pytest.raises(AssertionError):
         check_store(store)
@@ -378,6 +391,47 @@ def test_a_reference_outside_the_rules_is_refused_and_nothing_is_published(tmp_p
     before = snapshot(store)
     src = copy_s1(tmp_path / "src")
     skull_points_at(src, PATHS[case](src))
+    err = error(import_v1(src, store), 1)
+    assert err["code"] == "invalid", err
+    assert snapshot(store) == before
+
+
+SKULL_SHA = "eeb7b9a8386721044b24dc3ceafca55f7c29bc3599b6ff2f0f326af25b9e4b19"  # as scene.json declares it
+
+
+def _stream(src: Path) -> str:
+    try:  # on NTFS this makes a real stream holding skull.obj's bytes, so only the rule is in the way
+        (src / "skull.obj:stream").write_bytes((src / "skull.obj").read_bytes())
+    except OSError:
+        pass  # the file system has no streams: the scene still refers to it, and it must be refused unopened
+    return "skull.obj:stream"
+
+
+def _dotted_folder(src: Path) -> str:
+    (src / "meshes").mkdir()
+    (src / "meshes" / "skull.obj").write_bytes((src / "skull.obj").read_bytes())
+    return "meshes./skull.obj"  # Windows opens meshes/skull.obj
+
+
+# Each name opens skull.obj's own bytes on Windows (or names a file that cannot exist), and no other rule refuses
+# it: no device name, no short name, not absolute or drive-relative, and no alias of a path the scene also uses
+# (the skull is the only user of skull.obj).
+SEGMENT_ALIASES = {
+    "trailing-dot": lambda src: "skull.obj.",
+    "trailing-space": lambda src: "skull.obj ",
+    "dotted-folder": _dotted_folder,
+    "colon-stream": _stream,
+    "control-char": lambda src: "sku\x01ll.obj",
+    "tab": lambda src: "skull\t.obj",
+}
+
+
+@pytest.mark.parametrize("case", sorted(SEGMENT_ALIASES))
+def test_a_segment_windows_would_alter_is_refused_and_nothing_is_published(tmp_path, s1_store, case):
+    store, _ = s1_store
+    before = snapshot(store)
+    src = copy_s1(tmp_path / "src")
+    skull_points_at(src, SEGMENT_ALIASES[case](src), SKULL_SHA)
     err = error(import_v1(src, store), 1)
     assert err["code"] == "invalid", err
     assert snapshot(store) == before
