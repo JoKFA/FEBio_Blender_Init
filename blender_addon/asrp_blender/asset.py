@@ -34,8 +34,8 @@ LAYER_WORDS = {"physics": "Physics only", "final": "Final shape"}
 TET_FILES = {"coarse": "lips_lattice.json", "fine": "lips.json"}  # data/tetmesh/ of the project
 TET_CHOICES = (("coarse", "Coarse lattice (Ziva's tet size)", "Imports with the regular lattice and Ziva's soft attachments"),
                ("fine", "Fine (lips move separately)", "Imports with the fine tet mesh and our attachments"))
-TET_LINES = {"coarse": "Moves the lips as one body, like Ziva. About 1 s per run.",
-             "fine": "Upper and lower lip move separately. About 30 s per run."}
+TET_LINES = {"coarse": "Moves the lips as one body, like Ziva.",
+             "fine": "Upper and lower lip move separately."}  # how long a run takes is shown after it, measured (Checks)
 TISSUE_SETTINGS = "lab"  # Open asset imports with Ziva's measured material values (the T-34 report used them)
 IMPORT_TIMEOUT_S = 900  # the first import after installing may have to build the Python environment
 # After Open asset every 3D view looks at the asset straight from the front (a mouth is judged from the front; the asset's

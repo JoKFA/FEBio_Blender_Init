@@ -2,6 +2,7 @@
 
 import atexit
 import json
+import struct
 import subprocess
 import textwrap
 import time
@@ -167,6 +168,7 @@ def playback_cache(manifest: dict, version: str = "physics") -> str:
 
 def build_playback_object(context, manifest: dict, folder: Path, version: str = "physics"):
     cache_file = playback_cache(manifest, version)
+    check_point_cache(folder, manifest, cache_file)
     label = f" ({version})" if manifest.get("versions") else ""
     mesh = bpy.data.meshes.new(f"ASRP {Path(manifest['source']['feb']).stem}{label}")
     # from_pydata keeps vertex order, which the point cache relies on.
@@ -265,10 +267,61 @@ def read_manifest(folder: Path) -> dict:
     path = Path(folder) / "playback.json"
     if not path.is_file():
         raise ValueError(f"No playback.json in {folder}")
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:  # broken JSON, or bytes that are not UTF-8
+        raise ValueError(f"playback.json in {folder} is damaged and cannot be read ({exc}). "
+                         "Run the scene again to write the result anew") from None
+    if not isinstance(manifest, dict):
+        raise ValueError(f"playback.json in {folder} is damaged: it is not a JSON object")
     if manifest.get("format") != PLAYBACK_FORMAT:
         raise ValueError(f"Unsupported bundle format {manifest.get('format')!r}")
+    missing = [key for key in ("source", "vertices", "faces", "materials", "face_materials", "fps", "frame_count")
+               if key not in manifest]
+    if "cache" not in manifest and "versions" not in manifest:
+        missing.append("cache (or versions)")
+    if missing:
+        raise ValueError(f"playback.json in {folder} is damaged: it has no {', '.join(missing)}. "
+                         "Run the scene again to write the result anew")
     return manifest
+
+
+def check_point_cache(folder: Path, manifest: dict, cache_file: str) -> None:
+    """Refuse a point cache that is cut off or does not belong to its manifest, before anything is built from it.
+    Blender's Mesh Cache modifier plays a short file without a word, so the header (PC2: 12-byte magic, version, points,
+    start, rate, samples) is read here and the file's length must be exactly header + samples * points * 12 bytes, with the
+    manifest's number of vertices and frames. Pure Python: Blender's own numpy is not assumed."""
+    path = Path(folder) / cache_file
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            head = handle.read(struct.calcsize("<12siiffi"))
+    except OSError as exc:
+        raise ValueError(f"The point cache {cache_file} of {folder} cannot be read: {exc}") from None
+    if len(head) < struct.calcsize("<12siiffi"):
+        raise ValueError(f"The point cache {cache_file} is cut off: it is shorter than its header")
+    magic, version, points, _start, _rate, samples = struct.unpack("<12siiffi", head)
+    if magic != b"POINTCACHE2\0" or version != 1:
+        raise ValueError(f"The point cache {cache_file} is not a version 1 PC2 file")
+    expected = len(head) + samples * points * 12
+    if size != expected:
+        raise ValueError(f"The point cache {cache_file} is cut off or damaged: its header says {samples} frames of "
+                         f"{points} points ({expected} bytes) but the file has {size} bytes")
+    if points != len(manifest["vertices"]) or samples != int(manifest["frame_count"]):
+        raise ValueError(f"The point cache {cache_file} holds {samples} frames of {points} points; playback.json "
+                         f"says {manifest['frame_count']} frames of {len(manifest['vertices'])} vertices")
+
+
+def run_time_line(report) -> str:
+    """How long the run took, as the run report measured it: generate_s + febio_s + post_s (the whole `asrp run`).
+    Empty when the report does not carry the three numbers (an older report, or a FEBio run that gave no time)."""
+    timing = report.get("timing") if isinstance(report, dict) else None
+    if not isinstance(timing, dict):
+        return ""
+    parts = [timing.get(key) for key in ("generate_s", "febio_s", "post_s")]
+    if not all(isinstance(p, (int, float)) and not isinstance(p, bool) and p >= 0 for p in parts):
+        return ""
+    return f"Run time: {sum(parts):.1f} s"
 
 
 def read_report(run_dir) -> dict | None:
@@ -1335,6 +1388,9 @@ class ASRP_PT_checks(bpy.types.Panel):
             return
         report = read_report(run_dir)
         wrapped(context, layout, f"Run: {run_name}")
+        took = run_time_line(report)
+        if took:
+            wrapped(context, layout, took)
         rows = check_rows(report) if report is not None else None
         if rows is None:
             wrapped(context, layout, "The run report is unreadable (run_report.json is missing or not shaped like a report).", "ERROR", alert=True)
