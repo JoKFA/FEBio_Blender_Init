@@ -18,8 +18,13 @@ name is a one-line change request):
 - A highlight shows its rows as the points of an evaluated point cloud (what the add-on draws today); the test maps
   every point back to a row of the source surface by its world position, so it does not depend on how the overlay
   is built.
-- `asrp_order_scope` on a freshly opened scene mesh is not checked: the spec lists the property but gives no value
-  for a mesh that carries no result.
+- `asrp_order_scope` is absent on a freshly opened scene mesh (ruling 46: it appears only with an attached result).
+
+Rulings 44, 45, 46 and 48 (`.local/scratch/t44/rulings.md`) are tested at the end of this file: a "Press <label>" in
+a refusal names a button a panel draws; Open asset's own store `runs/_store` that cannot be used is refused in
+English, naming the folder, with the scene unchanged, and `_store` is never loaded as a run (these drive Open asset,
+which needs the lab export: without data/lab_export they skip with NOT VERIFIED); follow re-checks the instance it
+follows each time.
 
 Set-up: the stores are written here, byte for byte as spec section 1 defines them (store.json, blobs/H,
 scenes/R/scene.json; a rename-only revision reuses the scene blob and changes only the entity rows, spec section 3),
@@ -911,3 +916,197 @@ def test_open_makes_one_dot_per_landmark_of_the_view(import_run):
         assert math.dist(centre, p) < 1e-5, (i, centre, p)
     opened(r["open_s1"])
     assert ok(r["after_s1"])["dump"]["landmarks"] is None
+
+
+# --- ruling 46: no made-up order scope on a freshly opened mesh -----------------------------------------------------
+
+
+def test_a_freshly_opened_mesh_has_no_order_scope(twins, twins_run):
+    """Ruling 46: `asrp_order_scope` appears only with an attached result; Open writes none."""
+    opened(twins_run["open"])
+    dump = ok(twins_run["after"])["dump"]
+    for oid in twins["exp"]["surfaces"]:
+        assert "asrp_order_scope" not in one(dump, oid)["marks"], (oid, one(dump, oid)["marks"])
+
+
+# --- ruling 44: a "Press <label>" names a button a panel draws -------------------------------------------------------
+
+PRESS = re.compile(r"\b[Pp]ress (.+?)(?= again\b| first\b| to\b|[.,;:!?]|$)")
+OLD_SETUP = json.dumps({"tissues": [{"name": "tissue", "line": "tissue: 6 tets, fine mesh", "material": "neo-Hookean"}],
+                        "bones": [{"name": "plate", "line": "plate: follows plate_drive"}],
+                        "attachments": [{"name": "t1_plate", "line": "tissue to plate: 3 vertices, spring 3 N/mm"}]})
+
+
+def test_the_press_matcher():
+    assert PRESS.findall("x is gone. Press Open asset again.") == ["Open asset"]
+    assert PRESS.findall("No scene is open. Press Open scene first.") == ["Open scene"]
+    assert PRESS.findall("Press Run again if you want another one.") == ["Run"]
+    assert PRESS.findall("Delete the copies or press Open asset.") == ["Open asset"]
+    assert PRESS.findall("Nothing to do here.") == []
+
+
+@pytest.fixture(scope="module")
+def press_run(twins, tmp_path_factory) -> dict:
+    """The refusals a user can reach, each in its own Blender Scene, each followed by drawing every panel: the source
+    object deleted; a second instance of it; an unmarked mesh; a Physics setup as a .blend from before this ticket
+    holds it (no binding); a Scene where nothing was opened."""
+    tmp = tmp_path_factory.mktemp("c02_press")
+    t = twins
+    opener = {"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]}
+    cases = {
+        "deleted": [dict(opener), {"do": "delete", "object_id": "tissue.tissue2"},
+                    {"do": "highlight", "target": "attachment.t2_plate_a"}],
+        "two instances": [dict(opener), {"do": "duplicate", "object_id": "tissue.tissue2"},
+                          {"do": "highlight", "target": "attachment.t2_plate_a"}],
+        "unmarked": [dict(opener), {"do": "strip_marks", "object_id": "tissue.tissue"},
+                     {"do": "highlight", "target": "attachment.t1_plate"}],
+        "old blend": [{"do": "set_setup", "value": OLD_SETUP}, {"do": "highlight", "target": "attachment.t1_plate"}],
+        "nothing open": [{"do": "highlight", "target": "attachment.t1_plate"}],
+    }
+    steps, where = [], {}
+    for i, (name, case) in enumerate(cases.items()):
+        steps.append({"do": "new_scene", "name": f"case{i}"})
+        steps += case
+        where[name] = len(steps) - 1
+        steps.append({"do": "panel"})
+    out = run_blender(tmp, steps)
+    return {name: {"open": out[k - len(cases[name]) + 1], "refusal": out[k], "panel": out[k + 1]}
+            for name, k in where.items()}
+
+
+@pytest.mark.parametrize("case", ["deleted", "two instances", "unmarked", "old blend", "nothing open"])
+def test_a_refusal_names_only_buttons_a_panel_draws(press_run, case):
+    """Ruling 44: every "Press <label>" in the message of a refusal the user can reach is the label of an operator
+    button that one of the add-on's panels draws in that state (the wording is otherwise free)."""
+    r = press_run[case]
+    if case not in ("old blend", "nothing open"):
+        opened(r["open"])
+    message = refused(r["refusal"])["error"]
+    panel = ok(r["panel"])
+    assert not panel["errors"], panel["errors"]
+    drawn = {o["label"] for o in panel["ops"] if o["label"]}
+    assert drawn, "no button was drawn: the panel walk saw nothing"
+    asked = PRESS.findall(message)
+    missing = [label for label in asked if label not in drawn]
+    assert not missing, f"the message asks for {missing}, which no panel draws ({sorted(drawn)}): {message}"
+
+
+# --- ruling 48: follow re-checks the instance it follows each time ---------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def follow_check_run(twins, tmp_path_factory) -> dict:
+    """Open, a cache on tissue2, highlight t2_plate_b, follow at frame 2; then two of tissue2's row numbers swapped,
+    follow; swapped back, follow; its revision mark changed, follow; restored, follow."""
+    tmp = tmp_path_factory.mktemp("c02_follow_check")
+    t = twins
+    swap = {"do": "swap_rows", "object_id": "tissue.tissue2", "a": 3, "b": 6}
+    follow = {"do": "follow", "frame": 2}
+    out = run_blender(tmp, [
+        {"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]},
+        {"do": "cache", "object_id": "tissue.tissue2", "pc2": str(t["real"])},
+        {"do": "highlight", "target": "attachment.t2_plate_b"}, dict(follow),
+        dict(swap), dict(follow), dict(swap), dict(follow),
+        {"do": "set_mark", "object_id": "tissue.tissue2", "key": "asrp_revision", "value": "0" * 64}, dict(follow),
+        {"do": "restore_mark", "object_id": "tissue.tissue2", "key": "asrp_revision"}, dict(follow)])
+    return dict(zip(["open", "cache", "highlight", "good", "swap", "swapped", "unswap", "unswapped", "mark", "marked",
+                     "restore", "restored"], out, strict=True))
+
+
+def rows_at(dump: dict, positions_m: list, what: str) -> list[int]:
+    """Every point of every point cloud, mapped to the one of `positions_m` (world, metres) it sits on."""
+    rows = []
+    for obj in dump["objects"]:
+        for p in obj["points"] or []:
+            hits = [r for r, q in enumerate(positions_m) if math.dist(p, q) < NEAR_M]
+            assert len(hits) == 1, f"{what}: a highlight point at {p} is on {len(hits)} of the expected positions"
+            rows.extend(hits)
+    return sorted(rows)
+
+
+@pytest.mark.parametrize("change", ["swapped", "marked"])
+def test_follow_stays_at_rest_when_the_instance_no_longer_checks_out(twins, follow_check_run, change):
+    """Ruling 48: with the highlight in place, two of the source's row numbers swapped (or its revision mark changed)
+    make follow at a deformed frame leave the points on the rest rows instead of following the cache; once restored,
+    follow follows again."""
+    r = follow_check_run
+    opened(r["open"])
+    assert ok(r["highlight"])["finished"], r["highlight"]["error"]
+    points = twins["exp"]["surfaces"]["tissue.tissue2"]["points"]
+    rest = [[c * SCALE for c in p] for p in points]
+    moved = [[struct.unpack("<f", struct.pack("<f", c))[0] * SCALE for c in p] for p in lifted(points, 3, real_motion)[2]]
+    assert rows_at(ok(r["good"])["dump"], moved, "set-up, before the change: following") == [3, 6]
+    ok(r["swap" if change == "swapped" else "mark"])
+    assert rows_at(ok(r[change])["dump"], rest, f"{change}: expected at rest, it still follows an instance that fails its check") == [3, 6]
+    after = "unswapped" if change == "swapped" else "restored"
+    assert rows_at(ok(r[after])["dump"], moved, f"restored after {change}: expected to follow again") == [3, 6]
+
+
+# --- ruling 45: Open asset's own store, runs/_store ------------------------------------------------------------------
+
+LAB_EXPORT = REPO / "data" / "lab_export"
+LATTICE = REPO / "data" / "tetmesh" / "lips_lattice.json"
+
+
+@pytest.fixture(scope="module")
+def asset_store_run(twins, tmp_path_factory) -> dict:
+    """Open asset (the lab export, coarse lattice) with runs/_store a file, then a folder holding something that is
+    not a store, each after a scene was opened and a bystander made; then with a fresh runs folder, where it works,
+    and Load run folder / Load result pointed at the new runs/_store."""
+    if not (LAB_EXPORT / "joints.json").is_file() or not LATTICE.is_file():
+        pytest.skip("NOT VERIFIED: Open asset needs data/lab_export and data/tetmesh/lips_lattice.json")
+    tmp = tmp_path_factory.mktemp("c02_asset_store")
+    blocked_file = tmp / "runs file"
+    blocked_file.mkdir()
+    (blocked_file / "_store").write_bytes(b"not a store\n")
+    blocked_dir = tmp / "runs other"
+    (blocked_dir / "_store").mkdir(parents=True)
+    (blocked_dir / "_store" / "notes.txt").write_bytes(b"someone else's notes\n")
+    fresh = tmp / "runs fresh"
+    t = twins
+    out = run_blender(tmp, [
+        {"do": "bystander", "name": "Bystander"},
+        {"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]},
+        {"do": "env", "name": "ASRP_RUNS_DIR", "value": str(blocked_file)}, {"do": "dump"},
+        {"do": "open_asset"}, {"do": "dump"},
+        {"do": "env", "name": "ASRP_RUNS_DIR", "value": str(blocked_dir)},
+        {"do": "open_asset"}, {"do": "dump"},
+        {"do": "env", "name": "ASRP_RUNS_DIR", "value": str(fresh)},
+        {"do": "open_asset"},
+        {"do": "load_run_folder", "directory": str(fresh / "_store")},
+        {"do": "load_playback", "directory": str(fresh / "_store")}])
+    return {"tmp": tmp, "blocked_file": blocked_file, "blocked_dir": blocked_dir, "fresh": fresh,
+            **dict(zip(["bystander", "open", "env1", "before", "file", "after_file", "env2", "dir", "after_dir", "env3",
+                        "good", "load_run", "load_playback"], out, strict=True))}
+
+
+def english(message: str) -> bool:
+    return all(32 <= ord(c) < 127 for c in message.strip())
+
+
+@pytest.mark.parametrize("case", ["file", "dir"])
+def test_open_asset_refuses_a_store_folder_it_cannot_use(asset_store_run, case):
+    """Ruling 45: runs/_store a file, or a folder holding something that is not a store: Open asset is refused with an
+    English message (printable ASCII, no localised operating-system text) that names the folder; the scene and what
+    is in the way stay exactly as they were."""
+    r = asset_store_run
+    opened(r["open"])
+    message = refused(r[case])["error"]
+    assert english(message), f"the message is not plain English: {message!r}"
+    assert "_store" in message, f"the message does not name the store folder: {message}"
+    before = ok(r["before"])["dump"]
+    same_objects(before, ok(r[f"after_{case}"])["dump"])
+    assert (r["blocked_file"] / "_store").read_bytes() == b"not a store\n"
+    assert sorted(p.name for p in (r["blocked_dir"] / "_store").iterdir()) == ["notes.txt"]
+    assert (r["blocked_dir"] / "_store" / "notes.txt").read_bytes() == b"someone else's notes\n"
+
+
+def test_the_asset_store_is_never_loaded_as_a_run(asset_store_run):
+    """Ruling 45: after a working Open asset, runs/_store exists; Load run folder and Load result on it are refused
+    and add no result."""
+    r = asset_store_run
+    assert ok(r["good"])["finished"], f"set-up: Open asset with a fresh runs folder failed: {r['good']['error']}"
+    assert (r["fresh"] / "_store" / "store.json").is_file(), "set-up: Open asset made no store at runs/_store"
+    for key in ("load_run", "load_playback"):
+        step = refused(r[key])
+        assert step["results_added"] == 0, (key, step)

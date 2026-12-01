@@ -27,6 +27,13 @@ the add-on says about itself. Steps:
     {"do": "strip_marks", "object_id"}                 remove every asrp_* custom property and the asrp_source_row
                                                        attribute from its mesh (an old, unmarked mesh)
     {"do": "new_scene", "name"} / {"do": "switch_scene", "name"}   make / show another Blender Scene in the window
+    {"do": "swap_rows", "object_id", "a", "b"}         swap two values of that mesh's asrp_source_row
+    {"do": "set_mark", "object_id", "key", "value"}    change one asrp_* property of that mesh;
+    {"do": "restore_mark", "object_id", "key"}         ... and put the old value back
+    {"do": "set_setup", "value"}                       the scene's Physics setup property as an older .blend holds it
+    {"do": "env", "name", "value"}                     set an environment variable of this Blender process
+    {"do": "open_asset"}                               press Open asset (bpy.ops.asrp.open_asset)
+    {"do": "load_run_folder" | "load_playback", "directory"}   press Load run folder / Load result on a folder
 
 "open", "open_source" and "highlight" also record, while the operator runs, every file the add-on's Python opens
 (builtins.open, io.open, os.open) and every command line it starts (subprocess.Popen).
@@ -286,6 +293,15 @@ def draw(cls) -> list:
     return log
 
 
+def op_label(idname: str) -> str:
+    """What a button drawn without text shows: the operator's own label (bl_label)."""
+    module, name = idname.split(".", 1)
+    try:
+        return getattr(getattr(bpy.ops, module), name).get_rna_type().name
+    except Exception:  # noqa: BLE001  an operator that is not registered has no label
+        return ""
+
+
 def rows_of(log) -> float:
     total, lines = 0.0, {}
     for r in log:
@@ -310,6 +326,7 @@ def panel() -> dict:
                 out["texts"].append({"panel": name, "text": r["text"]})
             if r["what"] == "op":
                 out["ops"].append({"panel": name, "idname": r["idname"], "text": r["text"],
+                                   "label": r["text"] or op_label(r["idname"]),
                                    "props": {k: plain(v) for k, v in vars(r["props"]).items()}})
     px = 0.0
     for name in ORDER:
@@ -399,6 +416,35 @@ def run(step: dict) -> dict:
         if "asrp_source_row" in me.attributes:
             me.attributes.remove(me.attributes["asrp_source_row"])
         return {}
+    if do == "swap_rows":  # swap two values of the mesh's asrp_source_row (the same step again swaps them back)
+        attr = the(step["object_id"]).data.attributes["asrp_source_row"]
+        a, b = int(step["a"]), int(step["b"])
+        attr.data[a].value, attr.data[b].value = attr.data[b].value, attr.data[a].value
+        return {"rows": [attr.data[a].value, attr.data[b].value]}
+    if do == "set_mark":  # change one asrp_* custom property of the mesh; restore_mark puts the old value back
+        me = the(step["object_id"]).data
+        SAVED[(step["object_id"], step["key"])] = me[step["key"]]
+        me[step["key"]] = step["value"]
+        return {}
+    if do == "restore_mark":
+        the_mesh = [o for o in bpy.context.scene.objects if o.type == "MESH"
+                    and o.data.get("asrp_object_id") == step["object_id"]]
+        assert len(the_mesh) == 1
+        the_mesh[0].data[step["key"]] = SAVED.pop((step["object_id"], step["key"]))
+        return {}
+    if do == "set_setup":  # what a .blend saved before this ticket holds in the Physics setup property
+        scene.asrp_asset_setup = step["value"]
+        return {}
+    if do == "env":
+        os.environ[step["name"]] = step["value"]
+        return {}
+    if do == "open_asset":
+        return press(lambda: bpy.ops.asrp.open_asset())
+    if do in ("load_run_folder", "load_playback"):
+        before = len(scene.asrp_results)
+        out = press(lambda: getattr(bpy.ops.asrp, do)(directory=step["directory"]))
+        out["results_added"] = len(scene.asrp_results) - before
+        return out
     if do == "new_scene":
         new = bpy.data.scenes.new(step["name"])
         bpy.context.window.scene = new
@@ -409,6 +455,7 @@ def run(step: dict) -> dict:
     raise ValueError(f"unknown step {do!r}")
 
 
+SAVED: dict = {}
 results = []
 for step in spec["steps"]:
     try:
