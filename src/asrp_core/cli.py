@@ -341,10 +341,11 @@ def cmd_list_motions(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from asrp_core.results_cli import add_results_commands
     from asrp_core.scene_cli import SceneArgumentParser, add_scene_commands
 
     argv = sys.argv[1:] if argv is None else argv
-    parser_class = SceneArgumentParser if argv[:1] == ["scene"] else argparse.ArgumentParser
+    parser_class = SceneArgumentParser if argv[:1] in (["scene"], ["results"]) else argparse.ArgumentParser
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -425,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
     cmp.set_defaults(func=cmd_compare)
 
     add_scene_commands(sub)
+    add_results_commands(sub)
     args = parser.parse_args(argv)
     return args.func(args)
 
