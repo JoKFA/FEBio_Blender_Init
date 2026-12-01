@@ -59,7 +59,7 @@ def identity(folder, stream_id: str) -> dict:
     real frames, the file's length, how far the motion file covers, and the read-back result. Plus whether the
     stream may be used as a complete run: it may not when its file is a prefix of the requested frames or does
     not match its own seal: no seal.json, no entry for the stream's file, a byte count or sha256 that differs from
-    the file. "complete" and "why_not_complete" say so; the export's overall status is ignored."""
+    the file; the same for motion.json, whose jaw motion `asrp compare` matches. "complete" and "why_not_complete" say so; the export's overall status is ignored."""
     folder = Path(folder)
     report = session(folder)
     entry = _stream(report, stream_id, folder)
@@ -104,6 +104,16 @@ def identity(folder, stream_id: str) -> dict:
         sha_ok = hashlib.sha256(samples.read_bytes()).hexdigest() == sealed.get("sha256")
         if not sha_ok:
             problems.append(f"{samples.name} does not match the sha256 in seal.json")
+    if seal is not None and motion is not None:  # the jaw motion that `asrp compare` matches is vouched for too
+        record = files.get("motion.json") if isinstance(files, dict) else None
+        data = (folder / "motion.json").read_bytes()
+        if not isinstance(record, dict):
+            problems.append("seal.json has no entry for motion.json, so the motion record is not vouched for")
+        else:
+            if record.get("bytes") != len(data):
+                problems.append(f"motion.json has {len(data)} bytes but seal.json records {record.get('bytes')} bytes")
+            if hashlib.sha256(data).hexdigest() != record.get("sha256"):
+                problems.append("motion.json does not match the sha256 in seal.json")
     back = _json(folder, "readback_report.json", required=False)
     readback = None if back is None else {
         "alembic_verified": back.get("alembic_verified"), "ok": back.get("ok"),
