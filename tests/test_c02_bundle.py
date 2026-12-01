@@ -544,6 +544,73 @@ def test_C02_a_cache_name_that_is_a_short_name_or_a_device_is_refused(tmp_path, 
     assert after == before
 
 
+def test_C02_timeline_fps_is_a_float_even_when_playback_json_holds_an_integer(tmp_path):
+    # coordinator ruling: timeline.fps is always a float. C tells 30 from 30.0 (SPEC section 8: "canonical 1 differs
+    # from 1.0"), so a reader that kept the integer would publish a different H for the same package.
+    folder = hand_package(tmp_path / "pkg", fps=30)
+    assert '"fps": 30,' in (folder / "playback.json").read_text(encoding="utf-8")  # an integer in the source
+    before = tree(folder)
+    proc = inspect(folder, cwd=tmp_path / "work")
+    m = succeeded(proc)
+    marked = json.loads(proc.stdout, parse_int=lambda s: ("int", s), parse_float=lambda s: ("float", s))
+    kind, text = marked["timeline"]["fps"]
+    assert kind == "float" and float(text) == 30.0, marked["timeline"]["fps"]  # the stdout bytes hold a float
+    exp = expected(folder)
+    exp["fps"] = 30.0
+    check_bundle_manifest(m, exp, folder)
+
+    as_float = json.loads(json.dumps(m))
+    as_float["timeline"]["fps"] = 30.0
+    as_int = json.loads(json.dumps(m))
+    as_int["timeline"]["fps"] = 30
+    h_float, h_int = sha(canonical(as_float)), sha(canonical(as_int))
+    assert h_float != h_int
+    assert succeeded(inspect(folder, "--expect-sha256", h_float, cwd=tmp_path / "work")) == m
+    refused(inspect(folder, "--expect-sha256", h_int, cwd=tmp_path / "work"), "digest_mismatch")
+    assert tree(folder) == before
+
+
+@pytest.mark.parametrize("face", [[0, 1, 1, 2], [0, 1, 2, 1]], ids=["repeat_adjacent", "repeat_apart"])
+def test_C02_a_rest_face_that_names_one_vertex_twice_is_invalid(tmp_path, face):
+    # SPEC section 4: every face has at least three different vertices; a repeated corner is not a polygon
+    folder = hand_package(tmp_path / "pkg", faces=[face, [0, 2, 3]])
+    before = tree(folder)
+    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
+    assert tree(folder) == before
+
+
+@pytest.mark.parametrize("name", ["playback_final.pc2.", "playback_final.pc2 ", "sub./playback_final.pc2",
+                                  "sub /playback_final.pc2"])
+def test_C02_a_cache_name_with_a_segment_ending_in_a_dot_or_space_is_refused(tmp_path, name):
+    # Windows strips a trailing dot or space from each segment, so these names open playback_final.pc2 or
+    # sub/playback_final.pc2, which exist and are well-formed here: only the name rule can refuse them.
+    import ntpath
+    assert not any(ntpath.isreserved(part) for part in name.split("/"))  # not refused as a device name
+    assert "~" not in name and ":" not in name and "\\" not in name and ".." not in name.split("/")
+    folder = hand_package(tmp_path / "pkg", versions={"physics": "playback.pc2", "final": name})
+    (folder / "sub").mkdir()
+    shutil.copyfile(folder / "playback_final.pc2", folder / "sub" / "playback_final.pc2")
+    before = tree(tmp_path)
+    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
+    after = tree(tmp_path)
+    after.pop("work", None)
+    assert after == before
+
+
+def test_C02_cache_and_versions_physics_must_name_the_same_file(tmp_path):
+    # "cache" is always the physics version (playback.py docstring); here versions swaps the two layers.
+    # Both files exist and are valid PC2s of the right shape, so nothing else refuses the package.
+    folder = hand_package(tmp_path / "pkg", versions={"physics": "playback_final.pc2", "final": "playback.pc2"})
+    pb = json.loads((folder / "playback.json").read_text(encoding="utf-8"))
+    assert pb["cache"] == "playback.pc2" != pb["versions"]["physics"]
+    for name in ("playback.pc2", "playback_final.pc2"):
+        head = read_pc2(folder / name)
+        assert (head["points"], head["samples"], head["start"], head["rate"]) == (4, 2, 0.0, 1.0)
+    before = tree(folder)
+    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
+    assert tree(folder) == before
+
+
 def test_C02_an_unknown_playback_format_is_unsupported(tmp_path):
     folder = hand_package(tmp_path / "pkg", format="asrp-playback/9")
     refused(inspect(folder, cwd=tmp_path / "work"), "unsupported_format", where="playback.json")
