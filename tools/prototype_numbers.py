@@ -111,7 +111,8 @@ def rejudge_d(report: dict) -> dict:
     message = (f"volume / rest volume is between {n['min_volume_ratio']:.3f} (frame {n['min_volume_ratio_frame']}) and "
                f"{n['max_volume_ratio']:.3f}, outside [{low}, {high}]; the archived report was written when (d) looked "
                "only at the orientation")
-    return {**report, "checks": {**report["checks"], "d": {**d, "passed": False, "message": message}}}
+    return {**report, "passed": False,  # a failed check fails the run, as `asrp run` reports it
+            "checks": {**report["checks"], "d": {**d, "passed": False, "message": message}}}
 
 
 def triple(layer: dict, frame: int) -> str:

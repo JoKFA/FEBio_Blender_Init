@@ -566,7 +566,8 @@ def lab_transitions_of(table_path, motion_path) -> list[str]:
     job_run = Path(motion_path).resolve().parts[-3:-1]
     names = []
     for name, entry in table.items():
-        parts = str(entry.get("path") or "").replace("\\", "/").rstrip("/").split("/") if isinstance(entry, dict) else []
+        text = str(entry.get("path") or "").replace("\\", "/") if isinstance(entry, dict) else ""
+        parts = (text[:-1] if text.endswith("/") else text).split("/")  # one trailing slash is allowed, no other empty segment
         if len(parts) >= 2 and tuple(parts[-2:]) == tuple(job_run):
             names.append(name)
     if not names:
@@ -578,7 +579,11 @@ def lab_transitions_of(table_path, motion_path) -> list[str]:
 
 def starts_at_neutral(transition_name: str) -> bool:
     """A transition is named "<from> to <to>" (or "<from>_to_<to>"); it starts at the rest pose when <from> is neutral."""
-    return "neutral" in re.split(r"_to_| to ", transition_name, maxsplit=1)[0].lower()
+    parts = re.split(r"\s+to\s+|_to_", transition_name, maxsplit=1, flags=re.IGNORECASE)
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+        return False  # not "<from> to <to>": not understood, so not neutral (fails closed)
+    words = [w for w in re.split(r"[\s_]+", parts[0].lower()) if w]
+    return "neutral" in words and not {"non", "not", "un"} & set(words)  # a whole word, and not negated
 
 
 def read_lab_motion(path) -> np.ndarray:
