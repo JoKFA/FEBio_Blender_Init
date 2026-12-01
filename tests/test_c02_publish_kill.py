@@ -31,8 +31,8 @@ without writing anything more. The test either kills the process named by "pid" 
 so no finally block and no exit handler runs) once it has the line, or writes one byte to let it finish.
 
 Expected values: the manifests and blobs of the scenes these tests build, computed with the standard library
-(tests/c02_support.py), never the product's output. After a kill the store is read again by this test process
-with check_store, which hashes every blob and every manifest at the official paths.
+(tests/c02_support.py), never the product's output. After a kill the store is read again by a freshly started
+Python process running check_store, which hashes every blob and every manifest at the official paths.
 """
 
 import ctypes
@@ -52,6 +52,7 @@ from c02_support import (
     S1_REVISION,
     argv,
     check_store,
+    check_store_in_new_process,
     env,
     error,
     events,
@@ -252,8 +253,8 @@ def test_killed_at_a_stage_the_store_stays_complete_and_a_retry_publishes_once(t
         assert line["revision"] == r_b and path == store / "history" / f"{line['event_id']}.json"
     child.kill()
 
-    # a new reader, after the death, on the official paths only
-    state = check_store(store)
+    # a new reader, after the death, on the official paths only: a freshly started process
+    state = check_store_in_new_process(store)
     _record(store, child, state)
     for rel, data in a_files.items():
         assert (store / rel).read_bytes() == data, f"{rel} of the earlier version changed"
@@ -351,3 +352,28 @@ def test_an_import_over_a_damaged_shared_blob_reports_it_and_leaves_it(tmp_path,
     assert (err["expected"], err["actual"]) == (h, sha(bad))
     assert path.read_bytes() == bad and events(store) == before
     assert not (store / "scenes" / r_b).exists()  # no version without its whole closure
+
+
+# --- a failure after the event is installed does not turn a published import into a reported failure ------------
+
+
+@pytest.mark.skipif(not WINDOWS, reason="an open file blocks its folder's removal only on Windows")
+def test_a_staging_folder_that_cannot_be_removed_after_the_event_does_not_fail_the_import(tmp_path, store_with_a, held):
+    """Held at event_installed, the test opens a file inside the child's own staging folder (as an indexer or a
+    virus scanner may) and keeps it open while the child finishes: removing the staging folder then fails. The
+    import is published all the same, so the command must still exit 0 with that revision and that event."""
+    store, a = store_with_a
+    before = {p.name for p in (store / ".stage").iterdir()} if (store / ".stage").is_dir() else set()
+    src = variant(tmp_path / "b", "jaw.obj", "variant B")
+    r_b = sha(manifest(src, S1_INVENTORY))
+    child = held(src, store, "event_installed")
+    line = child.report()
+    mine = [p for p in (store / ".stage").iterdir() if p.is_dir() and p.name not in before]
+    assert len(mine) == 1, f"expected one staging folder of this publish under .stage, found {mine}"
+    with open(mine[0] / "held-open.bin", "wb") as blocker:  # Python opens without delete sharing
+        blocker.write(b"x")
+        blocker.flush()
+        out = imported(child.release())
+    assert (out["revision"], out["event_id"], out["store_id"]) == (r_b, line["event_id"], a["store_id"])
+    state = check_store_in_new_process(store)
+    assert set(state["events"]) == {a["event_id"], line["event_id"]} and r_b in state["revisions"]

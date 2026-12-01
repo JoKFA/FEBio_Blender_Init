@@ -169,13 +169,23 @@ def argv(*args) -> list[str]:
     return [sys.executable, "-B", "-m", "asrp_core.cli", *map(str, args)]
 
 
-def cli(*args, extra_env: dict | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(argv(*args), cwd=REPO, env=env(extra_env), capture_output=True, text=True,
-                          encoding="utf-8", timeout=600)
+def cli(*args, extra_env: dict | None = None, cwd: Path = REPO, timeout: float = 600) -> subprocess.CompletedProcess:
+    return subprocess.run(argv(*args), cwd=cwd, env=env(extra_env), capture_output=True, text=True,
+                          encoding="utf-8", timeout=timeout)
 
 
-def import_v1(source: Path, store: Path, *more) -> subprocess.CompletedProcess:
-    return cli("scene", "import-v1", source, "--store", store, *more)
+def import_v1(source: Path, store: Path, *more, cwd: Path = REPO, timeout: float = 600) -> subprocess.CompletedProcess:
+    return cli("scene", "import-v1", source, "--store", store, *more, cwd=cwd, timeout=timeout)
+
+
+def check_store_in_new_process(store: Path) -> dict:
+    """check_store run by a freshly started Python process (nothing of this process's state carries over)."""
+    code = ("import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import c02_support; "
+            "sys.stdout.write(json.dumps(c02_support.check_store(Path(sys.argv[2]))))")
+    proc = subprocess.run([sys.executable, "-B", "-c", code, str(Path(__file__).parent), str(store)], cwd=REPO,
+                          env=env(), capture_output=True, text=True, encoding="utf-8", timeout=600)
+    assert proc.returncode == 0, f"the store fails its invariants when read by a new process:\n{proc.stderr}"
+    return json.loads(proc.stdout)
 
 
 def ok(proc: subprocess.CompletedProcess) -> dict:

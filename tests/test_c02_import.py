@@ -13,6 +13,7 @@ build themselves. Never the product's own output. Every command goes through the
 import json
 import os
 import struct
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -43,6 +44,7 @@ from c02_support import (
     copy_s1,
     entities,
     error,
+    events,
     expected_blobs,
     import_v1,
     imported,
@@ -317,6 +319,28 @@ def _link_out(src: Path) -> str:
     return "linked/jaw.obj"
 
 
+def _short_file(src: Path) -> str:
+    (src / "longfilename.obj").write_bytes((src / "jaw.obj").read_bytes())
+    return "LONGFI~1.OBJ"
+
+
+def _short_folder(src: Path) -> str:
+    (src / "longfoldername").mkdir()
+    (src / "longfoldername" / "jaw.obj").write_bytes((src / "jaw.obj").read_bytes())
+    return "LONGFO~1/jaw.obj"
+
+
+def _short_reserved(src: Path) -> str:
+    _reserved(src)
+    return "TRAJEC~1.JSO"
+
+
+def _empty_segment(src: Path) -> str:
+    (src / "sub").mkdir(exist_ok=True)
+    (src / "sub" / "jaw.obj").write_bytes((src / "jaw.obj").read_bytes())
+    return "sub//jaw.obj"
+
+
 def _dotdot(src: Path) -> str:
     (src / "sub").mkdir()
     return "sub/../jaw.obj"  # stays inside the root, and is still refused
@@ -336,6 +360,15 @@ PATHS = {
     "trailing-dot-alias": lambda src: "jaw.obj.",
     "reserved-run-name": _reserved,
     "link-out-of-root": _link_out,
+    # 8.3 short names are aliases (where the volume makes them, each of these opens a real file with the right bytes)
+    "short-name-file": _short_file,
+    "short-name-folder": _short_folder,
+    "short-name-of-a-run-name": _short_reserved,
+    # a path must already be in normal form: not normalised silently
+    "dot-segment": lambda src: "./jaw.obj",
+    "dot-segment-backslash": lambda src: ".\\jaw.obj",
+    "empty-segment": _empty_segment,
+    "empty-segment-backslash": lambda src: _empty_segment(src).replace("/", "\\"),
 }
 
 
@@ -458,3 +491,109 @@ def test_chinese_and_spaces_in_both_paths(tmp_path):
     out = imported(import_v1(src, store))
     assert out["revision"] == S1_REVISION  # where the scene lies is not part of R
     published(store, out, src, S1_INVENTORY)
+
+
+# --- review rulings: short names, hard links, where a first import stages, the event's source digest ---------------
+
+
+def _short_name(path: Path) -> str | None:
+    """The 8.3 short name the volume gave `path`, or None when it gave none (short names off, or not Windows)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    buf = ctypes.create_unicode_buffer(1024)
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 1024):
+        return None
+    name = Path(buf.value).name
+    return name if name.upper() != path.name.upper() else None
+
+
+def test_why_short_names_are_refused_writing_one_overwrites_the_long_name(tmp_path):
+    """Plain file operations, no product: on a volume that makes 8.3 names, SCENE~1.JSO is scene.json."""
+    (tmp_path / "scene.json").write_bytes(b"the declaration")
+    short = _short_name(tmp_path / "scene.json")
+    if short is None:
+        pytest.skip("NOT VERIFIED: this volume gives no 8.3 short names, so the hazard cannot be shown here")
+    assert "~" in short, short
+    (tmp_path / short).write_bytes(b"overwritten")
+    assert (tmp_path / "scene.json").read_bytes() == b"overwritten"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["scene.json"]
+
+
+def test_an_obj_that_is_a_hard_link_to_a_file_outside_is_read_like_any_file(tmp_path):
+    """Ruled: no refusal. The bytes read through the link are the bytes hashed and stored."""
+    src = copy_s1(tmp_path / "src")
+    outside = tmp_path / "outside.obj"
+    outside.write_bytes((src / "jaw.obj").read_bytes() + b"# reached through a hard link\n")
+    (src / "jaw.obj").unlink()
+    try:
+        os.link(outside, src / "jaw.obj")
+    except OSError as e:
+        pytest.skip(f"NOT VERIFIED: this volume cannot make hard links ({e})")
+    replace_once(src / "scene.json", JAW_SHA.encode(), sha(outside.read_bytes()).encode(), count=2)
+    out = imported(import_v1(src, tmp_path / "store"))
+    published(tmp_path / "store", out, src, S1_INVENTORY)
+    assert (tmp_path / "store" / "blobs" / sha(outside.read_bytes())).read_bytes() == outside.read_bytes()
+
+
+def test_a_first_import_leaves_nothing_beside_the_store(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    imported(import_v1(S1, parent / "store"))  # a missing store
+    bad = copy_s1(tmp_path / "bad")
+    replace_once(bad / "scene.json", *STRICT["NaN"])
+    error(import_v1(bad, parent / "refused"), 1)  # a first import refused for a bad scene
+    assert sorted(p.name for p in parent.iterdir()) in (["store"], ["refused", "store"])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the parent is made unwritable with a Windows ACL")
+@pytest.mark.parametrize("good", [True, False], ids=["imported", "refused"])
+def test_a_first_import_into_an_empty_folder_stages_inside_it_not_in_its_parent(tmp_path, good):
+    """The store's parent denies creating files and folders in itself (a deny entry that its children do not
+    inherit); the empty store folder stays writable. A first import that stages in <store>/.stage/ is unaffected."""
+    parent = tmp_path / "parent"
+    store = parent / "store"
+    store.mkdir(parents=True)
+    src = S1
+    if not good:
+        src = copy_s1(tmp_path / "bad")
+        replace_once(src / "scene.json", *STRICT["NaN"])
+    deny = subprocess.run(["icacls", str(parent), "/deny", "*S-1-1-0:(AD,WD)"], capture_output=True)
+    assert deny.returncode == 0, deny
+    try:
+        with pytest.raises(OSError):
+            (parent / "probe.txt").write_bytes(b"x")  # the deny entry works
+        try:
+            proc = import_v1(src, store, timeout=90)
+        except subprocess.TimeoutExpired:
+            pytest.fail("the first import did not finish in 90 s: it keeps trying to create something in the "
+                        "store's parent folder")
+        if good:
+            out = imported(proc)
+            assert out["revision"] == S1_REVISION
+            check_store(store)
+        else:
+            assert error(proc, 1)["code"] == "invalid"
+    finally:
+        subprocess.run(["icacls", str(parent), "/remove:d", "*S-1-1-0"], capture_output=True)
+    assert sorted(p.name for p in parent.iterdir()) == ["store"]
+
+
+@pytest.mark.parametrize("leftover", [False, True], ids=["empty-stage", "leftover-in-stage"])
+def test_a_folder_holding_only_a_staging_area_counts_as_empty(tmp_path, leftover):
+    store = tmp_path / "store"
+    (store / ".stage").mkdir(parents=True)
+    if leftover:
+        (store / ".stage" / "old").mkdir()
+        (store / ".stage" / "old" / "partial.bin").write_bytes(b"left by a killed import")
+    out = imported(import_v1(S1, store))
+    published(store, out, S1, S1_INVENTORY)
+
+
+@pytest.mark.parametrize("given", ["scene.json", ".", "./scene.json"])
+def test_the_event_records_the_digest_of_the_imported_declaration_whatever_the_source_hint(tmp_path, given):
+    src = copy_s1(tmp_path / "src")
+    (src / "scene.json").write_bytes((src / "scene.json").read_bytes() + b"\n")  # not S1's digest
+    out = imported(import_v1(given, tmp_path / "store", cwd=src))
+    e = events(tmp_path / "store")[out["event_id"]]
+    assert e["source_json_sha256"] == sha((src / "scene.json").read_bytes()) != S1_SCENE_SHA
