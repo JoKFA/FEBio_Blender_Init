@@ -60,12 +60,12 @@ def test_the_example_trajectory_reads_back_unchanged(tmp_path):
 
 def write(tmp_path, data) -> Path:
     path = tmp_path / "t.json"
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8")
     return path
 
 
 def example() -> dict:
-    return json.loads((S1 / "trajectory.json").read_text())
+    return json.loads((S1 / "trajectory.json").read_text(encoding="utf-8"))
 
 
 def test_source_tag_is_optional_round_trips_and_a_bad_value_is_refused(tmp_path):
@@ -221,7 +221,7 @@ def test_hinge_angle_is_signed_and_works_for_a_tilted_axis():
 
 
 def with_landmarks(names=("oor_01", "oor_02"), frames=46):
-    data = json.loads((S1 / "trajectory.json").read_text())
+    data = json.loads((S1 / "trajectory.json").read_text(encoding="utf-8"))
     data["landmarks"] = {"names": list(names),
                          "translations_mm": [[[0.1 * f, 0.0, -0.5]] * len(names) for f in range(frames)]}
     return data
@@ -234,7 +234,7 @@ def test_a_trajectory_with_landmarks_round_trips_unchanged_and_one_frame_per_lin
     assert second == first
     trajectory.write(tmp_path / "b.json", second)
     assert (tmp_path / "a.json").read_bytes() == (tmp_path / "b.json").read_bytes()
-    text = (tmp_path / "a.json").read_text()
+    text = (tmp_path / "a.json").read_text(encoding="utf-8")
     assert text.count("\n") < 46 * 3 + 20  # drivers and landmarks each take a line per frame, not one per number
     assert "\r" not in text
 

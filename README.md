@@ -40,7 +40,7 @@ The last line printed is `run COMPLETE: 51 frames; plausibility PASSED`. The res
 | `uv run asrp check <scene.json> [trajectory.json]` | check a scene (and a motion against it) |
 | `uv run asrp import-asset <export folder> <new folder>` | turn the lab export in `data/lab_export` into a `scene.json`. Options `--tetmesh`, `--attachments`, `--tissue-settings`: [docs/16-pipeline.en.md](docs/16-pipeline.en.md) section 4 |
 | `uv run asrp list-motions <export folder>` | list the motions of an export folder, one JSON line each (the panel's motion list) |
-| `uv run asrp convert-motion <lab motion file> <scene.json> <new trajectory.json> --starts-at-rest --title "<name>"` | turn a lab motion file (`combined_checkpoints.pkl`) that starts at rest into a `trajectory.json` |
+| `uv run asrp convert-motion <lab motion file> <scene.json> <new trajectory.json> --starts-at-rest --transitions <lab transition table> --title "<name>"` | turn a lab motion file (`combined_checkpoints.pkl`) that the lab's transition table lists as starting at neutral into a `trajectory.json` |
 | `uv run asrp set-motion-title <trajectory.json> "<title>"` | set the name the Blender panel shows for a motion |
 | `uv run asrp run <scene.json> <trajectory.json> [--threads N]` | generate the FEBio model, solve it, run the five plausibility checks (a, b, b2, c, d), write a run folder (generated mode). FEBio uses 4 threads by default; `--threads 1` makes the playback files bit-identical between runs |
 | `uv run asrp run --feb <model.feb>` | stand-in mode: run an existing `.feb` as is, same run folder |

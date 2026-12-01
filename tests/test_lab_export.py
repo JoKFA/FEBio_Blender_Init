@@ -61,7 +61,7 @@ def test_empty_or_different_lengths_never_match():
 
 def test_obj_keeps_order_and_is_zero_based(tmp_path):
     path = tmp_path / "a.obj"
-    path.write_text("# c\nv 1 2 3\nv 4 5 6\nv 7 8 9\nf 1 2 3\nf 3/1 2/1 1/1\n")
+    path.write_text("# c\nv 1 2 3\nv 4 5 6\nv 7 8 9\nf 1 2 3\nf 3/1 2/1 1/1\n", encoding="utf-8")
     vertices, faces = parse_obj(path)
     assert vertices == [(1, 2, 3), (4, 5, 6), (7, 8, 9)]
     assert faces == [(0, 1, 2), (2, 1, 0)]

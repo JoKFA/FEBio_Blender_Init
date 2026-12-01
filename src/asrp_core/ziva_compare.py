@@ -47,6 +47,7 @@ PHYSICS, FINAL = "lips_physics", "lips_final"
 TARGET_START, TARGET_END = "x_middleres_OrbicularisOris0", "x_middleres_OrbicularisOris1"
 LOWER_LIP = "lower_lip_on_jaw"
 PACKAGE_TOLERANCE_MM = 1e-4
+SAME_JAW_TOLERANCE = 1e-9  # largest difference of one element of the jaw's 4x4 transform (rotation unitless, translation mm)
 REPO = Path(__file__).resolve().parents[2]
 
 TOPOLOGY_NOTE = (
@@ -415,6 +416,50 @@ def write_ziva_package(out: Path, z: ZivaRead, export_name: str, fps: float) -> 
                          "faces": int(len(z.triangles)), "note": TOPOLOGY_NOTE}}
 
 
+def check_same_jaw_motion(ours: Side, theirs: Side) -> float:
+    """Refuse two runs of different jaw motions; return the largest element difference when they are the same.
+
+    Both jaws are taken relative to their own first frame (Ziva's reader already does that; ours is rest-relative, so
+    it is multiplied by the inverse of its first frame). Every element of every frame's 4x4 transform must agree
+    within SAME_JAW_TOLERANCE: the same motion on both sides agrees to about 1e-13 (docs/13 E-19), a jaw 0.1 degree
+    off differs by about 1.7e-3. When either side's jaw is not known, the motions cannot be matched, which is refused
+    as well: a difference between two runs is meaningless when it is not known that they did the same thing."""
+    for side in (ours, theirs):
+        if side.jaw is None:
+            raise CompareRunError(f"cannot tell whether both runs did the same jaw motion: {side.label}: "
+                                  f"{side.jaw_missing or 'the jaw motion is not known'}")
+    arrays = {}
+    for side in (ours, theirs):
+        try:
+            arrays[side.label] = np.asarray(side.jaw, dtype=np.float64)
+        except (TypeError, ValueError):
+            raise CompareRunError(f"the {side.label} jaw motion is not an array of numbers") from None
+        if arrays[side.label].ndim != 3 or arrays[side.label].shape[0] < 1 or arrays[side.label].shape[1:] != (4, 4):
+            raise CompareRunError(f"the {side.label} jaw motion has shape {arrays[side.label].shape}; it must be "
+                                  "(frames, 4, 4) with at least one frame")
+        bad = np.argwhere(~np.isfinite(arrays[side.label]).all(axis=(1, 2)))
+        if len(bad):
+            who = "Ziva's export" if side.label == "ziva" else "our run"
+            raise CompareRunError(f"the jaw transform of {who} is not finite (NaN or infinite) at frame "
+                                  f"{int(bad[0][0])}; the motions cannot be compared")
+    a, b = arrays[ours.label], arrays[theirs.label]
+    if a.shape != b.shape:
+        raise CompareRunError(f"the two runs have jaw motions of different length: ours {a.shape[0]} frames, "
+                              f"Ziva's {b.shape[0]}")
+    try:
+        a = a @ np.linalg.inv(a[0])
+    except np.linalg.LinAlgError:
+        raise CompareRunError("our jaw transform of the first frame cannot be inverted") from None
+    difference = np.abs(a - b)
+    if not np.all(np.isfinite(difference)) or difference.max() > SAME_JAW_TOLERANCE:
+        worst = int(np.nanargmax(difference.reshape(len(a), -1).max(axis=1))) if np.any(np.isfinite(difference)) else 0
+        raise CompareRunError(
+            f"the two runs did not do the same jaw motion: the jaw's 4x4 transform differs by "
+            f"{float(np.nanmax(difference)):.3g} at frame {worst} (allowed {SAME_JAW_TOLERANCE:g}). A comparison of "
+            "two different motions says nothing; compare our run of the motion the Ziva export holds")
+    return float(difference.max())
+
+
 def compare_run(run_folder, ziva_folder, out_folder, target=None) -> dict:
     """The command. Returns the report (written as compare_report.json with the other files; see the module)."""
     out = check_out_folder(out_folder)
@@ -428,6 +473,7 @@ def compare_run(run_folder, ziva_folder, out_folder, target=None) -> dict:
     if z.side.physics.shape[1] != vertices:
         raise CompareRunError(f"our lips have {vertices} vertices, Ziva's {z.side.physics.shape[1]}; they must be the "
                               "same mesh in the same order")
+    same_jaw = check_same_jaw_motion(ours.side, z.side)
     pose = read_target(target, ours.mm_per_scene_unit) if target else None
     parts, heat = build_report(ours.side, z.side, ours.groups, settle_frame=ours.settle_frame,
                                training=ours.training, training_missing=ours.training_missing, target=pose)
@@ -460,6 +506,7 @@ def compare_run(run_folder, ziva_folder, out_folder, target=None) -> dict:
         "ziva": {"export": ziva_folder.name, "fps": z.fps, "linear_unit_as_written": z.linear_unit,
                  "streams": list(z.identities.values())},
         "frames": {"first": 0, "last": frames - 1, "count": frames},
+        "same_jaw_motion": {"largest_element_difference": same_jaw, "tolerance": SAME_JAW_TOLERANCE},
         "rest_agreement_max_mm": parts["rest_agreement_max_mm"],
         "layers": parts["layers"], "indicators": parts["indicators"],
         "points_and_connectivity": {

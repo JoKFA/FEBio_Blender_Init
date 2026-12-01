@@ -82,10 +82,19 @@ def check_python() -> Check:
     return Check("python", "error", f"{version}; need >= 3.13 to match Blender 5.2")
 
 
+def check_uv() -> Check:
+    # The Blender panel starts every core command as `uv run`; without uv on PATH the first Run cannot start.
+    hit = shutil.which("uv")
+    if hit:
+        return Check("uv", "ok", hit)
+    return Check("uv", "error", "uv is not on PATH; the Blender panel starts the core with `uv run`. Install uv (https://docs.astral.sh/uv/)")
+
+
 def run_checks() -> list[Check]:
     project_root = Path(__file__).resolve().parents[2]
     return [
         check_python(),
+        check_uv(),
         find_tool("febio", "ASRP_FEBIO", ["febio4"], FEBIO_CANDIDATES),
         find_tool("blender", "ASRP_BLENDER", ["blender"], BLENDER_CANDIDATES),
         check_ascii_path(project_root),

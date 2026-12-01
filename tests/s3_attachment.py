@@ -209,7 +209,7 @@ def feb_xml(model: Model, *, k, soft, soft_mat, bodies, ties, springs, kbins, dy
 
 def iterations(log: Path) -> int | None:
     """FEBio's total equilibrium iterations, from the end of its log."""
-    m = re.search(r"Total number of equilibrium iterations \.+ : (\d+)", log.read_text(errors="replace")) if log.exists() else None
+    m = re.search(r"Total number of equilibrium iterations \.+ : (\d+)", log.read_text(errors="replace", encoding="utf-8")) if log.exists() else None
     return int(m.group(1)) if m else None
 
 

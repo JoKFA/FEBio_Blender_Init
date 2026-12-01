@@ -69,9 +69,9 @@ def copy_s1(tmp_path) -> Path:
 
 def edit(folder: Path, change) -> Path:
     path = folder / "scene.json"
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     change(data)
-    path.write_text(json.dumps(data, indent=2))
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return path
 
 

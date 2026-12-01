@@ -255,7 +255,8 @@ def main() -> None:
         scene_path = work / "scene" / "scene.json"
         asrp("import-asset", REPO / "data" / "lab_export", scene_path.parent, "--tissue-settings", args.tissue_settings)
         aa_motion, shake_motion = work / "neutral_to_AA.json", work / "head_shake.json"
-        asrp("convert-motion", lab_motion, scene_path, aa_motion, "--starts-at-rest")
+        asrp("convert-motion", lab_motion, scene_path, aa_motion, "--starts-at-rest",
+             "--transitions", trip / "probes" / "inventory.json")
         trajectory.write(shake_motion, head_shake_motion.build(scene_path))
         aa = our_run(Path(args.aa_run) if args.aa_run else run(scene_path, aa_motion, work / "runs", "aa", args.threads))
         shake = our_run(Path(args.shake_run) if args.shake_run
