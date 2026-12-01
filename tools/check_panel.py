@@ -1214,6 +1214,7 @@ def case_three_steps():
     need(scratch.asrp_motions[scratch.asrp_motion_index].file == "c.json", "motions", "the first usable lab motion is not picked")
     bpy.data.scenes.remove(scratch)
     check_material(sc)
+    check_open_view(sc)
     print(f"three steps, step 1 Open asset: {len(meshes)} mesh objects {sorted(objs)}, vertices "
           f"{ {r: len(o.data.vertices) for r, o in objs.items()} }, motions listed {[asrp_blender.asset.motion_label(m) for m in sc.asrp_motions]}")
     draw_new_panels()
@@ -1823,6 +1824,84 @@ def scene_data(sc):
     return json.loads(Path(sc.asrp_asset_scene).read_text(encoding="utf-8"))
 
 
+def participants(attachment):
+    """The rows an attachment holds on its source surface: those of its weights above zero, in the declared order (read off the scene file)."""
+    return [int(row) for row, weight in attachment["weights"] if weight > 0]
+
+
+def read_obj_rows(path):
+    """Rows and 0-based polygons of an OBJ in file order: `v` and `f` lines only, texture and normal indices dropped (standard library, not the add-on)."""
+    points, faces = [], []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if words[:1] == ["v"]:
+            points.append([float(x) for x in words[1:4]])
+        elif words[:1] == ["f"]:
+            faces.append([int(x.split("/")[0]) - 1 for x in words[1:]])
+    return points, faces
+
+
+def reference_fingerprint(points, faces):
+    """Spec section 4 of T-44, computed here from the OBJ's rows: ASRP-REST-1, NUL, u64 rows, xyz as little-endian f64 (-0.0 as 0.0), u64 faces, per face u64 corners and u64 rows."""
+    import hashlib
+    import struct
+
+    u = lambda n: struct.pack("<Q", n)  # noqa: E731
+    raw = b"ASRP-REST-1\0" + u(len(points)) + b"".join(struct.pack("<3d", *(x if x else 0.0 for x in p)) for p in points)
+    raw += u(len(faces)) + b"".join(u(len(f)) + b"".join(map(u, f)) for f in faces)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def check_open_view(sc):
+    """T-44 ticket 009: Open asset builds every mesh from the view of the revision it imported. Read back from obj.data and compared with the scene
+    folder's OBJ files parsed here: rows, polygons (order, first corner, winding), the float32 bits of every coordinate, a per-point INT
+    asrp_source_row equal to the row, scale 0.001, the marks (store id from store.json, revision from its folder name, whose manifest bytes hash to
+    that name and name the scene file's own bytes), the surface and fingerprint; the anchors get no mesh; the tet counts and the landmark count are
+    those of the files. Nothing is taken from the add-on."""
+    import hashlib
+    import struct
+
+    data = scene_data(sc)
+    folder = Path(sc.asrp_asset_scene).parent
+    store = asrp_blender.asset.store_folder()
+    store_id = json.loads((store / "store.json").read_text(encoding="utf-8"))["store_id"]
+    revision = asset_now()["lips"].data["asrp_revision"]
+    manifest = (store / "scenes" / revision / "scene.json").read_bytes()
+    need(hashlib.sha256(manifest).hexdigest() == revision, "open-view", "the revision the meshes are marked with is not the hash of its manifest")
+    need(json.loads(manifest)["scene"]["sha256"] == hashlib.sha256((folder / "scene.json").read_bytes()).hexdigest(), "open-view",
+         "the revision does not hold the imported scene.json byte for byte")
+    parts = [("tissue", t) for t in data["soft_tissues"]] + [("bone", b) for b in data["bones"]]
+    objs = asset_now()
+    need(sorted(objs) == sorted(p["name"] for _, p in parts) and len(parts) == 5, "open-view", f"the asset objects are {sorted(objs)}")
+    for kind, part in parts:
+        obj = objs[part["name"]]
+        points, faces = read_obj_rows(folder / part["mesh"]["path"])
+        mesh = obj.data
+        n = len(mesh.vertices)
+        co = [0.0] * (3 * n)
+        mesh.vertices.foreach_get("co", co)
+        rows = [0] * n
+        attr = mesh.attributes.get("asrp_source_row")
+        need(attr is not None and attr.domain == "POINT" and attr.data_type == "INT", "open-view", f"{part['name']} has no POINT/INT asrp_source_row")
+        attr.data.foreach_get("value", rows)
+        flat = [x for p in points for x in p]
+        want = {"asrp_store_id": store_id, "asrp_revision": revision, "asrp_object_id": f"{kind}.{part['name']}",
+                "asrp_surface_id": f"surface.{kind}.{part['name']}.rest", "asrp_reference_sha256": reference_fingerprint(points, faces)}
+        need({k: mesh.get(k) for k in want} == want, "open-view", f"{part['name']}: the marks are {dict(mesh.items())}, expected {want}")
+        need(n == len(points) and rows == list(range(n)), "open-view", f"{part['name']}: {n} vertices / rows differ from the OBJ's {len(points)}")
+        need(struct.pack(f"<{3 * n}f", *co) == struct.pack(f"<{len(flat)}f", *flat), "open-view", f"{part['name']}: a coordinate is not the float32 of the OBJ row")
+        need([list(p.vertices) for p in mesh.polygons] == faces, "open-view", f"{part['name']}: the polygons differ from the OBJ's (order, first corner or winding)")
+        need(all(abs(s - 0.001) < 1e-9 for s in obj.scale) and obj.parent is None, "open-view", f"{part['name']}: scale {tuple(obj.scale)}")
+    tet = data["soft_tissues"][0]["tet_mesh"]["path"]
+    tets = len(json.loads((folder / tet).read_text(encoding="utf-8"))["tets"])
+    need(f"{tets} tets" in json.loads(sc.asrp_asset_setup)["tissues"][0]["line"], "open-view", f"the setup row does not say {tets} tets")
+    anchors = [f"anchor.{a['name']}" for a in data.get("anchors") or []]
+    need(anchors and not [m for m in bpy.data.meshes if m.get("asrp_object_id") in anchors], "open-view",
+         f"an anchor ({anchors}) got a mesh, or the scene has none to test")
+    print(f"  open view: {len(parts)} meshes equal the OBJ files row by row, face by face and float32 bit by bit, marked with store {store_id[:8]} revision {revision[:8]}, "
+          f"scale 0.001; {len(anchors)} anchor(s) without a mesh; {tets} tets in the setup row")
+
+
 def check_landmarks_units_report(sc):
     """R-01: the sixth object, the units line, the import report lines. The numbers are read from the scene folder's files here, not
     taken from the add-on."""
@@ -1900,7 +1979,7 @@ def expected_setup(data, choice):
     for a in data["attachments"]:
         k = a["stiffness"]
         side = f" ({a['name'].split('_')[0]})" if pairs.count((a["from"], a["to"])) > 1 else ""  # left / right, from the attachment's own name
-        atts.append(f"{a['from']} to {a['to']}{side}: {len(a['weights'])} vertices, spring {k['value']:g} N/mm (Ziva's stiffness, our area rule)")
+        atts.append(f"{a['from']} to {a['to']}{side}: {len(participants(a))} vertices, spring {k['value']:g} N/mm (Ziva's stiffness, our area rule)")
         need("measured" not in atts[-1], "setup", "an attachment's stiffness is called measured")
     return dict(EXPECT_SETUP, tissues=[f"lips: {n} tets, lattice mesh"], attachments=atts)
 
@@ -1920,8 +1999,12 @@ def check_setup_rows(sc, choice="coarse"):
             need(line.replace(" ", "") in text, "setup", f"the Physics setup does not say {line!r}: {labels_of(log)}")
     need(expect["material"].replace(" ", "") in text, "setup", f"the material row is missing: {labels_of(log)}")
     ops = [r for r in log if r[0] == "op" and r[1] == "asrp.highlight"]
-    need([(r[4].kind, r[4].target) for r in ops] == [("part", "lips")] + [("part", b) for b in ("jaw", "skull", "teeth_upper", "teeth_lower")] +
-         [("attachment", a["name"]) for a in data["attachments"]], "setup", f"the highlight buttons are {[(r[4].kind, r[4].target) for r in ops]}")
+    # the buttons carry ids ("kind.name", read off the scene file's own lists), never a name: the tissue, the bones in file order, the attachments
+    need([(r[4].kind, r[4].target) for r in ops] == [("part", "tissue." + t["name"]) for t in data["soft_tissues"]] +
+         [("part", "bone." + b["name"]) for b in data["bones"]] + [("attachment", "attachment." + a["name"]) for a in data["attachments"]],
+         "setup", f"the highlight buttons are {[(r[4].kind, r[4].target) for r in ops]}")
+    need([b["name"] for b in data["bones"]] == ["jaw", "skull", "teeth_upper", "teeth_lower"] and [t["name"] for t in data["soft_tissues"]] == ["lips"], "setup",
+         "the lab asset's parts are not the ones the card names: this check would read the wrong buttons")
     need(all(r[2] == "" for r in ops), "setup", "a highlight button has text (it should be a small icon button)")
     need("Read-only in this version. Marking meshes as bone or tissue in Blender comes later.".replace(" ", "") in text, "setup", "the last line is missing")
     need([r[1] for r in log if r[0] == "op" and r[1] != "asrp.highlight"] == ["asrp.clear_highlight", "asrp.check_setup"], "setup", "wrong buttons")
@@ -1960,17 +2043,17 @@ def check_highlight(case):
     mods = [(o.name, [m.name for m in o.modifiers]) for o in objs.values()]
     names = {o.name for o in bpy.data.objects}
     # a part: selected and active, nothing else
-    assert bpy.ops.asrp.highlight(kind="part", target="jaw") == {"FINISHED"}
+    assert bpy.ops.asrp.highlight(kind="part", target="bone.jaw") == {"FINISHED"}  # by id: the object that is bone.jaw, whatever Blender calls it
     need([o.name for o in bpy.context.view_layer.objects if o.select_get()] == [objs["jaw"].name] and bpy.context.view_layer.objects.active == objs["jaw"],
          "highlight", "a part row did not select that object and make it active")
-    # an attachment: points on its vertices, in front
+    # an attachment: points on its rows (weight above zero), in front
     data = scene_data(sc)
     att = data["attachments"][0]
-    verts = sorted({int(w[0]) for w in att["weights"]})
+    verts = sorted(set(participants(att)))
     need(len(verts) == 74, "highlight", f"the first attachment has {len(verts)} vertices, expected 74")
-    assert bpy.ops.asrp.highlight(kind="attachment", target=att["name"]) == {"FINISHED"}
+    assert bpy.ops.asrp.highlight(kind="attachment", target="attachment." + att["name"]) == {"FINISHED"}
     h = sc.asrp_highlight_object
-    need(asrp_blender.asset.is_live(h) and h.get(asrp_blender.asset.ROLE_KEY) == "highlight_points" and h.show_in_front and sc.asrp_highlight == att["name"],
+    need(asrp_blender.asset.is_live(h) and h.get(asrp_blender.asset.ROLE_KEY) == "highlight_points" and h.show_in_front and sc.asrp_highlight == "attachment." + att["name"],
          "highlight", "no highlight points object, or it is not shown in front of the lips")
     for frame_to_check in (0, 32):  # at rest and in the middle of the result: the points sit on the lips' vertices
         sc.frame_set(frame_to_check)
@@ -1985,11 +2068,21 @@ def check_highlight(case):
     need((sc.asrp_asset_run, sc.asrp_asset_layer) == (run, layer) and sc.frame_current == frame, "highlight", "the highlight changed the result's state")
     need(mods == [(o.name, [m.name for m in o.modifiers]) for o in objs.values()], "highlight", "the highlight changed the modifiers of the asset")
     verify_three_step(case)
+    # a target that is not an id of the open scene (the bare name of the attachment, an id nobody has) is refused and the highlight stays
+    shown = (sc.asrp_highlight, sc.asrp_highlight_object.name)
+    for wrong in (att["name"], "attachment.no_such_edge"):
+        try:
+            bpy.ops.asrp.highlight(kind="attachment", target=wrong)
+        except RuntimeError:
+            pass
+        else:
+            need(False, "highlight", f"the target {wrong!r} is not an attachment id and was not refused")
+        need((sc.asrp_highlight, sc.asrp_highlight_object.name) == shown, "highlight", f"a refused highlight ({wrong!r}) changed the one on screen")
     # another attachment replaces the first one; the points follow a layer switch
     other = data["attachments"][1]
-    assert bpy.ops.asrp.highlight(kind="attachment", target=other["name"]) == {"FINISHED"}
+    assert bpy.ops.asrp.highlight(kind="attachment", target="attachment." + other["name"]) == {"FINISHED"}
     n, _ = evaluated_points(sc.asrp_highlight_object)
-    need(n == len({int(w[0]) for w in other["weights"]}) and len([o for o in bpy.data.objects if o.name.startswith("ASRP highlight")]) == 1, "highlight",
+    need(n == len(set(participants(other))) and len([o for o in bpy.data.objects if o.name.startswith("ASRP highlight")]) == 1, "highlight",
          "a second highlight did not replace the first")
     # clear: nothing of it is left
     assert bpy.ops.asrp.clear_highlight() == {"FINISHED"}
