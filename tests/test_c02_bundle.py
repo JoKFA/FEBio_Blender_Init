@@ -583,9 +583,11 @@ def test_C02_a_rest_face_that_names_one_vertex_twice_is_invalid(tmp_path, face):
                                   "sub /playback_final.pc2"])
 def test_C02_a_cache_name_with_a_segment_ending_in_a_dot_or_space_is_refused(tmp_path, name):
     # Windows strips a trailing dot or space from each segment, so these names open playback_final.pc2 or
-    # sub/playback_final.pc2, which exist and are well-formed here: only the name rule can refuse them.
+    # sub/playback_final.pc2, which exist and are well-formed here: only a name rule can refuse them.
+    # Stripped of the trailing dot or space, no segment is a device name. (ntpath.isreserved itself also calls a
+    # segment ending in a dot or space reserved, so a device check built on it refuses these names as well.)
     import ntpath
-    assert not any(ntpath.isreserved(part) for part in name.split("/"))  # not refused as a device name
+    assert not any(ntpath.isreserved(part.rstrip(". ")) for part in name.split("/"))
     assert "~" not in name and ":" not in name and "\\" not in name and ".." not in name.split("/")
     folder = hand_package(tmp_path / "pkg", versions={"physics": "playback.pc2", "final": name})
     (folder / "sub").mkdir()
