@@ -341,10 +341,11 @@ def cmd_list_motions(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from asrp_core.scene_cli import SceneArgumentParser, add_scene_commands
+    from asrp_core.cli_common import JsonArgumentParser
 
     argv = sys.argv[1:] if argv is None else argv
-    parser_class = SceneArgumentParser if argv[:1] == ["scene"] else argparse.ArgumentParser
+    group = argv[:1]
+    parser_class = JsonArgumentParser if group in (["scene"], ["results"]) else argparse.ArgumentParser
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -424,7 +425,15 @@ def main(argv: list[str] | None = None) -> int:
                                       "to the artist's target pose; without it that number is reported as not available")
     cmp.set_defaults(func=cmd_compare)
 
-    add_scene_commands(sub)
+    # a scene or results call loads only its own group; every other call (and --help) lists both
+    if group != ["results"]:
+        from asrp_core.scene_cli import add_scene_commands
+
+        add_scene_commands(sub)
+    if group != ["scene"]:
+        from asrp_core.results_cli import add_results_commands
+
+        add_results_commands(sub)
     args = parser.parse_args(argv)
     return args.func(args)
 

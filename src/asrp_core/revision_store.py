@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import json
 import math
+import ntpath
 import os
 import re
 import shutil
@@ -26,6 +27,7 @@ SCENE_NAME = "scene.json"
 STORE_FORMAT = "asrp-store/1"
 STORE_NAME = "store.json"
 HEX64 = re.compile(r"[a-f0-9]{64}")
+SHORT_NAME = re.compile(r"~[0-9]")
 SHARING_VIOLATION = 32
 INSTALL_ATTEMPTS = 6
 INSTALL_RETRY_DELAY = 0.05
@@ -38,6 +40,18 @@ class RevisionError(Exception):
         super().__init__(message)
         self.details = dict(code=code, message=message, at=None if at is None else str(at),
                             expected=expected, actual=actual)
+
+
+def logical_path(name: str, reserved: frozenset[str] = frozenset()) -> str:
+    """The one rule for a relative file name taken from a record: forward-slash form, no empty, dot or dot-dot
+    segment, no Windows device or short name, and a first segment that is not one of `reserved` (lower-case
+    names, compared case-insensitively)."""
+    path = name.replace("\\", "/")
+    parts = path.split("/")
+    if (any(part in ("", ".", "..") or ntpath.isreserved(part) or SHORT_NAME.search(part) for part in parts)
+            or parts[0].casefold() in reserved):
+        raise RevisionError("invalid", "Unsafe or reserved scene dependency path", name)
+    return path
 
 
 def canonical(value) -> bytes:
