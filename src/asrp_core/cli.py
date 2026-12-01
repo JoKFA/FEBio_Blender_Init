@@ -120,6 +120,20 @@ def cmd_convert_motion(args: argparse.Namespace) -> int:
             "A segment that starts from another pose (AA back to neutral, say) cannot be converted on its own: "
             "it has to follow the segment that leads to its start, in one trajectory that begins at rest "
             "(docs/09 T-10)")
+    if not args.transitions:
+        return fail(
+            "--transitions <the lab's transition table> is required: a lab motion file does not say where its segment "
+            "starts, only the table does (each transition is named '<from> to <to>' and points to the file). Give the "
+            "table; the command never looks for it itself (docs/16)")
+    try:
+        names = trajectory.lab_transitions_of(args.transitions, args.motion)
+    except trajectory.TrajectoryError as e:
+        return fail(str(e))
+    elsewhere = [n for n in names if not trajectory.starts_at_neutral(n)]
+    if elsewhere:
+        return fail(f"the table lists this motion file as the transition '{elsewhere[0]}', which does not start at "
+                    "the neutral pose. A segment from another pose cannot be converted on its own: it has to follow "
+                    "the segment that leads to its start, in one trajectory that begins at rest (docs/09 T-10)")
     try:
         s = scene.load(args.scene)
     except ValueError as e:
@@ -142,7 +156,8 @@ def cmd_convert_motion(args: argparse.Namespace) -> int:
         motion = trajectory.from_lab_motion(
             steps, driver=args.driver, pivot_mm=jaw.hinge.pivot_mm, landmark_names=s.landmarks.names,
             mm_per_scene_unit=s.units.mm_per_scene_unit.value, fps=s.solver.fps.value,
-            hold_frames=args.hold_frames, source=f"{origin} (sha256 {digest})")
+            hold_frames=args.hold_frames,
+            source=f"{origin} (sha256 {digest}; the lab's transition table lists it as: {'; '.join(names)})")
     except trajectory.TrajectoryError as e:
         return fail(str(e))
     if args.title is not None:
@@ -355,12 +370,17 @@ def main(argv: list[str] | None = None) -> int:
     imp.set_defaults(func=cmd_import_asset)
 
     conv = sub.add_parser("convert-motion",
-                          help="turn a lab motion file (combined_checkpoints.pkl) that starts at rest into a trajectory.json")
+                          help="turn a lab motion file (combined_checkpoints.pkl) that the lab's transition table says starts at "
+                               "rest into a trajectory.json")
     conv.add_argument("motion", help="the lab's motion file, as fetched (read as data; nothing in it is run)")
     conv.add_argument("scene", help="path of scene.json (the jaw's pivot, the landmark names and the units come from it)")
     conv.add_argument("out", help="where to write trajectory.json")
     conv.add_argument("--starts-at-rest", action="store_true",
                       help="required: confirms that this segment starts at the rest pose (the file does not say)")
+    conv.add_argument("--transitions", metavar="TABLE",
+                      help="required: the lab's transition table (the trip's probes/inventory.json). The file is found "
+                           "in it by its job and run folder, and is converted only when the table says its segment "
+                           "starts at neutral; the table is never looked for by itself")
     conv.add_argument("--driver", default="jaw01", help="the scene's jaw driver (default jaw01)")
     conv.add_argument("--hold-frames", type=int, default=10,
                       help="frames the last pose is held (default 10, as in the Ziva reference runs)")

@@ -365,7 +365,7 @@ def imported(tmp_path_factory) -> dict:
     scene = work / "scene"
     assert cli.main(["import-asset", str(REPO / "data" / "lab_export"), str(scene), "--tissue-settings", "lab"]) == 0
     assert cli.main(["convert-motion", str(motion), str(scene / "scene.json"), str(work / "aa.json"),
-                     "--starts-at-rest"]) == 0
+                     "--starts-at-rest", "--transitions", str(trip / "probes" / "inventory.json")]) == 0
     return {"scene": scene, "motion": work / "aa.json"}
 
 
