@@ -45,21 +45,17 @@ def file_ref(path: str, fmt: str, data: bytes) -> dict:
 
 
 def check_member_name(name, at) -> str:
-    """A name from a record, as a safe relative path inside the root. The shared rule is
-    `revision_store.logical_path`; a results record also may not use backslashes, a colon (drive letter, data
-    stream), control characters, or a segment that ends in a dot or a space (an alias on Windows)."""
+    """A name from a results record, as a safe relative path inside the root: the shared rule
+    `revision_store.logical_path`, and in a results record no backslash (ruling 35)."""
     if not isinstance(name, str) or not name:
         raise RevisionError("invalid", "Expected a file name", at)
+    if "\\" in name:
+        raise RevisionError("invalid", "A file name in a results record uses forward slashes only", at, actual=name)
     try:
-        if "\\" in name or ":" in name or any(ord(c) < 32 for c in name):
-            raise RevisionError("invalid", "")
-        path = logical_path(name)
-        if any(part.endswith((".", " ")) for part in path.split("/")):
-            raise RevisionError("invalid", "")
+        return logical_path(name)
     except RevisionError as exc:
         raise RevisionError("invalid", "File name is not a plain relative path inside the folder", at,
                             actual=name) from exc
-    return path
 
 
 def read_member(root: Path, name: str) -> bytes:
@@ -84,7 +80,8 @@ def inspect(target: Path) -> ResultsRead:
         raise RevisionError("missing", "Nothing to read at this path", target)
     if target.is_file():
         if target.name.casefold() == RESULTS_NAME:
-            return _read_results_file(target.resolve().parent, target.name)
+            # The root is the folder the name sits in; read_member then refuses a link to a file outside it.
+            return _read_results_file(target.parent.resolve(), target.name)
         raise RevisionError("unsupported_format", "Give a results.json or a results folder", target)
     root = target.resolve()
     if os.path.lexists(root / RESULTS_NAME):
@@ -95,9 +92,8 @@ def inspect(target: Path) -> ResultsRead:
             raise RevisionError("invalid", "Unreadable results-required marker", REQUIRED_NAME,
                                 REQUIRED_FORMAT, marker.get("format") if isinstance(marker, dict) else None)
         raise RevisionError("missing", "The results manifest of this run has not been published", RESULTS_NAME)
-    found = next((record for record in RUN_RECORDS if os.path.lexists(root / record)), None)
-    if found is not None:
-        return _read_run_folder(root, found)
+    if any(os.path.lexists(root / record) for record in RUN_RECORDS):
+        return _read_run_folder(root)
     if os.path.lexists(root / PLAYBACK_NAME):
         from asrp_core import results_bundle
 
@@ -119,7 +115,8 @@ def _read_results_file(root: Path, name: str) -> ResultsRead:
     raise RevisionError("unsupported_format", "Reading published results files is not available yet", name)
 
 
-def _read_run_folder(root: Path, record: str) -> ResultsRead:
-    """A folder with run records (`record` is one that was found): read by the legacy-run reader, never as a
-    stand-alone package."""
-    raise RevisionError("unsupported_format", "Reading a run folder is not available yet", record)
+def _read_run_folder(root: Path) -> ResultsRead:
+    """A folder with run records: read by the legacy-run reader, never as a stand-alone package."""
+    from asrp_core import legacy_results
+
+    return legacy_results.read_run_folder(root)
