@@ -670,15 +670,14 @@ def one_tissue_run(root: Path, stem: str, motion) -> tuple[Path, dict]:
 
 
 @pytest.fixture(scope="module")
-def twins_follow(twins, tmp_path_factory) -> dict:
-    """Two attached, verified results: tissue2 rising (real_motion) and the other 8-row tissue sliding (decoy_motion);
-    open the twins scene, swap the tissues' Blender names and call the plate after one of them (as before), attach
-    both, highlight t2_plate_b, follow at frames 2 and 0."""
+def twins_results(twins, tmp_path_factory) -> dict:
+    """Two verified results in the twins' store: tissue2 rising (real_motion), the other 8-row tissue sliding
+    (decoy_motion); {"real": run folder, "decoy": run folder}."""
     try:
         doctor.febio_exe()
     except FileNotFoundError:
         pytest.skip("NOT VERIFIED: FEBio is not installed, the attached results (real old runs) cannot be made")
-    tmp = tmp_path_factory.mktemp("c02_twins_follow")
+    tmp = tmp_path_factory.mktemp("c02_twins_results")
     t = twins
     real, real_inv = one_tissue_run(tmp, "tissue2", real_motion)
     decoy, decoy_inv = one_tissue_run(tmp, "tissue", decoy_motion)
@@ -687,11 +686,22 @@ def twins_follow(twins, tmp_path_factory) -> dict:
         assert (run_dir / f"{stem}.obj").read_bytes() == (t["folder"] / f"{stem}.obj").read_bytes()  # same O, F, H
         store_id, _ = publish(t["store"], run_dir, inventory)
         assert store_id == t["store_id"]
+    return {"real": real, "decoy": decoy}
 
-    def attach(run_dir, oid):
-        return {"do": "attach", "results": str(run_dir), "object_id": oid, "surface_id": f"surface.{oid}.rest",
-                "layer": "physics"}
 
+def attach_step(run_dir, oid) -> dict:
+    return {"do": "attach", "results": str(run_dir), "object_id": oid, "surface_id": f"surface.{oid}.rest",
+            "layer": "physics"}
+
+
+@pytest.fixture(scope="module")
+def twins_follow(twins, twins_results, tmp_path_factory) -> dict:
+    """Open the twins scene, swap the tissues' Blender names and call the plate after one of them (as before), attach
+    both verified results, highlight t2_plate_b, follow at frames 2 and 0."""
+    tmp = tmp_path_factory.mktemp("c02_twins_follow")
+    t = twins
+    real, decoy = twins_results["real"], twins_results["decoy"]
+    attach = attach_step
     steps = [{"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]},
              {"do": "swap_names", "a": "tissue.tissue", "b": "tissue.tissue2"},
              {"do": "rename_like", "object_id": "bone.plate", "like": "tissue.tissue2"},
@@ -818,15 +828,16 @@ def test_the_panel_with_chinese_labels_still_fits(twins, renamed_run):
 
 
 @pytest.fixture(scope="module")
-def two_scenes_run(twins, tmp_path_factory) -> dict:
+def two_scenes_run(twins, twins_results, tmp_path_factory) -> dict:
     """The same R opened in Blender Scene "Scene" and in a second Scene "B" (Blender suffixes every name of the second
-    set); only B's tissue2 gets a cache; highlight and follow in B; then a look at Scene."""
+    set); only B's tissue2 gets a cache, an attached, verified result (ticket 011, rulings 40; attach_result acts on
+    the instance of O in the current Blender Scene, B); highlight and follow in B; then a look at Scene."""
     tmp = tmp_path_factory.mktemp("c02_two_scenes")
     t = twins
     opener = {"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]}
     out = run_blender(tmp, [opener, {"do": "dump"},
                             {"do": "new_scene", "name": "B"}, dict(opener), {"do": "dump"},
-                            {"do": "cache", "object_id": "tissue.tissue2", "pc2": str(t["real"])},
+                            attach_step(twins_results["real"], "tissue.tissue2"),
                             {"do": "highlight", "target": "attachment.t2_plate_b"},
                             {"do": "follow", "frame": 2},
                             {"do": "switch_scene", "name": "Scene"}, {"do": "dump"}])
@@ -842,6 +853,7 @@ def test_each_scene_highlights_its_own_instance(twins, two_scenes_run):
     a, b = ok(r["a"])["dump"], ok(r["b"])["dump"]
     check_opened(b, twins["exp"], twins["store_id"], twins["revision"])
     assert one(a, "tissue.tissue2")["name"] != one(b, "tissue.tissue2")["name"], "the scenario needs a suffixed name"
+    assert ok(r["cache"])["finished"], f"attaching the result in B: {r['cache']['error']}"
     assert ok(r["hl"])["finished"], r["hl"]["error"]
     frame2 = ok(r["frame2"])["dump"]
     assert frame2["scene"] == "B"
