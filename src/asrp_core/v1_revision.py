@@ -1,6 +1,7 @@
 """Freeze the input closure of a v1 scene without rewriting its declaration."""
 
 import os
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,6 +125,17 @@ def _dependencies(groups: dict[str, list[dict]], landmarks, at) -> dict:
     return by_path
 
 
+LABEL_MAX = 120
+LABEL_FORBIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def valid_display_name(label) -> bool:
+    """The one rule for an entity label: text, not blank, at most 120 characters, no control, format or
+    line/paragraph separator character."""
+    return (isinstance(label, str) and bool(label.strip()) and len(label) <= LABEL_MAX
+            and not any(unicodedata.category(c) in LABEL_FORBIDDEN for c in label))
+
+
 def _entities(groups: dict[str, list[dict]], labels: dict, at) -> list[dict]:
     entities = []
     identities = set()
@@ -136,7 +148,7 @@ def _entities(groups: dict[str, list[dict]], labels: dict, at) -> list[dict]:
             identities.add(identity)
             surface = f"surface.{identity}.rest" if kind in ("tissue", "bone") else None
             label = labels.get(identity, name)
-            if not isinstance(label, str) or not label.strip() or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in label):
+            if not valid_display_name(label):
                 raise RevisionError("invalid", "Invalid entity display name", identity)
             entities.append(dict(id=identity, kind=kind, legacy_key=name, display_name=label, surface_id=surface))
     if labels.keys() - identities:

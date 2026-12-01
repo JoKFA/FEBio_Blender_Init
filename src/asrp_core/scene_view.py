@@ -33,6 +33,7 @@ UNITS = {
     ("scene", "solver.numerical_damping_rhoi"): "1", ("scene", "solver.motion_between_frames"): None,
 }
 EDITABLE_MATERIAL = ("material.E_mpa", "material.nu", "material.density_t_per_mm3")
+EDITABLE_SCENE = ("solver.damping",)
 # Legacy defaults for what a v1 file may leave out: (section, key, value, note).
 DEFAULTS = (
     ("units", "physics_length_scale", 1.0, "not in scene.json, so 1.0 (ADR-22)"),
@@ -113,6 +114,15 @@ def _tet(data: bytes, declared: dict, path: str) -> dict:
     return dict(kind=kind, nodes=len(nodes), tets=len(tets), blob_sha256=sha256(data), content_sha256=content)
 
 
+def is_editable(kind: str, field: str, item: dict | None = None) -> bool:
+    """The one rule for which Params a scene edit may change (spec section 3): a neo-Hookean tissue's three material
+    fields (`item` is the tissue's declaration row) and the scene's `solver.damping`."""
+    if kind == "scene":
+        return field in EDITABLE_SCENE
+    return (kind == "tissue" and field in EDITABLE_MATERIAL and isinstance(item, dict)
+            and isinstance(item.get("material"), dict) and item["material"].get("model") == "neo-Hookean")
+
+
 def _params(node, prefix=""):
     """(field path, Param object) for every {value, source} object under node, entering dicts only."""
     if isinstance(node, dict):
@@ -135,12 +145,10 @@ def _parameter_rows(tree: dict, groups) -> list[dict]:
         for item in tree.get(group) or []:
             owner = f"{kind}.{item['name']}"
             for field, param in _params(item):
-                editable = (kind == "tissue" and field in EDITABLE_MATERIAL
-                            and isinstance(item.get("material"), dict) and item["material"].get("model") == "neo-Hookean")
-                add(owner, kind, field, param, editable)
+                add(owner, kind, field, param, is_editable(kind, field, item))
     skipped = {group for _, group in groups} | {"landmarks", "origin"}
     for field, param in _params({key: value for key, value in tree.items() if key not in skipped}):
-        add("scene", "scene", field, param, field == "solver.damping")
+        add("scene", "scene", field, param, is_editable("scene", field))
     for section, key, value, note in DEFAULTS:
         if key not in (tree.get(section) or {}):
             rows.append(dict(owner_id="scene", field=f"{section}.{key}", value=value,
