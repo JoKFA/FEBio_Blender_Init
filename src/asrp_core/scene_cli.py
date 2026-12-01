@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from asrp_core import revision_store, v1_revision
+from asrp_core import revision_store, scene_view, v1_revision
 from asrp_core.revision_store import RevisionError, canonical
 
 
@@ -41,6 +41,21 @@ def _import_v1(args: argparse.Namespace) -> int:
     return 0
 
 
+def _inspect(args: argparse.Namespace) -> int:
+    try:
+        view = scene_view.inspect(Path(args.store).resolve(), args.revision, args.expect_store_id)
+        data = canonical(view) + b"\n"  # the whole view first: an error leaves stdout empty
+    except RevisionError as exc:
+        return _error(exc)
+    except OSError as exc:
+        return _error(RevisionError("io", str(exc), exc.filename))
+    except (ValueError, RuntimeError) as exc:
+        return _error(RevisionError("invalid", str(exc)))
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    return 0
+
+
 def add_scene_commands(sub) -> None:
     parser = sub.add_parser("scene", help="work with immutable scene revisions")
     scene_commands = parser.add_subparsers(dest="scene_command", required=True)
@@ -50,3 +65,9 @@ def add_scene_commands(sub) -> None:
     command.add_argument("--store", required=True)
     command.add_argument("--expect-store-id")
     command.set_defaults(func=_import_v1)
+    command = scene_commands.add_parser("inspect", help="print the scene view of a published revision",
+                                        allow_abbrev=False)
+    command.add_argument("revision", metavar="R")
+    command.add_argument("--store", required=True)
+    command.add_argument("--expect-store-id")
+    command.set_defaults(func=_inspect)
