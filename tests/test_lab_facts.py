@@ -462,20 +462,37 @@ def test_aa_convergence_by_the_labs_own_measure(trip, model, aa_target):
     assert abs(jaw_steps[-1, 0] + 5.16416) < 1e-4
 
 
-def test_the_names_of_one_motion_file_agree_on_where_it_starts_and_every_fetched_file_is_listed(trip):
-    """The converter refuses a motion file when any of its names in the lab's transition table says it does not start
-    at neutral (tests/test_t42_convert_motion.py), so two names of one file that disagreed on the start would lose
-    the file without a word. And a fetched file the table does not list would be refused as unknown. Both are
-    checked here on the trip's copy of the table, with the start read from the names alone: the neutral pose is
-    spelled "dataV22_AU0_neutral" or "Neutral", and a pose may carry the "dataV22_" prefix or not."""
-    table = json.loads((trip / "probes" / "inventory.json").read_text(encoding="utf-8"))["transitions"]["deformation_paths"]
+def _start_problems(table: dict, fetched: set) -> tuple[list, list]:
+    """(job/run folders among `fetched` whose names start at different poses, `fetched` folders no entry points to).
+
+    The start is read from the names alone: the neutral pose is spelled "dataV22_AU0_neutral" or "Neutral", and a pose
+    may carry the "dataV22_" prefix or not."""
     starts: dict[tuple[str, str], set[str]] = {}
     for name, entry in table.items():
         parts = str(entry["path"]).replace("\\", "/").rstrip("/").split("/")
         pose = re.sub(r"^dataV22_", "", re.split(r"_to_| to ", name, maxsplit=1)[0])
         starts.setdefault((parts[-2], parts[-1]), set()).add("neutral" if pose.lower() in ("neutral", "au0_neutral") else pose)
+    return sorted(k for k in fetched if len(starts.get(k, ())) > 1), sorted(k for k in fetched if k not in starts)
+
+
+def test_the_names_of_one_motion_file_agree_on_where_it_starts_and_every_fetched_file_is_listed(trip):
+    """The converter refuses a motion file when any of its names in the lab's transition table says it does not start
+    at neutral (tests/test_t42_convert_motion.py), so two names of one file that disagreed on the start would lose
+    the file without a word. And a fetched file the table does not list would be refused as unknown."""
+    made_up = {
+        "Neutral_to_AA": {"path": "//lab/r/job_1/run_1"},
+        "dataV22_AU0_neutral to dataV22_AU1": {"path": "//lab/r/job_2/run_2"},  # job_2/run_2: two names, two starts
+        "dataV22_AU1 to dataV22_AU2": {"path": "//lab/r/job_2/run_2"},
+        "AA to neutral": {"path": "//lab/r/job_4/run_4"},  # job_3/run_3 is fetched but listed nowhere
+    }
+    every = {("job_1", "run_1"), ("job_2", "run_2"), ("job_3", "run_3"), ("job_4", "run_4")}
+    assert _start_problems(made_up, every) == ([("job_2", "run_2")], [("job_3", "run_3")])  # control: both are reported
+    assert _start_problems(made_up, {("job_1", "run_1"), ("job_4", "run_4")}) == ([], [])  # and a clean set is not
+
+    table = json.loads((trip / "probes" / "inventory.json").read_text(encoding="utf-8"))["transitions"]["deformation_paths"]
     fetched = {(p.parent.parent.name, p.parent.name) for p in (trip / "lab_motions").rglob("combined_checkpoints.pkl")}
-    assert len(fetched) > 0 and fetched <= set(starts)
-    assert [k for k in fetched if len(starts[k]) > 1] == []
+    assert len(fetched) > 0
+    assert _start_problems(table, fetched) == ([], [])
     # The only folders whose names disagree are the two the table lists as not existing: they have no motion file.
-    assert sum(1 for v in starts.values() if len(v) > 1) == 2
+    folders = {tuple(str(e["path"]).replace("\\", "/").rstrip("/").split("/")[-2:]) for e in table.values()}
+    assert len(_start_problems(table, folders)[0]) == 2
