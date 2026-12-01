@@ -497,6 +497,53 @@ def test_C02_a_cache_path_outside_the_package_is_refused(tmp_path, where):
     assert after == before
 
 
+@pytest.mark.parametrize("field", ["fps", "vertex"])
+def test_C02_a_number_too_large_for_a_float_is_invalid_not_a_crash(tmp_path, field):
+    # review finding: 10**400 is valid JSON (an integer) but no binary64 holds it; float() raises OverflowError.
+    # It must come back as the error object, not a traceback.
+    huge = 10**400
+    if field == "fps":
+        folder = hand_package(tmp_path / "pkg", fps=huge)
+    else:
+        vertices = [list(r) for r in REST]
+        vertices[1][0] = huge
+        folder = hand_package(tmp_path / "pkg", vertices=vertices)
+    assert str(huge) in (folder / "playback.json").read_text(encoding="utf-8")  # the literal really is in the file
+    before = tree(folder)
+    proc = inspect(folder, cwd=tmp_path / "work")
+    assert "Traceback" not in proc.stderr, said(proc)
+    refused(proc, "invalid", where="playback.json")
+    assert tree(folder) == before
+
+
+# Windows names that do not mean what they say: an 8.3 short-name form, which can alias another file, and reserved
+# device names in the forms ntpath.isreserved knows (case, extension, trailing dot or space). They are checked here
+# against the standard library so the list cannot hold a name that is not actually reserved or short.
+SHORT_NAMES = ["PLAYBA~1.PC2", "sub/PLAYBA~2/playback_final.pc2"]
+DEVICE_NAMES = ["COM1.pc2", "con.pc2", "NUL", "aux.PC2", "sub/lpt1.pc2", "CON .pc2"]
+
+
+def test_C02_the_windows_name_lists_are_what_they_claim():
+    import ntpath
+    import re
+    for name in DEVICE_NAMES:
+        assert any(ntpath.isreserved(part) for part in name.split("/")), name
+    for name in SHORT_NAMES:
+        assert any(re.search(r"~\d", part) for part in name.split("/")), name
+
+
+@pytest.mark.parametrize("name", SHORT_NAMES + DEVICE_NAMES)
+def test_C02_a_cache_name_that_is_a_short_name_or_a_device_is_refused(tmp_path, name):
+    # review finding: cache names follow the same path rules as scene references (SPEC 5.2 last paragraph, section 1).
+    # The file is not created (a device name cannot be, and a short name might alias the real cache).
+    folder = hand_package(tmp_path / "pkg", versions={"physics": "playback.pc2", "final": name})
+    before = tree(tmp_path)
+    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
+    after = tree(tmp_path)
+    after.pop("work", None)
+    assert after == before
+
+
 def test_C02_an_unknown_playback_format_is_unsupported(tmp_path):
     folder = hand_package(tmp_path / "pkg", format="asrp-playback/9")
     refused(inspect(folder, cwd=tmp_path / "work"), "unsupported_format", where="playback.json")
@@ -599,6 +646,18 @@ def test_C02_a_partial_run_record_beside_a_package_is_not_a_package(tmp_path, re
     before = tree(folder)
     refused(inspect(folder, cwd=tmp_path / "work"), ERROR_CODES - {"usage"})
     assert tree(folder) == before
+
+
+def test_C02_a_run_report_without_provenance_is_reported_at_a_file_that_exists(tmp_path):
+    # review finding: the error must point at something present in the folder, not at the absent provenance.json
+    folder = hand_package(tmp_path / "pkg")
+    (folder / "run_report.json").write_bytes(canonical({"status": "complete"}))
+    err = refused(inspect(folder, cwd=tmp_path / "work"), ERROR_CODES - {"usage"})
+    at = err["at"]
+    assert isinstance(at, str) and at, err
+    named = Path(at) if Path(at).is_absolute() else folder / at
+    assert named.is_file(), f"`at` names {at!r}, which is not a file in the folder: {err}"
+    assert named.resolve().parent == folder.resolve()
 
 
 def test_C02_inspect_without_a_target_is_a_usage_error(tmp_path):
