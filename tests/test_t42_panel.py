@@ -5,8 +5,9 @@ Both are tested on the add-on itself in a headless Blender (tests/blender_t42_pa
 add-on tests do; without Blender on this machine they skip with NOT VERIFIED. The packages are made here with the
 core's own writer (asrp_core.playback), so a good package is what a run writes.
 
-Item 5, the measured time: a run folder whose run_report.json (a real archived report, data/preview/
-prototype_run_coarse_aa.json, with its "timing" block replaced) says how long the run took. ASSUMPTION (the card does
+Item 5, the measured time: a complete old run folder (since T-44: a copy of a real `asrp run` archive, made by
+tests/c02_guard_support.py, with its run report's "timing" block replaced and provenance resealed) says how long the
+run took; it is loaded with Load run folder onto its scene opened from the store. ASSUMPTION (the card does
 not define "the run's measured time"): it is the whole run, generate_s + febio_s + post_s; the card's 3.3-3.6 s for
 the coarse lattice is that sum (the archived coarse AA run: 0.917 + 1.144 + 1.579 = 3.64 s). The panel may round it to
 whole seconds or to tenths. Two runs with different times must each show their own, so a fixed number cannot pass.
@@ -335,13 +336,20 @@ TIMES = {"run_a": {"generate_s": 2.1, "febio_s": 9.2, "post_s": 1.1},  # 12.4 s 
          "run_b": {"generate_s": 10.3, "febio_s": 30.2, "post_s": 7.1}}  # 47.6 s in all
 
 
-def run_folder(folder: Path, timing: dict) -> Path:
-    package(folder, frames=4)
-    report = json.loads((REPO / "data" / "preview" / "prototype_run_coarse_aa.json").read_text(encoding="utf-8"))
-    report["frames"] = 4
-    report["run_id"] = folder.name
-    report["timing"] = {**timing, "febio_s_per_frame": round(timing["febio_s"] / 4, 3)}
-    (folder / "run_report.json").write_text(json.dumps(report), encoding="utf-8")
+def run_folder(archive: dict, dest: Path, timing: dict) -> Path:
+    """A complete old run folder (T-44 rulings 41: a package with a run_report.json and no provenance is not a legal
+    folder): a copy of a real archived run (tests/c02_guard_support.py) whose run report's "timing" block is set to
+    `timing`, provenance resealed so the report's recorded digest matches its new bytes."""
+    import c02_guard_support as g
+
+    folder = g.copy_run(archive, dest)
+    report = json.loads((folder / "run_report.json").read_text(encoding="utf-8"))
+    frames = int(report.get("frames") or 2)
+    report["timing"] = {**timing, "febio_s_per_frame": round(timing["febio_s"] / frames, 3)}
+    (folder / "run_report.json").write_text(json.dumps(report), encoding="utf-8", newline="\n")
+    prov = json.loads((folder / "provenance.json").read_text(encoding="utf-8"))
+    assert "run_report.json" in prov["outputs"], "SET-UP: provenance does not seal the run report"
+    g.reseal(folder)
     return folder
 
 
@@ -360,10 +368,16 @@ def test_the_seconds_matcher():
 
 @pytest.fixture(scope="module")
 def drawn(tmp_path_factory) -> dict:
+    """Nothing loaded; then each complete run folder loaded with Load run folder onto its scene, opened from the store
+    (T-44: a run's result goes onto the bound instance of its object in the open scene, rulings 43)."""
+    import c02_guard_support as g
+
     tmp = tmp_path_factory.mktemp("t42_texts")
+    archive = g.make_archive(tmp / "archive")
+    opener = {"store": str(archive["store"]), "revision": archive["R"], "store_id": archive["store_id"]}
     jobs = [{"kind": "texts", "folder": None}]
     for name, timing in TIMES.items():
-        jobs.append({"kind": "texts", "folder": str(run_folder(tmp / name, timing))})
+        jobs.append({"kind": "texts", "open": opener, "folder": str(run_folder(archive, tmp / name, timing))})
     before, a, b = run_blender(tmp, jobs)
     return {"before": before, "run_a": a, "run_b": b}
 
@@ -375,7 +389,8 @@ def joined(result: dict) -> str:
 def test_the_panels_draw_without_errors(drawn):  # guard: what the other checks read is really drawn
     for key, r in drawn.items():
         assert not r["errors"], (key, r["errors"])
-        assert r.get("loaded", True), key
+        assert r.get("opened", True), (key, r.get("open_error"))
+        assert r.get("loaded", True), (key, r.get("load_error"))
         assert len(r["texts"]) > 10, (key, r["texts"])
 
 

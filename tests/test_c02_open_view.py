@@ -608,8 +608,8 @@ ATTACHMENT_IDS = [f"attachment.{a[0]}" for a in TWINS_ATTACHMENTS]
 @pytest.fixture(scope="module")
 def twins_run(twins, tmp_path_factory) -> dict:
     """Open the twins scene; the panel; highlight every attachment in turn; then swap the Blender names of the two
-    tissues and call the plate after one of them, highlight again; then caches on both 8-row tissues, highlight,
-    and follow at frames 2 and 0."""
+    tissues and call the plate after one of them, highlight again. (The follow at a deformed frame has its own
+    session, twins_follow.)"""
     tmp = tmp_path_factory.mktemp("c02_twins_run")
     t = twins
     steps = [{"do": "bystander", "name": "Bystander"},
@@ -619,17 +619,89 @@ def twins_run(twins, tmp_path_factory) -> dict:
     steps += [{"do": "panel"},
               {"do": "swap_names", "a": "tissue.tissue", "b": "tissue.tissue2"},
               {"do": "rename_like", "object_id": "bone.plate", "like": "tissue.tissue2"},
-              {"do": "highlight", "target": "attachment.t2_plate_a"},
-              {"do": "cache", "object_id": "tissue.tissue2", "pc2": str(t["real"])},
-              {"do": "cache", "object_id": "tissue.tissue", "pc2": str(t["decoy"])},
-              {"do": "highlight", "target": "attachment.t2_plate_b"},
-              {"do": "follow", "frame": 2},
-              {"do": "follow", "frame": 0}]
+              {"do": "highlight", "target": "attachment.t2_plate_a"}]
     out = run_blender(tmp, steps)
     n = len(ATTACHMENT_IDS)
     return {"open": out[1], "after": out[2], "panel": out[3], "highlights": dict(zip(ATTACHMENT_IDS, out[4:4 + n])),
-            "panel_lit": out[4 + n], "renamed_hl": out[7 + n], "cached_hl": out[10 + n], "frame2": out[11 + n],
-            "frame0": out[12 + n]}
+            "panel_lit": out[4 + n], "renamed_hl": out[7 + n]}
+
+
+# Ticket 011 (rulings 40): a highlight follows only a cache that went through the attach check (spec section 6 step
+# 4), so the follow test's caches are attached results, not hand-made Mesh Cache modifiers. Each is a real old run
+# (`asrp run`, FEBio) of a one-tissue v1 scene whose tissue has the twins' id and OBJ bytes (so the same O, F and
+# fingerprint), its display array then set to real_motion / decoy_motion and its provenance resealed (as
+# tests/c02_guard_support.py builds the ticket 010/011 archives); its revision is published into the twins' store, so
+# the result of that revision attaches to the twins' mesh of the same surface (spec section 6, step 2).
+
+
+def one_tissue_run(root: Path, stem: str, motion) -> tuple[Path, dict]:
+    """(run folder, its inventory) of an old run whose only tissue is `stem` ("tissue" or "tissue2" of the twins)."""
+    from c02_guard_support import as_old_run, reseal
+
+    folder = root / f"scene_{stem}"
+    cs.write(folder, cells=(1, 1, 1), write_k=False)
+    if stem == "tissue2":
+        obj2, content2 = tissue_files(folder, "tissue2", (12.0, 11.0, 9.0), TISSUE2_OFFSET)
+        v1 = json.loads((folder / "scene.json").read_text(encoding="utf-8"))
+        tissue = v1["soft_tissues"][0]
+        tissue["name"] = "tissue2"
+        tissue["mesh"] = {"path": "tissue2.obj", "sha256": obj2}
+        tissue["source_obj"] = {"file": "tissue2.obj", "sha256": obj2}
+        tissue["tet_mesh"] = {"path": "tissue2_tet.json", "content_sha256": content2}
+        (folder / "scene.json").write_text(json.dumps(v1, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+                                           newline="\n")
+    moving = cs.motion(folder, cs.still(3))
+    runs = root / f"runs_{stem}"
+    proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "run", str(folder / "scene.json"), str(moving),
+                           "--threads", "1", "--runs-dir", str(runs)], cwd=root, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=1800)
+    found = sorted(runs.iterdir()) if runs.is_dir() else []
+    if proc.returncode != 0 or len(found) != 1:
+        pytest.fail(f"SET-UP FAILED (`asrp run`, not the add-on):\nstdout: {proc.stdout}\nstderr: {proc.stderr}")
+    run_dir = found[0]
+    as_old_run(run_dir)
+    points, _ = read_obj(run_dir / f"{stem}.obj")
+    frames = lifted(points, 3, motion)
+    np.save(run_dir / "physics" / "display.npy", np.asarray(frames, dtype=np.float64), allow_pickle=False)
+    pc2(run_dir / "playback.pc2", frames)
+    reseal(run_dir)
+    inventory = {f"{stem}.obj": REF, f"{stem}_tet.json": TET, "skull.obj": REF, "plate.obj": REF}
+    return run_dir, inventory
+
+
+@pytest.fixture(scope="module")
+def twins_follow(twins, tmp_path_factory) -> dict:
+    """Two attached, verified results: tissue2 rising (real_motion) and the other 8-row tissue sliding (decoy_motion);
+    open the twins scene, swap the tissues' Blender names and call the plate after one of them (as before), attach
+    both, highlight t2_plate_b, follow at frames 2 and 0."""
+    try:
+        doctor.febio_exe()
+    except FileNotFoundError:
+        pytest.skip("NOT VERIFIED: FEBio is not installed, the attached results (real old runs) cannot be made")
+    tmp = tmp_path_factory.mktemp("c02_twins_follow")
+    t = twins
+    real, real_inv = one_tissue_run(tmp, "tissue2", real_motion)
+    decoy, decoy_inv = one_tissue_run(tmp, "tissue", decoy_motion)
+    for run_dir, inventory, oid in ((real, real_inv, "tissue.tissue2"), (decoy, decoy_inv, "tissue.tissue")):
+        stem = oid.split(".")[1]
+        assert (run_dir / f"{stem}.obj").read_bytes() == (t["folder"] / f"{stem}.obj").read_bytes()  # same O, F, H
+        store_id, _ = publish(t["store"], run_dir, inventory)
+        assert store_id == t["store_id"]
+
+    def attach(run_dir, oid):
+        return {"do": "attach", "results": str(run_dir), "object_id": oid, "surface_id": f"surface.{oid}.rest",
+                "layer": "physics"}
+
+    steps = [{"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]},
+             {"do": "swap_names", "a": "tissue.tissue", "b": "tissue.tissue2"},
+             {"do": "rename_like", "object_id": "bone.plate", "like": "tissue.tissue2"},
+             attach(real, "tissue.tissue2"), attach(decoy, "tissue.tissue"),
+             {"do": "highlight", "target": "attachment.t2_plate_b"},
+             {"do": "follow", "frame": 2},
+             {"do": "follow", "frame": 0}]
+    out = run_blender(tmp, steps)
+    return dict(zip(["open", "swap", "rename", "attach_real", "attach_decoy", "cached_hl", "frame2", "frame0"], out,
+                    strict=True))
 
 
 def test_open_builds_the_twins_with_ngons_negative_zero_and_no_anchor_mesh(twins, twins_run):
@@ -678,10 +750,14 @@ def test_highlight_reaches_the_object_by_id_after_renaming_in_blender(twins, twi
     assert highlighted_rows(step["dump"], "tissue.tissue2") == [3, 5]
 
 
-def test_the_highlight_follows_its_own_source_at_a_deformed_frame(twins, twins_run):
-    """Check 2: with a cache on tissue2 and a different one on the other 8-row tissue, follow_lips at frame 2 puts the
-    highlight on tissue2's deformed rows 3 and 6 (not the decoy's, not the rest positions); at frame 0 on the rest."""
+def test_the_highlight_follows_its_own_source_at_a_deformed_frame(twins, twins_follow):
+    """Check 2: with an attached result on tissue2 and a different one on the other 8-row tissue, follow_lips at frame
+    2 puts the highlight on tissue2's deformed rows 3 and 6 (not the decoy's, not the rest positions); at frame 0 on
+    the rest."""
+    twins_run = twins_follow
     opened(twins_run["open"])
+    for key in ("attach_real", "attach_decoy"):
+        assert ok(twins_run[key])["finished"], f"{key}: {twins_run[key]['error']}"
     assert ok(twins_run["cached_hl"])["finished"], twins_run["cached_hl"]["error"]
     frame2 = ok(twins_run["frame2"])["dump"]
     source = one(frame2, "tissue.tissue2")["world"]

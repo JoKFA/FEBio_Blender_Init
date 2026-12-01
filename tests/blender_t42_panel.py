@@ -5,7 +5,8 @@
 jobs.json: {"result": <path>, "jobs": [...]}; each job is one of
     {"kind": "load", "folder": <playback package>}          press Load result on the folder; record whether it
                                                             finished, the error text, and what it left behind
-    {"kind": "texts", "folder": <run folder> or null}       (load the run folder with Load run folder, then) draw
+    {"kind": "texts", "folder": <run folder> or null,       (open the scene of the store revision, load the run
+     "open"?: {store, revision, store_id}}                  folder with Load run folder, then) draw
                                                             every ASRP panel with a recording layout and record
                                                             every text drawn
     {"kind": "asset_run", "scene_json", "run_dir",          the three-step path: asset objects, a completed Run
@@ -169,9 +170,18 @@ for job in spec["jobs"]:
             out["switches"].append({"layer": layer, "finished": finished, "error": error,
                                     "shown": scene.asrp_asset_layer})
     else:
+        if job.get("open"):
+            o = job["open"]
+            try:
+                out["opened"] = "FINISHED" in bpy.ops.asrp.open_scene(store=o["store"], revision=o["revision"],
+                                                                       store_id=o["store_id"])
+            except Exception as exc:
+                out["opened"], out["open_error"] = False, str(exc)
         if job.get("folder"):
-            state = bpy.ops.asrp.load_run_folder(directory=job["folder"])
-            out["loaded"] = "FINISHED" in state
+            try:
+                out["loaded"] = "FINISHED" in bpy.ops.asrp.load_run_folder(directory=job["folder"])
+            except Exception as exc:
+                out["loaded"], out["load_error"] = False, str(exc)
         out["texts"], out["errors"] = panel_texts()
     results.append(out)
 
