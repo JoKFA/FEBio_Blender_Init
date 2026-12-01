@@ -17,7 +17,7 @@ def test_the_render_tool_refuses_a_run_without_a_settled_shape(tmp_path):
     blender = locate("ASRP_BLENDER", ["blender"], BLENDER_CANDIDATES)
     if blender.path is None:
         pytest.skip("Blender not found")
-    (tmp_path / "run_report.json").write_text(json.dumps({"settled_shape": {"available": False, "frame": None}}))
+    (tmp_path / "run_report.json").write_text(json.dumps({"settled_shape": {"available": False, "frame": None}}), encoding="utf-8")
     proc = subprocess.run([str(blender.path), "--background", "--factory-startup", "--python-exit-code", "1", "--python",
                            str(REPO / "tools" / "render_prototype.py"), "--", str(tmp_path), "--check-only"],
                           capture_output=True, text=True, timeout=300)

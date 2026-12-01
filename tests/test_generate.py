@@ -58,10 +58,10 @@ def test_display_header_and_array_round_trip_and_a_disagreeing_header_is_refused
     run_module.save_array(path, header, frames.copy(), "display.npy")  # the same numbers give the same bytes
     assert (tmp_path / "physics" / "display.npy").read_bytes() == first
 
-    path.write_text(json.dumps({**header, "array": "display.npy", "shape": [4, 7, 3]}))
+    path.write_text(json.dumps({**header, "array": "display.npy", "shape": [4, 7, 3]}), encoding="utf-8")
     with pytest.raises(run_module.RunError, match="do not belong together"):
         simulate.read_display(path)
-    path.write_text(json.dumps({**header, "vertex_count": 7, "array": "display.npy", "shape": [4, 6, 3]}))
+    path.write_text(json.dumps({**header, "vertex_count": 7, "array": "display.npy", "shape": [4, 6, 3]}), encoding="utf-8")
     with pytest.raises(run_module.RunError, match="4 frames of 7 vertices"):
         simulate.read_display(path)
 
@@ -353,7 +353,7 @@ def test_same_input_twice_gives_the_same_playback_files_with_one_thread(hard_pla
     for name in ("playback.json", "playback.pc2", "physics/display.json", "physics/display.npy", "physics/positions.json",
                  "physics/positions.npy"):
         assert (first.run_dir / name).read_bytes() == (again.run_dir / name).read_bytes(), name
-    assert json.loads((first.run_dir / "provenance.json").read_text())["parameters"]["febio_env"] == {
+    assert json.loads((first.run_dir / "provenance.json").read_text(encoding="utf-8"))["parameters"]["febio_env"] == {
         "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 
 
@@ -365,7 +365,7 @@ def test_the_run_folder_holds_its_inputs_results_and_report(hard_plate):
                  "physics/positions.json", "physics/positions.npy", "physics/display.json", "physics/display.npy", "playback.json",
                  "playback.pc2", "run_report.json", "provenance.json"):
         assert (d / name).is_file(), name
-    record = json.loads((d / "provenance.json").read_text())
+    record = json.loads((d / "provenance.json").read_text(encoding="utf-8"))
     assert record["mode"] == "generated" and record["parameters"]["length_scale"] == 1.0
     assert {"run_report.json", "playback.pc2", "physics/positions.json", "physics/positions.npy", "physics/display.json",
             "physics/display.npy"} <= set(record["outputs"])
@@ -373,13 +373,13 @@ def test_the_run_folder_holds_its_inputs_results_and_report(hard_plate):
     report = cs.report(d)
     where = {p["where"]: p["source"] for p in report["parameters"]}
     assert where["scene.soft_tissues[tissue].material.E_mpa"] == "ours" and where["generator.rhoi"] == "ours"
-    scene_params = list(scene_module.parameters(json.loads((d / "scene.json").read_text())))
+    scene_params = list(scene_module.parameters(json.loads((d / "scene.json").read_text(encoding="utf-8"))))
     assert len(scene_params) > 5 and all(f"scene.{w}" in where for w, _ in scene_params)
     assert report["simplifications"] == []  # the cube scene lists none; the lips' three are checked in test_prototype
     assert "attachments_not_built" not in report
     assert not {"budget_s_per_frame", "budget_note"} & set(report["timing"])
     assert where["trajectory.source"] == "unstated"  # cube_scene.motion writes no source_tag: never guessed
-    manifest = json.loads((d / "playback.json").read_text())
+    manifest = json.loads((d / "playback.json").read_text(encoding="utf-8"))
     assert manifest["frame_count"] == 30 and len(manifest["vertices"]) == len(c["display"])
 
 
@@ -593,11 +593,11 @@ def test_a_display_header_that_is_not_json_or_lacks_a_key_is_refused_in_a_senten
     header = {"format": simulate.DISPLAY_FORMAT, "units": "mm", "fps": 30.0, "frames": 4, "vertex_count": 6}
     path = tmp_path / "display.json"
     run_module.save_array(path, header, np.zeros((4, 6, 3)), "display.npy")
-    good = json.loads(path.read_text())
+    good = json.loads(path.read_text(encoding="utf-8"))
     for text, words in (("{nope", "as JSON"), ("3", "not a JSON object"),
                         (json.dumps({k: v for k, v in good.items() if k != "vertex_count"}), "vertex_count"),
                         (json.dumps({k: v for k, v in good.items() if k != "shape"}), "shape")):
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         with pytest.raises(run_module.RunError, match=words):
             simulate.read_display(path)
 
@@ -673,7 +673,7 @@ def test_a_run_whose_febio_log_misses_a_frame_fails_and_leaves_no_results(tmp_pa
     assert a["passed"] is False and "missing frame(s) 3" in a["message"]
     assert r.report["status"] == "failed"
     assert not (r.run_dir / "physics").exists() and not (r.run_dir / "playback.json").exists()
-    assert json.loads((r.run_dir / "provenance.json").read_text())["status"] == "failed"
+    assert json.loads((r.run_dir / "provenance.json").read_text(encoding="utf-8"))["status"] == "failed"
     assert (r.run_dir / "run_report.json").exists()
 
 
@@ -716,18 +716,18 @@ def test_the_settled_shape_is_written_at_the_frame_the_trajectory_names_and_not_
     cs.write(tmp_path / "still", attachments=[("top", "skull", "hard", None, at_z(10.0))])
     ok = run(tmp_path / "still", cs.still(20), "still", settle=14)
     assert {k: ok.report["settled_shape"][k] for k in ("available", "frame")} == {"available": True, "frame": 14}
-    settled = json.loads((ok.run_dir / "physics" / "settled_frame14.json").read_text())
+    settled = json.loads((ok.run_dir / "physics" / "settled_frame14.json").read_text(encoding="utf-8"))
     assert settled["frame"] == 14 and np.allclose(settled["display"], display(ok.run_dir)[14])
     assert (ok.run_dir / "physics" / "settled_frame14.obj").exists()
     assert ok.report["checks"]["c"]["numbers"]["frames"] == [10, 14]
 
     other = run(tmp_path / "still", cs.still(20), "still_at_7", settle=7)  # any frame the file names, not a constant
     assert {k: other.report["settled_shape"][k] for k in ("available", "frame")} == {"available": True, "frame": 7}
-    assert json.loads((other.run_dir / "physics" / "settled_frame7.json").read_text())["frame"] == 7
+    assert json.loads((other.run_dir / "physics" / "settled_frame7.json").read_text(encoding="utf-8"))["frame"] == 7
     assert (other.run_dir / "physics" / "settled_frame7.obj").exists()
     assert not (other.run_dir / "physics" / "settled_frame14.json").exists()
     assert other.report["checks"]["c"]["numbers"]["frames"] == [3, 7]
-    assert "physics/settled_frame7.obj" in json.loads((other.run_dir / "provenance.json").read_text())["outputs"]
+    assert "physics/settled_frame7.obj" in json.loads((other.run_dir / "provenance.json").read_text(encoding="utf-8"))["outputs"]
 
     early = run(tmp_path / "still", cs.still(20), "still_at_2", settle=2)  # fewer than five frames: starts at frame 1
     assert early.report["checks"]["c"]["numbers"]["frames"] == [1, 2]
@@ -737,7 +737,7 @@ def test_the_settled_shape_is_written_at_the_frame_the_trajectory_names_and_not_
     assert not list((none.run_dir / "physics").glob("settled_frame*"))
     c_check = none.report["checks"]["c"]
     assert c_check["passed"] is None and "does not say where the gravity-only settle ends (settle_until_frame)" in c_check["message"]
-    assert none.passed and "physics/settled_frame14.json" not in json.loads((none.run_dir / "provenance.json").read_text())["outputs"]
+    assert none.passed and "physics/settled_frame14.json" not in json.loads((none.run_dir / "provenance.json").read_text(encoding="utf-8"))["outputs"]
 
 
 @needs_febio
@@ -775,7 +775,7 @@ def _assert_failed_after_febio(r, tmp_path, *, text):
     assert r.status == "failed" and r.passed is False
     assert not (r.run_dir / "physics").exists()
     assert not (r.run_dir / "playback.json").exists() and not (r.run_dir / "playback.pc2").exists()
-    prov = json.loads((r.run_dir / "provenance.json").read_text())
+    prov = json.loads((r.run_dir / "provenance.json").read_text(encoding="utf-8"))
     assert prov["status"] == "failed" and prov["outputs"] == {} and text in prov["failure"]["message"]
     rep = cs.report(r.run_dir)
     assert rep["status"] == "failed" and rep["passed"] is False and "settled_shape" not in rep
@@ -816,7 +816,7 @@ def test_a_number_that_is_not_valid_json_in_the_report_fails_the_run(tmp_path, m
     monkeypatch.setattr(simulate, "slips", lambda model, frames: {"g": {"ratio": float("nan")}})
     r = run(tmp_path / "box", cs.still(6), "nan")
     assert r.status == "failed"
-    text = (r.run_dir / "run_report.json").read_text()
+    text = (r.run_dir / "run_report.json").read_text(encoding="utf-8")
     assert "NaN" not in text and json.loads(text)["status"] == "failed"
 
 

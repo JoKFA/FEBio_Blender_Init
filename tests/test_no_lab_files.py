@@ -61,9 +61,9 @@ def test_locations_come_from_the_environment_or_the_local_folder_and_have_no_def
     assert local_paths.ziva_trip() is None and local_paths.lab_data() is None  # nothing configured: no guess
     trip = tmp_path / "trip"
     trip.mkdir()
-    (trip / "manifest.json").write_text("{}")
-    (tmp_path / "ziva_trip_pointer.json").write_text(json.dumps({"manifest": (trip / "manifest.json").as_posix()}))
-    (tmp_path / "paths.json").write_text(json.dumps({"lab_data": (tmp_path / "lab").as_posix()}))
+    (trip / "manifest.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "ziva_trip_pointer.json").write_text(json.dumps({"manifest": (trip / "manifest.json").as_posix()}), encoding="utf-8")
+    (tmp_path / "paths.json").write_text(json.dumps({"lab_data": (tmp_path / "lab").as_posix()}), encoding="utf-8")
     assert local_paths.ziva_trip() == trip and local_paths.lab_data() == tmp_path / "lab"
     monkeypatch.setenv("ASRP_LAB_DATA", str(tmp_path / "other"))  # the environment wins
     assert local_paths.lab_data() == tmp_path / "other"

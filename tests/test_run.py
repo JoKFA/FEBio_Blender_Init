@@ -31,7 +31,7 @@ def make_feb(path, time_steps=None, jaw_open=None, drop_output=False, data_file=
     file if not the generator's; no_delim: leave out delim="," so the records have no id,x,y,z rows."""
     path.parent.mkdir(parents=True, exist_ok=True)
     build_feb(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if time_steps is not None:
         text = text.replace(f"<time_steps>{FRAMES}</time_steps>", f"<time_steps>{time_steps}</time_steps>")
     if jaw_open is not None:
@@ -44,7 +44,7 @@ def make_feb(path, time_steps=None, jaw_open=None, drop_output=False, data_file=
     if no_delim:
         assert 'delim=","' in text
         text = text.replace(' delim=","', "")
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return path
 
 
@@ -126,7 +126,7 @@ def test_run_folder_has_exactly_what_this_step_produces(tmp_path, capsys):
     assert set(record["outputs"]) == {run.POSITIONS, run.POSITIONS_ARRAY}
     assert provenance.mismatches(folder) == []
     # Nothing machine-specific anywhere in it: no drive letter, no temp folder, no user name.
-    raw = (folder / "provenance.json").read_text()
+    raw = (folder / "provenance.json").read_text(encoding="utf-8")
     assert not re.search(r"[A-Za-z]:[\\/]|\\\\", raw) and str(tmp_path) not in raw
     data = run.read_positions(folder / run.POSITIONS)
     assert len(data["times_s"]) == FRAMES + 1 and len(data["node_ids"]) == 72
@@ -134,7 +134,7 @@ def test_run_folder_has_exactly_what_this_step_produces(tmp_path, capsys):
 
 def test_a_tampered_input_is_noticed(tmp_path):
     result = execute(make_feb(tmp_path / "a.feb"), tmp_path / "runs")
-    (result.run_dir / "model.feb").write_text("changed")
+    (result.run_dir / "model.feb").write_text("changed", encoding="utf-8")
 
     assert provenance.mismatches(result.run_dir) == ["model.feb"]
 
@@ -192,7 +192,7 @@ def test_cancel_file_from_another_process_cancels(tmp_path):
     t, box = start_in_background(feb, tmp_path / "runs")
     assert wait_for(lambda: list((tmp_path / "runs").glob("*/model.log")))
     folder = next((tmp_path / "runs").iterdir())
-    (folder / run.CANCEL_FILE).write_text("")
+    (folder / run.CANCEL_FILE).write_text("", encoding="utf-8")
 
     t.join(60)
 
@@ -323,11 +323,11 @@ def test_a_positions_series_with_no_node_rows_is_refused(tmp_path):
 def test_a_header_that_is_not_json_or_lacks_a_key_is_a_sentence_not_a_traceback(tmp_path):
     result = execute(make_feb(tmp_path / "jaw.feb"), tmp_path / "runs", threads=1)
     path = result.run_dir / run.POSITIONS
-    good = json.loads(path.read_text())
+    good = json.loads(path.read_text(encoding="utf-8"))
     for text, words in (("{not json", "as JSON"), ("[1, 2]", "not a JSON object"), ("", "as JSON"),
                         (json.dumps({k: v for k, v in good.items() if k != "node_ids"}), "node_ids"),
                         (json.dumps({k: v for k, v in good.items() if k != "array"}), "array")):
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         with pytest.raises(run.RunError, match=words):
             run.read_positions(path)
 
@@ -335,23 +335,23 @@ def test_a_header_that_is_not_json_or_lacks_a_key_is_a_sentence_not_a_traceback(
 def test_a_positions_header_that_disagrees_with_its_array_is_refused(tmp_path):
     result = execute(make_feb(tmp_path / "jaw.feb"), tmp_path / "runs")
     header_path = result.run_dir / run.POSITIONS
-    header = json.loads(header_path.read_text())
+    header = json.loads(header_path.read_text(encoding="utf-8"))
     assert header["format"] == "asrp-positions/2" and header["array"] == "positions.npy"
     assert header["shape"] == [FRAMES + 1, 72, 3] and run.read_positions(header_path)["positions"].dtype == np.float64
 
-    header_path.write_text(json.dumps({**header, "shape": [FRAMES + 1, 71, 3]}))
+    header_path.write_text(json.dumps({**header, "shape": [FRAMES + 1, 71, 3]}), encoding="utf-8")
     with pytest.raises(run.RunError, match="do not belong together"):
         run.read_positions(header_path)
 
-    header_path.write_text(json.dumps({**header, "times_s": header["times_s"][:-1]}))  # header lists fewer frames
+    header_path.write_text(json.dumps({**header, "times_s": header["times_s"][:-1]}), encoding="utf-8")  # header lists fewer frames
     with pytest.raises(run.RunError, match="Run again"):
         run.read_positions(header_path)
 
-    header_path.write_text(json.dumps({**header, "array": "../positions.npy"}))
+    header_path.write_text(json.dumps({**header, "array": "../positions.npy"}), encoding="utf-8")
     with pytest.raises(run.RunError, match="plain file name"):
         run.read_positions(header_path)
 
-    header_path.write_text(json.dumps(header))
+    header_path.write_text(json.dumps(header), encoding="utf-8")
     (result.run_dir / "physics" / "positions.npy").write_bytes(b"not an array")
     with pytest.raises(run.RunError, match="Cannot read positions.npy"):
         run.read_positions(header_path)
@@ -393,7 +393,7 @@ def test_the_installed_entry_point_works(tmp_path):
                            str(tmp_path / "runs")], capture_output=True, text=True)
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert json.loads((next((tmp_path / "runs").iterdir()) / "provenance.json").read_text())["status"] == "complete"
+    assert json.loads((next((tmp_path / "runs").iterdir()) / "provenance.json").read_text(encoding="utf-8"))["status"] == "complete"
 
 
 def test_the_process_check_can_tell_alive_from_gone():
@@ -427,13 +427,13 @@ def test_a_run_whose_step_count_differs_from_time_steps_but_reaches_the_end_time
     # reaches the requested end time is complete whatever its step count (PR #7 review). Here the stepper grows
     # the step, so FEBio converges fewer times than <time_steps>; the old step-count check called this a failure.
     feb = make_feb(tmp_path / "in" / "adaptive.feb")
-    text = feb.read_text()
+    text = feb.read_text(encoding="utf-8")
     dt = 1.0 / 30
     stepper = (f"<time_stepper type=\"default\"><max_retries>5</max_retries><opt_iter>200</opt_iter>"
                f"<dtmin>{dt / 16!r}</dtmin><dtmax>{4 * dt!r}</dtmax></time_stepper>\n    <solver")
-    feb.write_text(text.replace("<solver", stepper, 1))
+    feb.write_text(text.replace("<solver", stepper, 1), encoding="utf-8")
     result = execute(feb, tmp_path / "runs")
-    record = json.loads((result.run_dir / "provenance.json").read_text())
+    record = json.loads((result.run_dir / "provenance.json").read_text(encoding="utf-8"))
     steps = febio.steps_done(result.run_dir / "model.log")
     assert steps != FRAMES, f"the stepper did not change the step count ({steps}); the test proves nothing"
     assert record["status"] == "complete", record.get("failure")
@@ -445,7 +445,7 @@ def test_provenance_records_the_source_commit(tmp_path):
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=provenance.SOURCE_ROOT,
                           capture_output=True, text=True, check=True).stdout.strip()
     result = execute(make_feb(tmp_path / "in" / "s1.feb"), tmp_path / "runs")
-    source = json.loads((result.run_dir / "provenance.json").read_text())["software"]["asrp_source"]
+    source = json.loads((result.run_dir / "provenance.json").read_text(encoding="utf-8"))["software"]["asrp_source"]
     assert len(head) == 40 and source["commit"] == head
     assert source["dirty"] in (True, False)
 
@@ -454,18 +454,18 @@ def test_control_settings_inside_xml_comments_do_not_count(tmp_path):
     # PR #7 review: a .feb keeping old settings in a comment was failed after a normal solve.
     feb = make_feb(tmp_path / "in" / "commented.feb")
     old = "<!-- <Control><time_steps>60</time_steps><step_size>0.1</step_size></Control> -->\n  <Control>"
-    feb.write_text(feb.read_text().replace("<Control>", old, 1))
-    assert "<time_steps>60</time_steps>" in feb.read_text()
+    feb.write_text(feb.read_text(encoding="utf-8").replace("<Control>", old, 1), encoding="utf-8")
+    assert "<time_steps>60</time_steps>" in feb.read_text(encoding="utf-8")
     assert febio.total_steps(feb) == FRAMES
     assert febio.end_time(feb) == pytest.approx(FRAMES / 30)
     result = execute(feb, tmp_path / "runs")
-    record = json.loads((result.run_dir / "provenance.json").read_text())
+    record = json.loads((result.run_dir / "provenance.json").read_text(encoding="utf-8"))
     assert record["status"] == "complete", record.get("failure")
 
 
 def test_a_run_that_stops_short_of_the_end_time_is_not_complete(tmp_path):
     log = tmp_path / "model.log"
-    log.write_text("------- converged at time : 0.0333333\n------- converged at time : 0.0666667\n")
+    log.write_text("------- converged at time : 0.0333333\n------- converged at time : 0.0666667\n", encoding="utf-8")
     feb = make_feb(tmp_path / "short.feb")
     assert febio.end_time(feb) == pytest.approx(FRAMES / 30)
     assert febio.time_reached(log) == pytest.approx(0.0666667)

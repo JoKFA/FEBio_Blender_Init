@@ -94,10 +94,10 @@ def test_same_input_twice_agrees_within_1e_9_mm_at_the_default_threads(prototype
         pb = reader(b.run_dir / header)["positions"]
         assert pa.shape == pb.shape and pa.size > 0 and np.abs(pa - pb).max() <= 1e-9, name
         assert np.abs(pa - pa[0]).max() > 1.0  # the lips really move, so "equal" is not "nothing happened"
-    assert len(json.loads((a.run_dir / "physics" / "settled_frame14.json").read_text())["display"]) > 0
+    assert len(json.loads((a.run_dir / "physics" / "settled_frame14.json").read_text(encoding="utf-8"))["display"]) > 0
     # Bit-identical playback is a one-thread property (asrp run --threads 1; tests/test_generate.py, test_run.py):
     # it is not asserted here because a third lip run would double this file's time.
-    assert json.loads((a.run_dir / "provenance.json").read_text())["parameters"]["febio_env"]["OMP_NUM_THREADS"]         == str(min(4, os.cpu_count()))
+    assert json.loads((a.run_dir / "provenance.json").read_text(encoding="utf-8"))["parameters"]["febio_env"]["OMP_NUM_THREADS"]         == str(min(4, os.cpu_count()))
 
 
 def test_the_run_report_lists_every_temporary_value_and_the_unbuilt_attachments(prototype):

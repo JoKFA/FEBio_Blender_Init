@@ -78,10 +78,10 @@ def test_pc2_refuses_frames_with_different_point_counts_or_a_wrong_shape(tmp_pat
 
 def test_bundle_keeps_vertex_order_consistent(tmp_path):
     feb = tmp_path / "m.feb"
-    feb.write_text("<febio_spec/>")
+    feb.write_text("<febio_spec/>", encoding="utf-8")
     frames = [NODES, {n: (x + 10, y, z) for n, (x, y, z) in NODES.items()}]
 
-    manifest = json.loads(write_bundle(tmp_path, NODES, {"tissue": [TET_A]}, frames, 30, feb).read_text())
+    manifest = json.loads(write_bundle(tmp_path, NODES, {"tissue": [TET_A]}, frames, 30, feb).read_text(encoding="utf-8"))
 
     # Node 5 belongs to no tet, so it must not become a vertex.
     assert manifest["node_ids"] == [1, 2, 3, 4]
@@ -94,7 +94,7 @@ def test_bundle_keeps_vertex_order_consistent(tmp_path):
 
 def test_a_surface_bundle_gains_a_second_cache_and_versions_only_when_given_final_frames(tmp_path):
     feb = tmp_path / "m.feb"
-    feb.write_text("<febio_spec/>")
+    feb.write_text("<febio_spec/>", encoding="utf-8")
     verts, faces = [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)]
     frames = np.array([verts, verts], dtype=float)
     final = frames + np.array([0.0, 0.0, 2.0])
@@ -104,10 +104,10 @@ def test_a_surface_bundle_gains_a_second_cache_and_versions_only_when_given_fina
     write_surface_bundle(plain, verts, faces, frames, 30, feb, "tissue", "t.obj")
     write_surface_bundle(layered, verts, faces, frames, 30, feb, "tissue", "t.obj", final)
 
-    assert not (plain / "playback_final.pc2").exists() and "versions" not in json.loads((plain / "playback.json").read_text())
+    assert not (plain / "playback_final.pc2").exists() and "versions" not in json.loads((plain / "playback.json").read_text(encoding="utf-8"))
     assert (plain / "playback.pc2").read_bytes() == (layered / "playback.pc2").read_bytes()  # the physics cache is unchanged
-    manifest = json.loads((layered / "playback.json").read_text())
+    manifest = json.loads((layered / "playback.json").read_text(encoding="utf-8"))
     assert manifest.pop("versions") == {"physics": "playback.pc2", "final": "playback_final.pc2"}
-    assert manifest == json.loads((plain / "playback.json").read_text())
+    assert manifest == json.loads((plain / "playback.json").read_text(encoding="utf-8"))
     write_pc2(tmp_path / "expected.pc2", final)
     assert (layered / "playback_final.pc2").read_bytes() == (tmp_path / "expected.pc2").read_bytes()

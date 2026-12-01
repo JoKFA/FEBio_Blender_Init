@@ -18,7 +18,8 @@ upper and lower lip apart, which is on purpose (see there), so it has its own ch
 Everything is in mm, Z up, the units and axes the rest of the core uses.
 """
 
-from __future__ import annotations  # `float | None` in a dataclass is evaluated when the class is made: a TypeError on Python 3.9 (Maya 2023)
+# annotations are not evaluated at class creation: `float | None` in a dataclass is a TypeError on Python 3.9 (Maya 2023)
+from __future__ import annotations
 
 import contextlib
 import hashlib

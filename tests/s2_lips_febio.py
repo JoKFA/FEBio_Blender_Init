@@ -46,7 +46,7 @@ JAW_DENSITY = 1.9e-9
 
 def hinge_mm(mm_per_scene_unit: float) -> tuple[float, float, float]:
     """jaw01's position in our frame (mm, Z up), through asrp_core.asset.coords."""
-    position = json.loads(JOINTS.read_text())["jaw01"]["world_position"]
+    position = json.loads(JOINTS.read_text(encoding="utf-8"))["jaw01"]["world_position"]
     return tuple(coords.to_mm_zup([position], mm_per_scene_unit)[0].tolist())
 
 
@@ -271,7 +271,7 @@ def jaw(out: Path, saved: Path = SAVED, gap_mm: float = 0.0) -> dict:
     stretch = max_stretch(mesh.nodes, last, mesh.tets)
     worst = int(np.argmax(stretch))
     centre = mesh.nodes[mesh.tets[worst]].mean(axis=0)
-    text = result.log.read_text(errors="replace") if result.log.exists() else ""
+    text = result.log.read_text(errors="replace", encoding="utf-8") if result.log.exists() else ""
     j = volume_ratio(mesh.nodes, last, mesh.tets)
     bad = stretch > 3
     band = mesh.nodes[mesh.tets[bad]].mean(axis=1) if bad.any() else np.zeros((0, 3))
