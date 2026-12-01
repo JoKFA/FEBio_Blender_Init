@@ -60,12 +60,15 @@ def at_z(z):
     return lambda v: [i for i, p in enumerate(v) if abs(p[2] - z) < 1e-9]
 
 
-def lip_box(folder: Path, *, k=SPRING_K, E=E_MPA, cells=(3, 3, 3), frames=FRAMES) -> tuple[Path, Path, int]:
+def lip_box(folder: Path, *, k=SPRING_K, E=E_MPA, cells=(3, 3, 3), frames=FRAMES,
+            landmarks=True) -> tuple[Path, Path, int]:
     """A box held on the skull at the top, on springs (k N/mm) to a turning plate at the bottom, with two landmarks
-    that move: scene.json, motion.json and its display vertex count."""
+    that move (unless landmarks=False: then no final layer): scene.json, motion.json and its display vertex count."""
     c = cs.write(folder, cells=cells, E=E, hinge=(PIVOT, AXIS), attachments=[
         ("top", "skull", "hard", None, at_z(10.0)), ("bottom", "plate", "spring", k, at_z(0.0))])
     v = len(c["display"])
+    if not landmarks:
+        return c["scene"], cs.motion(folder, cs.turn(frames, 6, -0.1, PIVOT, AXIS)), v
     w = np.random.default_rng(3).uniform(0.1, 1.0, size=(v, len(NAMES)))
     w /= w.sum(axis=1, keepdims=True)
     eye = np.eye(4).ravel().tolist()
@@ -92,9 +95,9 @@ def input_files(scene_folder: Path) -> list[Path]:
 # --- running things -----------------------------------------------------------------------------------------
 
 
-def tool(*args, cwd: Path) -> subprocess.CompletedProcess:
+def tool(*args, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(TOOL), *map(str, args)], cwd=cwd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=3600)
+                          encoding="utf-8", errors="replace", timeout=3600, env=env)
 
 
 def said(proc: subprocess.CompletedProcess) -> str:
@@ -852,6 +855,262 @@ def test_capture_seals_a_run_whose_plausibility_failed_and_records_exit_code_1(t
     assert tool("check", store / "beam", cwd=tmp_path).returncode == 0
     cmp_proc, report = compare(store / "beam", run_dir, tmp_path)
     assert cmp_proc.returncode == 0 and report["passed"] is True, said(cmp_proc)
+
+
+# --- round 2 rulings A1-A5 (E:\audit review rulings, section T-43) --------------------------------------------
+
+
+def section(report: dict, word: str):
+    found = [v for k, v in report.items() if word in str(k).lower()]
+    assert len(found) == 1, f"expected one '{word}' section in the report, keys {list(report)}"
+    return found[0]
+
+
+def edit_provenance(run_dir: Path, change) -> None:
+    """Rewrite a copied run's provenance.json; the recorded input hashes are left as they are (still true)."""
+    path = run_dir / "provenance.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    before = json.dumps(record.get("inputs"), sort_keys=True)
+    change(record)
+    assert json.dumps(record.get("inputs"), sort_keys=True) == before
+    path.write_text(json.dumps(record, indent=2), encoding="utf-8", newline="\n")
+
+
+def recorded(run_dir: Path) -> dict:
+    return json.loads((run_dir / "provenance.json").read_text(encoding="utf-8"))
+
+
+def set_env(var, value):
+    return lambda r: r["parameters"]["febio_env"].__setitem__(var, value)
+
+
+def set_software(key, value):
+    return lambda r: r["software"].__setitem__(key, value)
+
+
+@needs_febio
+@pytest.mark.parametrize("item, change, new", [
+    ("OMP_NUM_THREADS", set_env("OMP_NUM_THREADS", "7"), "7"),
+    ("MKL_NUM_THREADS", set_env("MKL_NUM_THREADS", "7"), "7"),
+    ("febio", set_software("febio", "4.99.7"), "4.99.7"),
+])
+def test_A1_a_run_recorded_in_another_solver_environment_fails_the_environment_verdict(
+        sealed, tmp_path, item, change, new):
+    label = sealed_ok(sealed)
+    run_dir = copy_run(sealed["rerun"], tmp_path / "run")
+    prov = recorded(run_dir)
+    old = prov["software"]["febio"] if item == "febio" else prov["parameters"]["febio_env"][item]
+    assert old != new and (item == "febio" or old == "1")
+    edit_provenance(run_dir, change)
+
+    proc, report = compare(label, run_dir, tmp_path)
+
+    env = section(report, "environment")
+    assert env["passed"] is False, env
+    assert proc.returncode != 0 and report["passed"] is False
+    for verdict in ("inputs", "geometry", "pc2"):
+        assert report[verdict]["passed"] is True, report[verdict]
+    text = json.dumps(env)
+    assert item.lower() in text.lower(), env
+    assert any(v == old for _, v in leaves(env)) and any(v == new for _, v in leaves(env)), env
+
+
+@needs_febio
+def test_A1_a_different_python_version_is_reported_and_does_not_gate(sealed, tmp_path):
+    label = sealed_ok(sealed)
+    run_dir = copy_run(sealed["rerun"], tmp_path / "run")
+    old = recorded(run_dir)["software"]["python"]
+    edit_provenance(run_dir, set_software("python", "3.99.7"))
+
+    proc, report = compare(label, run_dir, tmp_path)
+
+    env = section(report, "environment")
+    assert proc.returncode == 0 and report["passed"] is True and env["passed"] is True, said(proc)
+    text = json.dumps(env)
+    assert old in text and "3.99.7" in text, env
+
+
+SHIM_CLI = '''"""Test stand-in for asrp_core.cli: runs the real `asrp run`, then alters the run folder as told."""
+import json, os, struct, subprocess, sys
+from pathlib import Path
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    mode = os.environ["ASRP_TEST_TAMPER"]
+    Path(os.environ["ASRP_TEST_MARK"]).write_text(mode, encoding="utf-8")
+    code = subprocess.run([sys.executable, "-m", "asrp_core.cli", *argv], env=env).returncode
+    runs = Path(argv[argv.index("--runs-dir") + 1])
+    (run,) = list(runs.iterdir())
+    prov_path = run / "provenance.json"
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    if mode == "mkl":
+        prov["parameters"]["febio_env"]["MKL_NUM_THREADS"] = "2"
+    elif mode == "status":
+        prov["status"] = "failed"
+    elif mode == "pc2":
+        cache = run / "playback.pc2"
+        raw = bytearray(cache.read_bytes())
+        (old,) = struct.unpack("<f", raw[32 + 40:32 + 44])
+        raw[32 + 40:32 + 44] = struct.pack("<f", old + 1.0)
+        cache.write_bytes(bytes(raw))
+        import hashlib
+        if "playback.pc2" in prov.get("outputs", {}):
+            prov["outputs"]["playback.pc2"]["sha256"] = hashlib.sha256(bytes(raw)).hexdigest()
+    prov_path.write_text(json.dumps(prov, indent=2), encoding="utf-8")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def capture_through_shim(sealed, tmp_path: Path, mode: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
+    """capture, with an asrp_core.cli stand-in first on PYTHONPATH that runs the real solver and then alters the
+    run folder: the only way to hand capture a run that today's asrp never writes."""
+    shim = tmp_path / "shim"
+    (shim / "asrp_core").mkdir(parents=True)
+    (shim / "asrp_core" / "__init__.py").write_text("", encoding="utf-8")
+    (shim / "asrp_core" / "cli.py").write_text(SHIM_CLI, encoding="utf-8")
+    mark = tmp_path / "shim_ran.txt"
+    env = {**os.environ, "PYTHONPATH": str(shim), "ASRP_TEST_TAMPER": mode, "ASRP_TEST_MARK": str(mark)}
+    store = tmp_path / "store"
+    proc = tool("capture", "--scene", sealed["scene"], "--motion", sealed["motion"], "--label", mode,
+                "--store", store, cwd=tmp_path, env=env)
+    return proc, store / mode, mark
+
+
+@needs_febio
+def test_A1_A2_A3_the_capture_stand_in_itself_seals_an_untouched_run(sealed, tmp_path):
+    """Guards the three refusals below: through the stand-in, an unaltered run is sealed, so a refusal there is
+    about the alteration, and the stand-in really ran."""
+    proc, label, mark = capture_through_shim(sealed, tmp_path, "none")
+    assert mark.is_file(), "the asrp_core.cli stand-in was not used"
+    assert proc.returncode == 0 and (label / "baseline.json").is_file(), said(proc)
+
+
+@needs_febio
+@pytest.mark.parametrize("mode", ["mkl", "status", "pc2"])
+def test_A1_A2_A3_capture_refuses_a_run_with_another_thread_variable_a_status_not_complete_or_a_wrong_cache(
+        sealed, tmp_path, mode):
+    """mkl: MKL_NUM_THREADS "2" recorded (A1); status: "failed" recorded although the physics array exists (A2;
+    run.py's statuses are complete | failed | cancelled); pc2: one value of playback.pc2 off by 1 mm (A3)."""
+    proc, label, mark = capture_through_shim(sealed, tmp_path, mode)
+    assert mark.is_file(), "the asrp_core.cli stand-in was not used"
+    assert proc.returncode != 0, said(proc)
+    assert not label.exists()
+
+
+@needs_febio
+def test_A2_compare_fails_a_run_whose_recorded_status_is_not_complete_and_says_it(sealed, tmp_path):
+    label = sealed_ok(sealed)
+    run_dir = copy_run(sealed["rerun"], tmp_path / "run")
+    assert recorded(run_dir)["status"] == "complete" and (run_dir / "physics" / "display.npy").is_file()
+    edit_provenance(run_dir, lambda r: r.__setitem__("status", "cancelled"))  # a real status (asrp_core/run.py)
+
+    proc, report = compare(label, run_dir, tmp_path)
+
+    assert proc.returncode != 0 and report["passed"] is False
+    assert "cancelled" in json.dumps(report) and "cancelled" in said(proc), said(proc)
+
+
+@needs_febio
+def test_A3_a_cache_the_run_has_and_the_baseline_does_not_fails_pc2(tmp_path):
+    scene, motion, _ = lip_box(tmp_path / "plain", landmarks=False)
+    store = tmp_path / "store"
+    captured = tool("capture", "--scene", scene, "--motion", motion, "--label", "plain", "--store", store,
+                    cwd=tmp_path)
+    assert captured.returncode == 0, said(captured)
+    proc_run, run_dir = asrp_run(scene, motion, tmp_path / "runs")
+    assert proc_run.returncode == 0 and not (run_dir / "playback_final.pc2").exists(), said(proc_run)
+    # An extra cache that is exactly float32 of an extra layer: judged against its own layer alone it would pass.
+    (run_dir / "final").mkdir()
+    shutil.copy2(run_dir / "physics" / "display.npy", run_dir / "final" / "display.npy")
+    shutil.copy2(run_dir / "playback.pc2", run_dir / "playback_final.pc2")
+    assert np.array_equal(read_pc2(run_dir / "playback_final.pc2"), layer(run_dir, "final").astype(np.float32))
+
+    proc, report = compare(store / "plain", run_dir, tmp_path)
+
+    assert proc.returncode != 0 and report["passed"] is False
+    assert report["pc2"]["passed"] is False and "playback_final.pc2" in json.dumps(report["pc2"]), report["pc2"]
+
+
+RECORD_WORDS = ("record", "provenance")
+
+
+def issues_about(inputs: dict, name: str) -> list[str]:
+    """The inputs section's entries (as text) that mention the file."""
+    found = []
+    for value in inputs.values():
+        if isinstance(value, list):
+            found += [json.dumps(v).lower() for v in value if name in json.dumps(v)]
+    return found
+
+
+@needs_febio
+def test_A4_an_input_changed_after_the_run_disagrees_with_the_runs_own_record(sealed, tmp_path):
+    label = sealed_ok(sealed)
+    run_dir = copy_run(sealed["rerun"], tmp_path / "run")
+    obj = run_dir / "skull.obj"
+    obj.write_bytes(obj.read_bytes() + b"# changed after the run\n")
+    assert recorded(run_dir)["inputs"]["skull.obj"]["sha256"] != sha(obj)  # the folder now disagrees with itself
+
+    proc, report = compare(label, run_dir, tmp_path)
+
+    assert proc.returncode != 0 and report["inputs"]["passed"] is False
+    about = issues_about(report["inputs"], "skull.obj")
+    assert any(any(w in text for w in RECORD_WORDS) for text in about), report["inputs"]
+
+
+@needs_febio
+def test_A4_an_honestly_different_input_is_a_plain_difference_not_a_disagreement_with_the_record(sealed, tmp_path):
+    """The other side of A4: a run made from a different skull.obj agrees with its own record; its issue is a
+    difference from the baseline only, so the words that mark a self-disagreement do not appear."""
+    label = sealed_ok(sealed)
+    folder = tmp_path / "box"
+    shutil.copytree(sealed["scene"].parent, folder)
+    obj = folder / "skull.obj"
+    obj.write_bytes(obj.read_bytes() + b"# a different skull file\n")
+    s = scene_module.load(folder / "scene.json")
+    bones = [dataclasses.replace(b, mesh=scene_module.FileRef("skull.obj", tetmesh.file_sha256(obj)))
+             if b.name == "skull" else b for b in s.bones]
+    scene_module.write(folder / "scene.json", dataclasses.replace(s, bones=bones))
+    proc_run, run_dir = asrp_run(folder / "scene.json", folder / "motion.json", tmp_path / "runs")
+    assert proc_run.returncode == 0, said(proc_run)
+    assert recorded(run_dir)["inputs"]["skull.obj"]["sha256"] == sha(run_dir / "skull.obj")
+
+    proc, report = compare(label, run_dir, tmp_path)
+
+    assert proc.returncode != 0 and report["inputs"]["passed"] is False
+    about = issues_about(report["inputs"], "skull.obj")
+    assert about and not any(any(w in text for w in RECORD_WORDS) for text in about), report["inputs"]
+
+
+@needs_febio
+def test_A5_report_into_a_folder_that_does_not_exist_is_written(sealed, tmp_path):
+    label = sealed_ok(sealed)
+    report = tmp_path / "not" / "yet" / "report.json"
+    proc = tool("compare", label, sealed["rerun"], "--report", report, cwd=tmp_path)
+    assert proc.returncode == 0, said(proc)
+    assert json.loads(report.read_text(encoding="utf-8"))["passed"] is True
+
+
+@needs_febio
+def test_A5_capture_does_not_use_an_asrp_found_on_path(sealed, tmp_path):
+    """No folder with an asrp program stays on PATH, and a broken asrp is put first: capture still seals."""
+    broken = tmp_path / "broken_bin"
+    broken.mkdir()
+    (broken / "asrp.exe").write_bytes(b"not a program")
+    (broken / "asrp.cmd").write_text("@exit /b 3\n", encoding="utf-8")
+    kept = [d for d in os.environ.get("PATH", "").split(os.pathsep)
+            if d and not any((Path(d) / f"asrp{ext}").exists() for ext in ("", ".exe", ".cmd", ".bat"))]
+    env = {**os.environ, "PATH": os.pathsep.join([str(broken), *kept])}
+    store = tmp_path / "store"
+    proc = tool("capture", "--scene", sealed["scene"], "--motion", sealed["motion"], "--label", "nopath",
+                "--store", store, cwd=tmp_path, env=env)
+    assert proc.returncode == 0 and (store / "nopath" / "baseline.json").is_file(), said(proc)
 
 
 # --- C01 -------------------------------------------------------------------------------------------------
