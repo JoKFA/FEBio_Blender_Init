@@ -565,6 +565,80 @@ def test_one_wrong_float32_in_a_cache_fails_the_pc2_verdict_while_geometry_passe
     assert keyed(p, ("frame",), f) and keyed(p, ("vert", "row"), v), p
 
 
+def near_float32_midpoint(a: np.ndarray) -> tuple[tuple[int, int, int], float]:
+    """The coordinate (frame >= 1) closest to a float32 rounding midpoint, and a float64 value just past that
+    midpoint: within far less than 1e-9 mm of the original, yet rounding to the other float32 neighbour."""
+    best = None
+    for idx in np.ndindex(a.shape):
+        x = float(a[idx])
+        if idx[0] == 0 or x == 0.0:
+            continue
+        f = np.float32(x)
+        for toward in (np.inf, -np.inf):
+            mid = (float(f) + float(np.nextafter(f, np.float32(toward)))) / 2  # exact in float64
+            if (mid - x) * (1 if toward > 0 else -1) < 0:
+                continue  # x is already past this midpoint (it would round the other way)
+            if best is None or abs(mid - x) < best[0]:
+                best = (abs(mid - x), idx, float(np.nextafter(mid, toward)))
+    return best[1], best[2]
+
+
+def run_crossing_float32(sealed, tmp_path, name: str, cache: str, pc2_follows_run: bool):
+    """A copy of the rerun whose float64 layer differs from the sealed one at one coordinate by far less than 1e-9 mm,
+    where the two values round to different float32 values. The run's PC2 holds float32 of its own new value
+    (pc2_follows_run) or float32 of the sealed value (that is, the cache as it was)."""
+    run_dir = copy_run(sealed["rerun"], tmp_path / "run")
+    path = run_dir / name / "display.npy"
+    a = np.load(path, allow_pickle=False)
+    idx, y = near_float32_midpoint(a)
+    x = float(a[idx])
+    assert abs(y - x) < 1e-10, (x, y)  # well under the 1e-9 mm gate
+    assert np.float32(y) != np.float32(x)  # and yet the two round to different float32 values
+    b = a.copy()
+    b[idx] = y
+    np.save(path, b)
+    if pc2_follows_run:
+        f, v, c = idx
+        raw = bytearray((run_dir / cache).read_bytes())
+        at = PC2_HEAD + ((f * a.shape[1] + v) * 3 + c) * 4
+        raw[at:at + 4] = struct.pack("<f", float(np.float32(y)))
+        (run_dir / cache).write_bytes(bytes(raw))
+    pc2, own = read_pc2(run_dir / cache), layer(run_dir, name).astype(np.float32)
+    sealed_f32 = a.astype(np.float32)
+    if pc2_follows_run:
+        assert np.array_equal(pc2, own) and np.count_nonzero(pc2 != sealed_f32) == 1
+    else:
+        assert np.array_equal(pc2, sealed_f32) and np.count_nonzero(pc2 != own) == 1
+    return run_dir
+
+
+@needs_febio
+@pytest.mark.parametrize("name, cache", [("physics", "playback.pc2"), ("final", "playback_final.pc2")])
+def test_a_cache_that_is_float32_of_its_own_run_passes_where_the_sealed_value_rounds_differently(
+        sealed, tmp_path, name, cache):
+    """Ruling on the PC2 reference: a cache is judged against float32 of the same run's float64 layer."""
+    label = sealed_ok(sealed)
+    run_dir = run_crossing_float32(sealed, tmp_path, name, cache, pc2_follows_run=True)
+
+    proc, report = compare(label, run_dir, tmp_path)
+
+    assert report["geometry"]["passed"] is True and report["pc2"]["passed"] is True, report
+    assert proc.returncode == 0 and report["passed"] is True, said(proc)
+
+
+@needs_febio
+@pytest.mark.parametrize("name, cache", [("physics", "playback.pc2"), ("final", "playback_final.pc2")])
+def test_a_cache_holding_float32_of_the_sealed_value_instead_of_its_own_run_fails_pc2(sealed, tmp_path, name, cache):
+    label = sealed_ok(sealed)
+    run_dir = run_crossing_float32(sealed, tmp_path, name, cache, pc2_follows_run=False)
+
+    proc, report = compare(label, run_dir, tmp_path)
+
+    assert report["pc2"]["passed"] is False and report["geometry"]["passed"] is True, report
+    assert proc.returncode != 0 and report["passed"] is False
+    assert cache in json.dumps(report["pc2"]), report["pc2"]
+
+
 def sealed_copy(label: Path, where: Path) -> Path:
     shutil.copytree(label, where)
     return where
