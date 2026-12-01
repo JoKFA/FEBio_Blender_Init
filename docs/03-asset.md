@@ -98,10 +98,36 @@
 
 - **实测验证**：蒙皮前 + `权重 × landmark 平移` 还原蒙皮后，47 帧 10,240 顶点最大误差 **`0.000016 mm`**（[E-11](explanations/E-11.md)）。
 - **`.mb` 动画曲线**：12,134 条曲线均不随时间变化（12,120 条仅第 0/14 帧关键帧），故 `.mb` 不含运动。
-- **运动文件 `combined_checkpoints.pkl`**（在仓库外，由训练日志 `final_epoch_action_list*.pkl` 累加并均匀取检查点（`UI:3023-3134`），另伴 `overlap_metadata.pkl`；过渡表 167 条 → 161 目录 → 97 有文件 → **84 个文件 / 82 份不同**，全可读通）：
+- **运动文件 `combined_checkpoints.pkl`**（在仓库外，由训练日志 `final_epoch_action_list*.pkl` 累加并均匀取检查点（`UI:3023-3134`），另伴 `overlap_metadata.pkl`；过渡表 167 条 → 97 条有文件（84 个目录，数法见 3.1 节）→ **84 个文件 / 82 份不同**，全可读通）：
   - 每步 1 个 **`3,603`** 维向量：嘴唇 300 landmark 平移（900）+ `jaw01` 欧拉角（3，度；钢琴只用俯仰）+ 左眼 900 + 右眼 900 + 额肌 900（格式由源码确定：`UI:1453-1459`、`UI:1404-1426`、`UI:1522`，缩写见 [03 实验室源码](03-lab-source.md) 第 13.1 节）。
   - 值为相对**本段参考**的累计偏移（不含起点姿态；仅从中性出发时参考 = 静止）；第 `i` 项对应 `start_frame_offset + 1 + i` 帧（首段从第 15 帧起）。
   - 步长有 3/10/22/25/36/43/46 步；中性到 AA 为 22 步、下颌 `−5.16°`、landmark 最大移 `12.1 mm`（已转存 `data/lab_export/trajectories/neutral_to_AA.json`）；46 份动下颌（最大 `0.37°–6.65°`），12 份只动眼或额头。
+
+### 3.1 过渡表：哪个运动文件是哪两个姿态之间的过渡
+
+以下数字是 **2026-12-01 从 Ziva 机器取回的那份表（`probes/inventory.json` 的 `transitions` 一节）数出来的**，文件在仓库外。除第 2 点最后一句外没有测试固定，要核对就照每条写的数法重数一遍。
+
+1. **表里有什么**：
+   - `deformation_paths` 是一张表，键是实验室起的过渡名（`<起> to <止>` 或 `<起>_to_<止>`），值里的 `path` 指向存运动文件的“作业/运行”两级目录，`exists` 说那个目录在实验室机器上是否还在，`files` 列目录里的文件。
+   - `state_map` 是一张昵称表：键是小写短名（`neutral`、`rest`、`smile`、`aa`、`open_mouth` 等），值的 `path` 是姿态名（如 `dataV22_AU0_neutral`、`dataV22_AU12`）。它不含姿态数据，每项 `exists` 都是 False、`files` 都是空。
+2. **数量**（数法：目录 = `path` 最后两级；“有运动文件” = 该条的 `files` 里有 `combined_checkpoints.pkl`）：
+   - 167 条，指向 152 个不同目录；其中 6 条 `exists` 为 False，都没有运动文件。
+   - 97 条有运动文件，指向 84 个目录；取回的运动文件正好是这 84 个，没有一个取回的文件不在表里，也没有一个有文件的目录没取回。其余 70 条（68 个目录）只登记了过渡，没有运动文件。
+   - 固定在 `tests/test_lab_facts.py::test_the_names_of_one_motion_file_agree_on_where_it_starts_and_every_fetched_file_is_listed` 的只有两件事：取回的文件都在表里；同一个文件的各个名字对起点的说法一致（因为转换入口按名字判断是否从中性出发，只要有一个名字说不是就拒绝，见 [T-42](tasks/T-42.md) 的转换测试 `tests/test_t42_convert_motion.py`）。
+3. **别名**：同一个目录常被几个名字登记，写法不同、说的是同一个过渡。
+   - 7 个目录有多个名字：5 个是别名（4、4、4、4、2 个名字），另外 2 个不是别名（见第 5 点）。
+   - 例子：`AU2L to dataV22_AU0_neutral`、`AU2L_to_Neutral`、`AU2L_to_dataV22_AU0_neutral`、`dataV22_AU2L to dataV22_AU0_neutral` 指同一个文件。由此 `AU2L` 就是 `dataV22_AU2L`，`Neutral` 就是 `dataV22_AU0_neutral`；`dataV22_` 前缀可有可无，大小写也不统一。
+   - 四个别名组里起点互相一致；`Neutral_to_dataV22_AU12L` 和 `dataV22_AU0_neutral to AU12` 这一组，终点说法不同（`AU12L` 对 `AU12`），不知道哪个对。
+4. **两种分隔符**：154 条用 ` to `，13 条用 `_to_`，没有同时用两种的。13 条 `_to_` 的全都有取回的运动文件。
+5. **名字不是别名而是两段**：两个不存在（`exists` 为 False）的目录各被两个相连的过渡命名：`dataV22_AU0_neutral to dataV22_AU1` 和 `dataV22_AU1 to dataV22_AU2`；`dataV22_AU0_neutral to dataV22_AU6` 和 `dataV22_AU6 to dataV22_AU12`。同一目录的名字起点不同，所以按名字判断起点会前后矛盾；这两个目录没有取回文件。
+6. **姿态**（数法：去掉 `dataV22_` 前缀，`Neutral` 与 `AU0_neutral` 算中性，以名字里的起、止统计）：
+   - 共 24 个名字：17 个主要姿态（中性；AU1、2、4、6、7、12、22、25；音素 AA、EH、IY、N、T、UW、V、Y），加 `AU2L`、`AU2R`、`AU12L`（只作终点），以及下面第 7 点的 4 个怪名。
+   - 16 个非中性主要姿态，每个作起点和作终点基本都是 8 条（AU22 为 9 和 9，V 为 9 和 8，AU25 为 8 和 7）：对 16 个可能的对手大约一半，**不是每对姿态之间都有运动**。
+   - 起点是中性的 29 条、终点是中性的 25 条；只数用 ` to ` 的，是 23 和 19。
+7. **怪名**（只出现在终点）：`dataV22_phoneme_AA [overlap40]`、`dataV22_phoneme_V [overlap40]`（带后缀）、`dataV22_AU`（像是被截断）、`dataV22_AU6_12_25`（像是几个姿态的组合）。它们是什么意思没有问过实验室。
+8. **`state_map`**：48 个昵称，指向 20 个姿态名（数法：值的 `path` 去重）。`au2l` 和 `au2r` 指向不带前缀的 `AU2L`、`AU2R`，其余都带 `dataV22_`。
+
+用到这些数字的卡：转换全部运动见 [T-10](tasks/T-10.md)。
 
 ---
 
