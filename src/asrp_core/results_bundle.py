@@ -15,6 +15,7 @@ import numpy as np
 
 from asrp_core import results
 from asrp_core.revision_store import RevisionError, canonical, sha256, strict_json
+from asrp_core.scene_view import reference_sha256
 
 PLAYBACK_FORMAT = "asrp-playback/1"
 PC2_HEAD = struct.Struct("<12siiffi")
@@ -60,16 +61,6 @@ def _check_rest(pb: dict) -> None:
         if not all(0 <= i < len(vertices) for i in face):
             raise RevisionError("invalid", "A face index is outside the vertices", f"{at}#/faces/{row}",
                                 f"0..{len(vertices) - 1}", face)
-
-
-def rest_fingerprint(vertices: list, faces: list) -> str:
-    """reference_sha256 of SPEC section 4: the rest rows and polygons in their own order, -0 folded to +0."""
-    parts = [b"ASRP-REST-1\0", struct.pack("<Q", len(vertices))]
-    parts += [struct.pack("<3d", *(float(c) + 0.0 for c in v)) for v in vertices]
-    parts.append(struct.pack("<Q", len(faces)))
-    for face in faces:
-        parts.append(struct.pack("<Q", len(face)) + b"".join(struct.pack("<Q", i) for i in face))
-    return sha256(b"".join(parts))
 
 
 def _declared_caches(pb: dict) -> dict[str, str]:
@@ -188,7 +179,7 @@ def read_bundle(root: Path) -> results.ResultsRead:
                    "warnings": [BUNDLE_ONLY_NOTE]},
         "timeline": {"fps": fps, "absolute_frames": list(range(frames)), "seconds": seconds},
         "surfaces": [{"object_id": OBJECT_ID, "surface_id": SURFACE_ID,
-                      "reference_sha256": rest_fingerprint(pb["vertices"], pb["faces"]), "rest": rest,
+                      "reference_sha256": reference_sha256(pb["vertices"], pb["faces"]), "rest": rest,
                       "order_scope": "bundle_only"}],
         "streams": streams,
         "rigid_tracks": [],
