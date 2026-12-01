@@ -63,8 +63,11 @@ def read_obj(data: bytes, at: str) -> tuple[list[list[float]], list[list[int]]]:
         if len(row) != 3 or not all(math.isfinite(c) for c in row):
             raise _invalid(f"Vertex row {index} is not three finite numbers", at)
     for index, face in enumerate(faces):
-        if len(set(face)) < 3:
-            raise _invalid(f"Face {index} has fewer than three distinct vertices", at)
+        if len(set(face)) != len(face):
+            raise _invalid(f"Face {index} (0-based, in file order) names a vertex more than once: "
+                           f"{[corner + 1 for corner in face]}", at)
+        if len(face) < 3:
+            raise _invalid(f"Face {index} (0-based, in file order) has fewer than three vertices", at)
         if any(not 0 <= corner < len(vertices) for corner in face):
             raise _invalid(f"Face {index} refers to a vertex outside the {len(vertices)} rows", at)
     return vertices, faces
@@ -78,7 +81,7 @@ def reference_sha256(vertices: np.ndarray, faces: list[list[int]]) -> str:
         flat.append(len(face))
         flat.extend(face)
     digest = hashlib.sha256(b"ASRP-REST-1\0" + struct.pack("<Q", len(vertices)))
-    digest.update(np.ascontiguousarray(vertices, dtype="<f8").tobytes())
+    digest.update(np.ascontiguousarray(vertices + 0.0, dtype="<f8").tobytes())  # + 0.0 folds -0.0 into 0.0
     digest.update(struct.pack("<Q", len(faces)))
     digest.update(np.array(flat, dtype="<u8").tobytes())
     return digest.hexdigest()
@@ -86,7 +89,7 @@ def reference_sha256(vertices: np.ndarray, faces: list[list[int]]) -> str:
 
 def _surface(surface_id: str, object_id: str, data: bytes, at: str) -> dict:
     rows, faces = read_obj(data, at)
-    vertices = np.array(rows, dtype=np.float64).reshape(-1, 3) + 0.0  # -0.0 becomes 0.0
+    vertices = np.array(rows, dtype=np.float64).reshape(-1, 3)  # as read, sign of zero included
     return dict(id=surface_id, object_id=object_id, role="reference_display", vertices_mm=vertices.tolist(),
                 faces=faces, vertex_count=len(rows), reference_sha256=reference_sha256(vertices, faces))
 
