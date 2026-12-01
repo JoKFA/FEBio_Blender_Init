@@ -200,6 +200,8 @@ def make_export(folder: Path, frames=5, listed=None, requested=None, fps=30.0, m
         key = "|head|jaw01"
         (folder / "motion.json").write_text(json.dumps({
             "frame_ids": list(range(frames)), "frames": [{key: list(np.eye(4).ravel())} for _ in range(frames)]}), encoding="utf-8")
+        data = (folder / "motion.json").read_bytes()  # the real exports' seal lists motion.json too
+        files["motion.json"] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
     if seal:
         (folder / "seal.json").write_text(json.dumps({"files": files}), encoding="utf-8")
     (folder / "readback_report.json").write_text(json.dumps({"ok": True, "alembic_verified": True,
