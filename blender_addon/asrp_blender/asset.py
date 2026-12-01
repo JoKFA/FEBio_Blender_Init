@@ -37,7 +37,7 @@ TET_CHOICES = (("coarse", "Coarse lattice (Ziva's tet size)", "Imports with the 
 TET_LINES = {"coarse": "Moves the lips as one body, like Ziva.",
              "fine": "Upper and lower lip move separately."}  # how long a run takes is shown after it, measured (Checks)
 TISSUE_SETTINGS = "lab"  # Open asset imports with Ziva's measured material values (the T-34 report used them)
-IMPORT_TIMEOUT_S = 900  # the first import after installing may have to build the Python environment
+IMPORT_TIMEOUT_S = 900  # a generous limit: the import reads the lab export. The core runs with `uv run --no-sync`, so the Python environment is not built here: `uv sync` in the project folder comes first
 # After Open asset every 3D view looks at the asset straight from the front (a mouth is judged from the front; the asset's
 # face looks along +Y), from this many times the asset's radius: the head then fills most of the view.
 VIEW_FROM = (0.0, 1.0, 0.0)
@@ -752,10 +752,18 @@ def clear_result(scene) -> None:
     sync_landmarks(scene)
 
 
-def set_cache(obj, cache_file: Path) -> None:
-    for mod in [m for m in obj.modifiers if m.name == "ASRP result"]:
+def set_cache(obj, folder: Path, manifest: dict, cache_file: str) -> None:
+    """Put the point cache `cache_file` of the run folder on the object: the only place a cache is attached (the Load
+    result button, Run, the Results layer buttons and Ziva's lips all come here). It is checked first
+    (`check_point_cache`); a cache that is cut off or does not fit its manifest is refused and the object is left as it was."""
+    from . import check_point_cache
+
+    check_point_cache(folder, manifest, cache_file)
+    cache_file = Path(folder) / cache_file
+    old = [m for m in obj.modifiers if m.name == "ASRP result" and m.type == "MESH_CACHE"]
+    for mod in old[1:]:
         obj.modifiers.remove(mod)
-    cache = obj.modifiers.new("ASRP result", "MESH_CACHE")
+    cache = old[0] if old else obj.modifiers.new("ASRP result", "MESH_CACHE")  # the modifier stays: its place in the stack too
     cache.cache_format = "PC2"
     cache.filepath = str(cache_file)
     cache.deform_mode = "OVERWRITE"
@@ -786,12 +794,12 @@ def show_layer(scene, run_dir: Path, layer: str) -> None:
     from . import playback_cache, read_manifest
 
     manifest = read_manifest(run_dir)
-    cache_file = Path(run_dir) / playback_cache(manifest, layer)
+    cache_file = playback_cache(manifest, layer)
     obj = lips_object(scene, run_dir)
     if len(obj.data.vertices) != len(manifest["vertices"]):
         raise ValueError(f"The lips object has {len(obj.data.vertices)} vertices but the run's point cache has "
                          f"{len(manifest['vertices'])}: the run was made from another asset. Press Open asset again.")
-    set_cache(obj, cache_file)
+    set_cache(obj, run_dir, manifest, cache_file)
     scene.asrp_asset_layer = layer
     follow_lips(scene)
     from . import compare

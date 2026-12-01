@@ -426,10 +426,23 @@ def check_same_jaw_motion(ours: Side, theirs: Side) -> float:
     as well: a difference between two runs is meaningless when it is not known that they did the same thing."""
     for side in (ours, theirs):
         if side.jaw is None:
-            raise CompareRunError(f"cannot tell whether both runs did the same jaw motion: {side.name}: "
+            raise CompareRunError(f"cannot tell whether both runs did the same jaw motion: {side.label}: "
                                   f"{side.jaw_missing or 'the jaw motion is not known'}")
-    a = np.asarray(ours.jaw, dtype=np.float64)
-    b = np.asarray(theirs.jaw, dtype=np.float64)
+    arrays = {}
+    for side in (ours, theirs):
+        try:
+            arrays[side.label] = np.asarray(side.jaw, dtype=np.float64)
+        except (TypeError, ValueError):
+            raise CompareRunError(f"the {side.label} jaw motion is not an array of numbers") from None
+        if arrays[side.label].ndim != 3 or arrays[side.label].shape[0] < 1 or arrays[side.label].shape[1:] != (4, 4):
+            raise CompareRunError(f"the {side.label} jaw motion has shape {arrays[side.label].shape}; it must be "
+                                  "(frames, 4, 4) with at least one frame")
+        bad = np.argwhere(~np.isfinite(arrays[side.label]).all(axis=(1, 2)))
+        if len(bad):
+            who = "Ziva's export" if side.label == "ziva" else "our run"
+            raise CompareRunError(f"the jaw transform of {who} is not finite (NaN or infinite) at frame "
+                                  f"{int(bad[0][0])}; the motions cannot be compared")
+    a, b = arrays[ours.label], arrays[theirs.label]
     if a.shape != b.shape:
         raise CompareRunError(f"the two runs have jaw motions of different length: ours {a.shape[0]} frames, "
                               f"Ziva's {b.shape[0]}")

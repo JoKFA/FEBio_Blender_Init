@@ -168,7 +168,6 @@ def playback_cache(manifest: dict, version: str = "physics") -> str:
 
 def build_playback_object(context, manifest: dict, folder: Path, version: str = "physics"):
     cache_file = playback_cache(manifest, version)
-    check_point_cache(folder, manifest, cache_file)
     label = f" ({version})" if manifest.get("versions") else ""
     mesh = bpy.data.meshes.new(f"ASRP {Path(manifest['source']['feb']).stem}{label}")
     # from_pydata keeps vertex order, which the point cache relies on.
@@ -184,16 +183,12 @@ def build_playback_object(context, manifest: dict, folder: Path, version: str = 
     context.collection.objects.link(obj)
     obj.scale = (MM_TO_BLENDER,) * 3  # mesh and cache stay in mm; only display is scaled
 
-    cache = obj.modifiers.new("ASRP result", "MESH_CACHE")
-    cache.cache_format = "PC2"
-    cache.filepath = str(folder / cache_file)
-    cache.deform_mode = "OVERWRITE"
-    cache.time_mode = "FRAME"
-    cache.play_mode = "SCENE"
-    cache.frame_start = 0.0  # scene frame 0 = solver frame 0
-    cache.frame_scale = 1.0
-    cache.forward_axis = "POS_Y"  # solver and Blender are both Z-up
-    cache.up_axis = "POS_Z"
+    try:
+        asset.set_cache(obj, folder, manifest, cache_file)  # the one place a point cache is checked and attached
+    except Exception:
+        bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.meshes.remove(mesh)
+        raise
 
     scene = context.scene
     scene.render.fps = int(manifest["fps"])
@@ -283,6 +278,27 @@ def read_manifest(folder: Path) -> dict:
     if missing:
         raise ValueError(f"playback.json in {folder} is damaged: it has no {', '.join(missing)}. "
                          "Run the scene again to write the result anew")
+
+    def whole(x):
+        return isinstance(x, int) and not isinstance(x, bool)
+
+    wrong = [key for key, ok in (
+        ("source", isinstance(manifest["source"], dict) and isinstance(manifest["source"].get("feb"), str)),
+        ("vertices", isinstance(manifest["vertices"], list)), ("faces", isinstance(manifest["faces"], list)),
+        ("materials", isinstance(manifest["materials"], list)),
+        ("face_materials", isinstance(manifest["face_materials"], list)),
+        ("fps", isinstance(manifest["fps"], (int, float)) and not isinstance(manifest["fps"], bool)
+         and 0 < manifest["fps"] < float("inf")),
+        ("frame_count", whole(manifest["frame_count"]) and manifest["frame_count"] >= 0),  # 0 is for the cache check to name
+        ("cache", manifest.get("cache") is None or isinstance(manifest["cache"], str)),
+        ("versions", manifest.get("versions") is None or (isinstance(manifest["versions"], dict) and all(
+            isinstance(v, str) for v in manifest["versions"].values()))),
+    ) if not ok]
+    if manifest.get("versions") is None and not isinstance(manifest.get("cache"), str) and "cache" not in wrong:
+        wrong.append("cache")  # neither a cache nor versions to play
+    if wrong:
+        raise ValueError(f"playback.json in {folder} is damaged: the value of {', '.join(wrong)} is of the wrong kind "
+                         "or out of range. Run the scene again to write the result anew")
     return manifest
 
 
@@ -303,6 +319,9 @@ def check_point_cache(folder: Path, manifest: dict, cache_file: str) -> None:
     magic, version, points, _start, _rate, samples = struct.unpack("<12siiffi", head)
     if magic != b"POINTCACHE2\0" or version != 1:
         raise ValueError(f"The point cache {cache_file} is not a version 1 PC2 file")
+    if points <= 0 or samples <= 0:
+        raise ValueError(f"The point cache {cache_file} is empty or damaged: its header says {samples} frames of "
+                         f"{points} points")
     expected = len(head) + samples * points * 12
     if size != expected:
         raise ValueError(f"The point cache {cache_file} is cut off or damaged: its header says {samples} frames of "
@@ -319,7 +338,7 @@ def run_time_line(report) -> str:
     if not isinstance(timing, dict):
         return ""
     parts = [timing.get(key) for key in ("generate_s", "febio_s", "post_s")]
-    if not all(isinstance(p, (int, float)) and not isinstance(p, bool) and p >= 0 for p in parts):
+    if not all(isinstance(p, (int, float)) and not isinstance(p, bool) and 0 <= p < float("inf") for p in parts):  # NaN fails too
         return ""
     return f"Run time: {sum(parts):.1f} s"
 

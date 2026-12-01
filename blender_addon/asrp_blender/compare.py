@@ -131,9 +131,7 @@ def sync_ziva(context) -> None:
         cache = playback_cache(manifest, layer_name(scene))
     except ValueError:
         cache = playback_cache(manifest, "physics")
-    for mod in obj.modifiers:
-        if mod.type == "MESH_CACHE":
-            mod.filepath = str(package / cache)
+    asset.set_cache(obj, package, manifest, cache)  # checked like every other point cache
     obj.hide_viewport = obj.hide_render = False
 
 
