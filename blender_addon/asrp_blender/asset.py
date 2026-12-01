@@ -108,10 +108,8 @@ def scenes_folder() -> Path:
 
 
 def run_core_quiet(*args: str, timeout: float = 120) -> subprocess.CompletedProcess:
-    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-    return subprocess.run(core_command(*args), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, env=env, stdin=subprocess.DEVNULL, **kw)
+    return scene_view.run_tree(core_command(*args), timeout, env)  # a timeout stops the whole tree, not only `uv`
 
 
 def last_error(proc: subprocess.CompletedProcess) -> str:
@@ -392,8 +390,12 @@ def follow_lips(scene) -> None:
         return
     for mod in [m for m in hobj.modifiers if m.type == "MESH_CACHE"]:
         hobj.modifiers.remove(mod)
-    found = scene_view.instances(scene, hobj.get(HIGHLIGHT_SOURCE_KEY) or "")
-    source = found[0] if len(found) == 1 and len(found[0].data.vertices) == len(hobj.data.vertices) else None
+    try:  # the same check as the highlight's, each time: the mesh may have changed since (a layer switch, a new result)
+        source = scene_view.verified_instance(scene, hobj.get(HIGHLIGHT_SOURCE_KEY) or "", open_binding(scene))
+        if len(source.data.vertices) != len(hobj.data.vertices):
+            source = None
+    except ValueError:
+        source = None  # the points stay at rest
     cache = next((m for m in source.modifiers if m.type == "MESH_CACHE"), None) if source is not None else None
     if cache is not None:
         mod = hobj.modifiers.new("ASRP result", "MESH_CACHE")
@@ -424,7 +426,9 @@ def open_binding(scene) -> dict:
         rows = None
     binding = rows.get("binding") if isinstance(rows, dict) else None
     if not isinstance(binding, dict):
-        raise ValueError("No scene is open. Press Open scene first.")
+        if any(True for _ in scene.asrp_asset_objects):
+            raise ValueError("This scene was opened by an older version and its objects carry no marks. Press Open asset again.")
+        raise ValueError("No scene is open. Press Open asset first.")
     return binding
 
 
@@ -446,7 +450,7 @@ def highlight_attachment(context, attachment_id: str) -> int:
     obj = scene_view.verified_instance(scene, edge["source_object_id"], binding)
     vertices = set(edge["rows"])
     if not vertices or max(vertices) >= len(obj.data.vertices):
-        raise ValueError(f"The attachment {attachment_id!r} has no rows on {edge['source_object_id']}. Press Open scene again.")
+        raise ValueError(f"The attachment {attachment_id!r} has no rows on {edge['source_object_id']}. Press Open asset again.")
     clear_highlight(context)
     mesh = obj.data.copy()  # same vertices in the same order, so the surface's point cache fits it
     scene_view.strip_marks(mesh)  # the copy is not an instance of the object
@@ -567,8 +571,14 @@ def open_asset(context) -> dict:
     # The imported folder goes into the scene store and is opened from its view, like any other revision. scene.json stays
     # on disk for the Run of the three steps (the run of a store revision comes with the Run tickets), and nothing here reads it.
     store = store_folder()
-    done = scene_view.import_v1(str(out), str(store))
-    view = scene_view.inspect(str(store), done["revision"], done["store_id"])
+    try:
+        if os.path.lexists(store) and not store.is_dir():
+            raise scene_view.CoreError("a file is in the way", "io")
+        done = scene_view.import_v1(str(out), str(store))
+        view = scene_view.inspect(str(store), done["revision"], done["store_id"])
+    except scene_view.CoreError as exc:  # only the core's English code is shown: the text under it may be the system's own
+        raise ValueError(f"The asset could not be put into the scene store {store} ({exc.code or 'error'}). If that folder holds "
+                         "anything but a scene store, move it away; then press Open asset again. The scene is unchanged.") from exc
     made = install_view(context, view, store, scene_json)
     scene.asrp_asset_report = "\n".join(report_lines(out / "import_report.json"))
     scene.asrp_asset_tet = choice
@@ -638,9 +648,18 @@ def build_objects(context, view: dict) -> tuple[dict, object]:
 def install_view(context, view: dict, store, scene_json) -> dict:
     """Build the view's objects, and only then replace the earlier Open of this Blender Scene by them."""
     scene = context.scene
+    earlier = {}
+    for obj in [i.obj for i in scene.asrp_asset_objects if is_live(i.obj)] + scene_view.marked_meshes(scene) + (
+            [scene.asrp_asset_landmarks] if is_live(scene.asrp_asset_landmarks) else []):  # the earlier Open of this Scene
+        earlier[obj.session_uid] = obj
+    shared = sorted(f"{o.name} (also in {', '.join(sorted(s.name for s in o.users_scene if s != scene))})"
+                    for o in earlier.values() if any(s != scene for s in o.users_scene))
+    if shared:  # a Blender Scene made as a linked copy holds the very same objects: replacing them here would delete them there
+        raise ValueError(f"These objects of the earlier Open are also in another Blender Scene: {'; '.join(shared)}. "
+                         "Take them out of that Scene first. Nothing was changed.")
     made, landmarks = build_objects(context, view)
     try:
-        rows = scene_view.setup_rows(view, str(store))
+        rows = scene_view.setup_rows(view)
         material_text, units_text = scene_view.material_line(view), scene_view.units_line(view)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
         remove_objects(list(made.values()) + ([landmarks] if landmarks is not None else []))

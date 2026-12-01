@@ -21,7 +21,6 @@ COORDINATES = {"length_unit": "mm", "up": "Z", "space": "world", "vertex_order":
 ROW_ATTR = "asrp_source_row"
 MARK_STORE, MARK_REVISION, MARK_OBJECT = "asrp_store_id", "asrp_revision", "asrp_object_id"
 MARK_SURFACE, MARK_REFERENCE, MARK_SCOPE = "asrp_surface_id", "asrp_reference_sha256", "asrp_order_scope"
-SCOPE_REFERENCE = "archived_reference"  # the rows are those of the reference file the revision keeps
 CORE_TIMEOUT_S = 900
 SOURCE_PHRASE = {"lab_setting": "measured in Ziva", "ours": "our value", "ziva_default": "Ziva default"}
 
@@ -43,17 +42,62 @@ def error_text(proc: subprocess.CompletedProcess) -> str:
     return lines[-1] if lines else f"the command ended with exit code {proc.returncode} and printed nothing"
 
 
-def run_core_json(*args: str, timeout: float = CORE_TIMEOUT_S) -> dict:
-    """Run `asrp <args>` and return the one JSON object it printed. ValueError with the core's message when it fails."""
+class CoreError(ValueError):
+    """The core ran and refused, or did not finish; `code` is its error code (an English token), "" when there is none."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
+
+
+def error_code(proc: subprocess.CompletedProcess) -> str:
+    for line in reversed([x.strip() for x in proc.stderr.splitlines() if x.strip()]):
+        try:
+            err = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(err, dict) and isinstance(err.get("code"), str):
+            return err["code"]
+    return ""
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a command and everything it started (uv, then the Python under it)."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        proc.kill()
+
+
+def run_tree(cmd: list, timeout: float, env: dict | None = None) -> subprocess.CompletedProcess:
+    """`subprocess.run` that, on a timeout, kills the whole process tree. (`run` kills only the first process: the Python that
+    `uv run` started keeps the pipes open and the call then waits for it, measured with a child that hangs.) Raises TimeoutExpired."""
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
+                            encoding="utf-8", errors="replace", env=env, **kw)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass  # something got out of the tree and holds the pipes: the caller still gets its error
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def run_core_json(*args: str, timeout: float = CORE_TIMEOUT_S) -> dict:
+    """Run `asrp <args>` and return the one JSON object it printed. CoreError (a ValueError) with the core's message when it fails."""
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     try:
-        proc = subprocess.run(core_command(*args), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout, env=env, stdin=subprocess.DEVNULL, **kw)
+        proc = run_tree(core_command(*args), timeout, env)
     except subprocess.TimeoutExpired as exc:
-        raise ValueError(f"The command asrp {args[0]} {args[1]} did not finish in {int(timeout)} s") from exc
+        raise CoreError(f"The command asrp {args[0]} {args[1]} did not finish in {int(timeout)} s", "timeout") from exc
     if proc.returncode != 0:
-        raise ValueError(error_text(proc))
+        raise CoreError(error_text(proc), error_code(proc))
     try:
         out = json.loads(proc.stdout)
     except ValueError as exc:
@@ -137,7 +181,7 @@ def units_line(view: dict) -> str:
         return "Units: not readable from the scene"
 
 
-def setup_rows(view: dict, store: str) -> dict:
+def setup_rows(view: dict) -> dict:
     """The Physics setup section as the sentences the panel shows, one entry per tissue, bone and attachment, each with the
     id the highlight button carries; and the binding the scene keeps of what was opened (store, revision, per object the
     surface, fingerprint and row count, per attachment its source and participating rows), which a highlight checks the
@@ -185,7 +229,8 @@ def setup_rows(view: dict, store: str) -> dict:
         atts.append({"id": e["id"], "name": e["display_name"],
                      "line": f"{labels[e['source_object_id']]} to {labels[e['target_object_id']]}{f' ({who})' if who else ''}: "
                              f"{len(e['participants'])} vertices, {how}"})
-    binding = {"store": str(store), "store_id": view["store_id"], "revision": view["revision"],
+    # Ticket 012 replaces this binding by the saved `asrp_ref` and a new `scene inspect`. No machine path is kept in it.
+    binding = {"store_id": view["store_id"], "revision": view["revision"],
                "objects": {oid: {"surface_id": s["id"], "reference_sha256": s["reference_sha256"], "vertex_count": s["vertex_count"]}
                            for oid, s in surfaces.items()},
                "attachments": {e["id"]: {"source_object_id": e["source_object_id"], "source_surface_id": e["source_surface_id"],
@@ -200,7 +245,7 @@ def mark_mesh(mesh, view: dict, surface: dict) -> None:
     """Write the marks and the per-point row attribute onto a mesh made from `surface` of `view`."""
     mesh[MARK_STORE], mesh[MARK_REVISION] = view["store_id"], view["revision"]
     mesh[MARK_OBJECT], mesh[MARK_SURFACE] = surface["object_id"], surface["id"]
-    mesh[MARK_REFERENCE], mesh[MARK_SCOPE] = surface["reference_sha256"], SCOPE_REFERENCE
+    mesh[MARK_REFERENCE] = surface["reference_sha256"]  # asrp_order_scope appears only when a result is attached
     attr = mesh.attributes.new(ROW_ATTR, "INT", "POINT")
     attr.data.foreach_set("value", list(range(len(mesh.vertices))))
 
@@ -227,28 +272,28 @@ def verified_instance(scene, object_id: str, binding: dict):
     two, or the one there is was not made from the opened revision."""
     entry = (binding.get("objects") or {}).get(object_id)
     if entry is None:
-        raise ValueError(f"{object_id} is not an object of the open scene. Press Open scene again.")
+        raise ValueError(f"{object_id} is not an object of the open scene. Press Open asset again.")
     found = instances(scene, object_id)
     if not found:
-        raise ValueError(f"{object_id} is not in this scene (deleted, or a mesh without its marks). Press Open scene again.")
+        raise ValueError(f"{object_id} is not in this scene (deleted, or a mesh without its marks). Press Open asset again.")
     if len(found) > 1:
         raise ValueError(f"{len(found)} objects of this scene are {object_id}: {', '.join(o.name for o in found)}. "
-                         "Delete the copies or press Open scene again.")
+                         "Delete the copies or press Open asset again.")
     obj = found[0]
     mesh = obj.data
     want = {MARK_STORE: binding["store_id"], MARK_REVISION: binding["revision"], MARK_SURFACE: entry["surface_id"],
             MARK_REFERENCE: entry["reference_sha256"]}
     wrong = [k for k, v in want.items() if mesh.get(k) != v]
     if wrong:
-        raise ValueError(f"{obj.name} is marked for another scene or surface ({', '.join(wrong)}). Press Open scene again.")
+        raise ValueError(f"{obj.name} is marked for another scene or surface ({', '.join(wrong)}). Press Open asset again.")
     if obj.mode != "OBJECT":
         raise ValueError(f"{obj.name} is in {obj.mode.lower()} mode: its points are not final. Leave it first.")
     n = len(mesh.vertices)
     attr = mesh.attributes.get(ROW_ATTR)
     if n != entry["vertex_count"] or attr is None or attr.domain != "POINT" or attr.data_type != "INT":
-        raise ValueError(f"{obj.name} no longer has the {entry['vertex_count']} marked rows of {object_id}. Press Open scene again.")
+        raise ValueError(f"{obj.name} no longer has the {entry['vertex_count']} marked rows of {object_id}. Press Open asset again.")
     rows = [0] * n
     attr.data.foreach_get("value", rows)
     if rows != list(range(n)):
-        raise ValueError(f"The row numbers of {obj.name} are not the source rows. Press Open scene again.")
+        raise ValueError(f"The row numbers of {obj.name} are not the source rows. Press Open asset again.")
     return obj
