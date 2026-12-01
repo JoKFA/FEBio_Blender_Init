@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 from asrp_core import results
+from asrp_core.cli_common import error_exit, write_json
 from asrp_core.revision_store import HEX64, RevisionError
-from asrp_core.scene_cli import _error, _write_json
 
 
 def _sha256_text(text: str) -> str:
@@ -22,12 +22,12 @@ def _inspect(args: argparse.Namespace) -> int:
             raise RevisionError("digest_mismatch", "The results manifest differs from the expected digest",
                                 args.target, args.expect_sha256, read.sha256)
     except RevisionError as exc:
-        return _error(exc)
+        return error_exit(exc)
     except OSError as exc:
-        return _error(RevisionError("io", str(exc), exc.filename))
-    except (ValueError, RuntimeError) as exc:
-        return _error(RevisionError("invalid", str(exc)))
-    _write_json(sys.stdout, read.manifest)
+        return error_exit(RevisionError("io", str(exc), exc.filename))
+    except (ValueError, RuntimeError, ArithmeticError, TypeError, LookupError) as exc:  # never a traceback
+        return error_exit(RevisionError("invalid", str(exc)))
+    write_json(sys.stdout, read.manifest)
     return 0
 
 

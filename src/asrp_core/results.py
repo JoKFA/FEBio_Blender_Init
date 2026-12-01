@@ -9,12 +9,11 @@ files plug into `_read_results_file` and `_read_run_folder` below.
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 from typing import NamedTuple
 
 from asrp_core import revision_store
-from asrp_core.revision_store import RevisionError, canonical, sha256, strict_json
+from asrp_core.revision_store import RevisionError, canonical, logical_path, sha256, strict_json
 
 FORMAT = "asrp-results/1"
 RESULTS_NAME = "results.json"
@@ -26,7 +25,6 @@ MANIFEST_FIELDS = {"format", "subject", "scene", "coordinates", "producer", "evi
                    "surfaces", "streams", "rigid_tracks"}
 COORDINATES = {"length_unit": "mm", "up": "Z", "space": "world", "vertex_order": "source_rows_0_based"}
 ADAPTER = "asrp-legacy-results/1"
-_DEVICE = re.compile(r"(con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])(\..*)?", re.IGNORECASE)
 
 
 class ResultsRead(NamedTuple):
@@ -47,15 +45,21 @@ def file_ref(path: str, fmt: str, data: bytes) -> dict:
 
 
 def check_member_name(name, at) -> str:
-    """A name from a record, as a safe relative path inside the root (SPEC section 1)."""
+    """A name from a record, as a safe relative path inside the root. The shared rule is
+    `revision_store.logical_path`; a results record also may not use backslashes, a colon (drive letter, data
+    stream), control characters, or a segment that ends in a dot or a space (an alias on Windows)."""
     if not isinstance(name, str) or not name:
-        raise RevisionError("invalid", "Expected a file name", at, actual=name if isinstance(name, str) else None)
-    bad = (name.startswith("/") or "\\" in name or ":" in name or any(ord(c) < 32 for c in name)
-           or any(part in ("", ".", "..") or part.endswith((".", " ")) or _DEVICE.fullmatch(part)
-                  for part in name.split("/")))
-    if bad:
-        raise RevisionError("invalid", "File name is not a plain relative path inside the folder", at, actual=name)
-    return name
+        raise RevisionError("invalid", "Expected a file name", at)
+    try:
+        if "\\" in name or ":" in name or any(ord(c) < 32 for c in name):
+            raise RevisionError("invalid", "")
+        path = logical_path(name)
+        if any(part.endswith((".", " ")) for part in path.split("/")):
+            raise RevisionError("invalid", "")
+    except RevisionError as exc:
+        raise RevisionError("invalid", "File name is not a plain relative path inside the folder", at,
+                            actual=name) from exc
+    return path
 
 
 def read_member(root: Path, name: str) -> bytes:
@@ -91,8 +95,9 @@ def inspect(target: Path) -> ResultsRead:
             raise RevisionError("invalid", "Unreadable results-required marker", REQUIRED_NAME,
                                 REQUIRED_FORMAT, marker.get("format") if isinstance(marker, dict) else None)
         raise RevisionError("missing", "The results manifest of this run has not been published", RESULTS_NAME)
-    if any(os.path.lexists(root / record) for record in RUN_RECORDS):
-        return _read_run_folder(root)
+    found = next((record for record in RUN_RECORDS if os.path.lexists(root / record)), None)
+    if found is not None:
+        return _read_run_folder(root, found)
     if os.path.lexists(root / PLAYBACK_NAME):
         from asrp_core import results_bundle
 
@@ -114,6 +119,7 @@ def _read_results_file(root: Path, name: str) -> ResultsRead:
     raise RevisionError("unsupported_format", "Reading published results files is not available yet", name)
 
 
-def _read_run_folder(root: Path) -> ResultsRead:
-    """A folder with run records: read by the legacy-run reader, never as a stand-alone package."""
-    raise RevisionError("unsupported_format", "Reading a run folder is not available yet", RUN_RECORDS[0])
+def _read_run_folder(root: Path, record: str) -> ResultsRead:
+    """A folder with run records (`record` is one that was found): read by the legacy-run reader, never as a
+    stand-alone package."""
+    raise RevisionError("unsupported_format", "Reading a run folder is not available yet", record)

@@ -5,22 +5,8 @@ import sys
 from pathlib import Path
 
 from asrp_core import revision_store, v1_revision
-from asrp_core.revision_store import RevisionError, canonical
-
-
-def _write_json(stream, value) -> None:
-    stream.buffer.write(canonical(value) + b"\n")
-    stream.buffer.flush()
-
-
-def _error(error: RevisionError) -> int:
-    _write_json(sys.stderr, error.details)
-    return 2 if error.details["code"] == "usage" else 1
-
-
-class SceneArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
-        raise SystemExit(_error(RevisionError("usage", message)))
+from asrp_core.cli_common import error_exit, write_json
+from asrp_core.revision_store import RevisionError
 
 
 def _import_v1(args: argparse.Namespace) -> int:
@@ -32,12 +18,12 @@ def _import_v1(args: argparse.Namespace) -> int:
         result = revision_store.publish(root, frozen, action="import_v1", expected_store_id=args.expect_store_id,
                                         source_hint=str(source))
     except RevisionError as exc:
-        return _error(exc)
+        return error_exit(exc)
     except OSError as exc:
-        return _error(RevisionError("io", str(exc), exc.filename))
+        return error_exit(RevisionError("io", str(exc), exc.filename))
     except (ValueError, RuntimeError) as exc:
-        return _error(RevisionError("invalid", str(exc)))
-    _write_json(sys.stdout, result)
+        return error_exit(RevisionError("invalid", str(exc)))
+    write_json(sys.stdout, result)
     return 0
 
 

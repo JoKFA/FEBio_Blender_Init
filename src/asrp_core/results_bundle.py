@@ -29,7 +29,13 @@ RESERVED = {results.PLAYBACK_NAME, results.RESULTS_NAME, results.REQUIRED_NAME, 
 
 
 def _number(value) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    """A JSON number that is a finite float; a huge integer that no float can hold is not one."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def _index(value) -> bool:
@@ -141,16 +147,22 @@ def read_bundle(root: Path) -> results.ResultsRead:
         refs[name] = results.file_ref(name, "pc2/1", data)
 
     frames, points = arrays["physics"].shape[:2]
-    if pb.get("frame_count") != frames or not _index(pb.get("frame_count")):
-        raise RevisionError("invalid", "frame_count differs from the cache", f"{layers['physics']}", pb.get("frame_count"),
-                            frames)
+    if not _index(pb.get("frame_count")) or pb["frame_count"] != frames:
+        # expected is what the bytes give, actual is what playback.json claims
+        raise RevisionError("invalid", "frame_count differs from the frames in the cache", f"{at}#/frame_count",
+                            frames, pb.get("frame_count"))
     for layer, array in arrays.items():
         if array.shape[:2] != (frames, len(pb["vertices"])):
             raise RevisionError("invalid", "The cache does not fit the rest surface", layers[layer],
                                 [frames, len(pb["vertices"])], list(array.shape[:2]))
 
     evidence = [refs[path] for path in sorted(refs)]
+    # timeline.fps is always a float, even when playback.json holds an integer: the manifest bytes (and so H) must
+    # not depend on how the old writer spelled the number. The writer of complete results must do the same.
     fps = float(fps)
+    seconds = [i / fps for i in range(frames)]
+    if not all(math.isfinite(x) for x in seconds):
+        raise RevisionError("invalid", "fps is too small for the frame times to be finite", f"{at}#/fps", actual=fps)
     rest = refs[at]
     streams = []
     for layer in LAYERS:
@@ -174,7 +186,7 @@ def read_bundle(root: Path) -> results.ResultsRead:
         "evidence": evidence,
         "status": {"execution": "unknown", "plausibility_passed": None, "verification_scope": "bundle_only",
                    "warnings": [BUNDLE_ONLY_NOTE]},
-        "timeline": {"fps": fps, "absolute_frames": list(range(frames)), "seconds": [i / fps for i in range(frames)]},
+        "timeline": {"fps": fps, "absolute_frames": list(range(frames)), "seconds": seconds},
         "surfaces": [{"object_id": OBJECT_ID, "surface_id": SURFACE_ID,
                       "reference_sha256": rest_fingerprint(pb["vertices"], pb["faces"]), "rest": rest,
                       "order_scope": "bundle_only"}],

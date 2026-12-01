@@ -1,13 +1,12 @@
 """Freeze the input closure of a v1 scene without rewriting its declaration."""
 
-import ntpath
 import os
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from asrp_core import revision_store
 from asrp_core.revision_store import (
     SCENE_NAME,
     RevisionError,
@@ -20,7 +19,6 @@ from asrp_core.revision_store import (
 
 FORMAT = "asrp-v1-revision/1"
 SCENE_FORMAT = "asrp-scene/1"
-SHORT_NAME = re.compile(r"~[0-9]")
 OBJ = ("reference_mesh", "obj")
 TET = ("preferred_tet_mesh", "asrp-tetmesh/1")
 SKIN = "landmark_binding"
@@ -41,12 +39,7 @@ def _blob(data: bytes, purpose: str, format_name: str) -> dict:
 
 
 def logical_path(name: str) -> str:
-    path = name.replace("\\", "/")
-    parts = path.split("/")
-    if (any(part in ("", ".", "..") or ntpath.isreserved(part) or SHORT_NAME.search(part) for part in parts)
-            or parts[0].casefold() in RESERVED):
-        raise RevisionError("invalid", "Unsafe or reserved scene dependency path", name)
-    return path
+    return revision_store.logical_path(name, RESERVED)
 
 
 # Known v1 object keys, including optional fields that the legacy serializer may omit.
