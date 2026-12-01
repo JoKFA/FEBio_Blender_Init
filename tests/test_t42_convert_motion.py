@@ -158,6 +158,55 @@ def test_the_table_is_never_found_implicitly(trip, scene_path, tmp_path):
     assert "--transitions" in text, text
 
 
+# --- round 2, B1: the transition name is read fail-closed -----------------------------------------------------------
+# The review ruling: the separator " to " / "_to_" is matched without regard to case; a name without the shape
+# "<from> to <to>" is unknown and refused; "neutral" must be a whole word of the <from> part. Empty path segments in a
+# table entry do not match a file.
+
+JOB_RUN = ("job_000009-000001", "000009-000002")
+
+
+def one_entry_trip(root: Path, name: str, path: str | None = None) -> tuple[Path, Path]:
+    """A trip with one motion file at JOB_RUN and a table of one transition `name` (path: to that folder unless given)."""
+    (root / "probes").mkdir(parents=True)
+    table = {name: {"path": path if path is not None else f"//lab-server/share/results/{JOB_RUN[0]}/{JOB_RUN[1]}", "exists": True,
+                    "files": []}}
+    (root / "probes" / "inventory.json").write_text(json.dumps({"transitions": {"deformation_paths": table,
+                                                                                "state_map": {}}}), encoding="utf-8")
+    folder = root / "lab_motions" / "results" / JOB_RUN[0] / JOB_RUN[1]
+    folder.mkdir(parents=True)
+    (folder / "combined_checkpoints.pkl").write_bytes(pickle.dumps([row for row in steps()]))
+    return folder / "combined_checkpoints.pkl", root / "probes" / "inventory.json"
+
+
+@pytest.mark.parametrize("name", ["AA TO neutral", "AA_TO_neutral", "AA->neutral", "non_neutral to AA",
+                                  "neutralish to AA"])
+def test_a_name_that_does_not_say_it_starts_at_neutral_is_refused(tmp_path, scene_path, name):
+    path, table = one_entry_trip(tmp_path / "trip", name)
+    out = tmp_path / "wrong.json"
+    done = cli_run("convert-motion", path, scene_path, out, "--starts-at-rest", "--transitions", table)
+    refused(done, out)
+
+
+@pytest.mark.parametrize("name", ["dataV22_AU0_neutral to dataV22_phoneme_AA", "dataV22_AU0_neutral TO dataV22_phoneme_AA",
+                                  "dataV22_AU0_neutral_TO_dataV22_phoneme_AA"])
+def test_a_name_that_starts_at_neutral_converts_whatever_the_case_of_the_separator(tmp_path, scene_path, name):
+    path, table = one_entry_trip(tmp_path / "trip", name)
+    out = tmp_path / "aa.json"
+    done = cli_run("convert-motion", path, scene_path, out, "--starts-at-rest", "--transitions", table)
+    assert done.returncode == 0 and "convert PASSED" in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("path", [f"//lab-server/share/results/{JOB_RUN[0]}//{JOB_RUN[1]}",  # an empty segment between
+                                  f"//lab-server/share/results//{JOB_RUN[1]}",  # the job folder left empty
+                                  "", "/", "//"])
+def test_a_table_path_with_empty_segments_does_not_match_the_file(tmp_path, scene_path, path):
+    motion_path, table = one_entry_trip(tmp_path / "trip", "dataV22_AU0_neutral to dataV22_phoneme_AA", path)
+    out = tmp_path / "wrong.json"
+    done = cli_run("convert-motion", motion_path, scene_path, out, "--starts-at-rest", "--transitions", table)
+    refused(done, out)
+
+
 # --- the lab's 84 motion files ------------------------------------------------------------------------------------
 
 

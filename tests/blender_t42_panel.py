@@ -8,6 +8,9 @@ jobs.json: {"result": <path>, "jobs": [...]}; each job is one of
     {"kind": "texts", "folder": <run folder> or null}       (load the run folder with Load run folder, then) draw
                                                             every ASRP panel with a recording layout and record
                                                             every text drawn
+    {"kind": "asset_run", "scene_json", "run_dir",          the three-step path: asset objects, a completed Run
+     "cut_after_run": <file> or null, "switch": [layers]}   through the panel's timer callback, then the Results
+                                                            layer buttons; record each step's error
 Writes {"jobs": [one result per job]} to the result path.
 """
 
@@ -82,6 +85,31 @@ for job in spec["jobs"]:
             out["finished"], out["error"] = False, str(exc)
         out["objects_added"] = asrp_objects() - before_objects
         out["results_added"] = len(bpy.context.scene.asrp_results) - before_results
+    elif job["kind"] == "asset_run":
+        # The three-step panel path: the asset's objects (as Open asset makes them, from an imported scene), then a
+        # finished run handed to the panel's timer callback exactly as a Run that completed, then the Results layer
+        # buttons. `cut_after_run` cuts 24 bytes off that cache file after the run was shown.
+        scene = bpy.context.scene
+        made = asrp_blender.asset.create_objects(bpy.context, Path(job["scene_json"]))
+        asrp_blender.asset.register_objects(scene, made, Path(job["scene_json"]))
+        session = asrp_blender.SESSION
+        session.reset()
+        session.state, session.run_dir, session.target, session.handled = "complete", Path(job["run_dir"]), "asset", False
+        asrp_blender.tick()
+        out["run_error"], out["asset_run"], out["layer"] = session.load_error, scene.asrp_asset_run, scene.asrp_asset_layer
+        if job.get("cut_after_run"):
+            path = Path(job["run_dir"]) / job["cut_after_run"]
+            data = path.read_bytes()
+            path.write_bytes(data[: len(data) - 24])
+        out["switches"] = []
+        for layer in job.get("switch", []):
+            try:
+                state = bpy.ops.asrp.set_layer(layer=layer)
+                finished, error = "FINISHED" in state, ""
+            except Exception as exc:
+                finished, error = False, str(exc)
+            out["switches"].append({"layer": layer, "finished": finished, "error": error,
+                                    "shown": scene.asrp_asset_layer})
     else:
         if job.get("folder"):
             state = bpy.ops.asrp.load_run_folder(directory=job["folder"])

@@ -15,12 +15,15 @@ The fixed phrases the card lists must be gone from what the panel draws and from
 
 import json
 import re
+import shutil
+import struct
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from asrp_core import doctor, playback
+from asrp_core import cli, doctor, playback
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "tests" / "blender_t42_panel.py"
@@ -115,6 +118,149 @@ def test_a_damaged_playback_json_gives_a_readable_error(loads, name):
     if name == "no_cache":
         assert "cache" in message and message.strip().strip("'\"") != "cache", message
         assert not re.fullmatch(r"\W*(Error:)?\s*'cache'\s*", message), message
+
+
+# --- round 2, B2: values of the wrong type, non-positive PC2 counts, and the three-step path ---------------------
+
+
+def pc2_header(points: int, samples: int) -> bytes:
+    return struct.pack("<12siiffi", b"POINTCACHE2\0", 1, points, 0.0, 1.0, samples)
+
+
+def damaged(folder: Path, change) -> Path:
+    """A whole package whose playback.json is then changed by `change(manifest)`."""
+    package(folder)
+    manifest = json.loads((folder / "playback.json").read_text(encoding="utf-8"))
+    change(manifest)
+    (folder / "playback.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return folder
+
+
+WRONG_TYPES = {
+    "vertices_null": lambda m: m.update(vertices=None),
+    "frame_count_text": lambda m: m.update(frame_count="abc"),
+    "source_empty": lambda m: m.update(source={}),
+    "cache_null": lambda m: (m.pop("versions"), m.update(cache=None)),
+}
+
+
+def zero_points(folder: Path) -> Path:
+    """Self-consistent but empty: no vertex, a header of 0 points and 4 frames, the file exactly that header long."""
+    damaged(folder, lambda m: m.update(vertices=[], faces=[], face_materials=[]))
+    for name in ("playback.pc2", "playback_final.pc2"):
+        (folder / name).write_bytes(pc2_header(0, 4))
+    return folder
+
+
+def zero_frames(folder: Path) -> Path:
+    damaged(folder, lambda m: m.update(frame_count=0))
+    for name in ("playback.pc2", "playback_final.pc2"):
+        (folder / name).write_bytes(pc2_header(4, 0))
+    return folder
+
+
+def negative(folder: Path) -> Path:
+    """-1 points and -4 frames: header + (-4) * (-1) * 12 bytes, the length the header 'asks' for."""
+    package(folder)
+    for name in ("playback.pc2", "playback_final.pc2"):
+        (folder / name).write_bytes(pc2_header(-1, -4) + b"\0" * 48)
+    return folder
+
+
+@pytest.fixture(scope="module")
+def loads2(tmp_path_factory) -> dict:
+    tmp = tmp_path_factory.mktemp("t42_load2")
+    folders = {name: damaged(tmp / name, change) for name, change in WRONG_TYPES.items()}
+    folders |= {"zero_points": zero_points(tmp / "zero_points"), "zero_frames": zero_frames(tmp / "zero_frames"),
+                "negative": negative(tmp / "negative")}
+    results = run_blender(tmp, [{"kind": "load", "folder": str(f)} for f in folders.values()])
+    return dict(zip(folders, results, strict=True))
+
+
+def test_the_pc2_header_helper_writes_what_read_pc2_reads(tmp_path):
+    (tmp_path / "x.pc2").write_bytes(pc2_header(4, 2) + b"\0" * 96)
+    assert playback.read_pc2(tmp_path / "x.pc2").shape == (2, 4, 3)
+
+
+@pytest.mark.parametrize("name", list(WRONG_TYPES))
+def test_a_value_of_the_wrong_type_in_playback_json_gives_the_damaged_error(loads2, name):
+    r = loads2[name]
+    assert not r["finished"] and r["objects_added"] == 0 and r["results_added"] == 0, r
+    message = r["error"]
+    assert "playback.json" in message and "damaged" in message, f"{name}: {message!r}"
+    assert not re.search(r"Traceback|TypeError|KeyError|AttributeError", message), f"{name}: {message!r}"
+
+
+@pytest.mark.parametrize("name", ["zero_points", "zero_frames", "negative"])
+def test_a_pc2_header_with_no_or_negative_points_or_frames_is_refused(loads2, name):
+    r = loads2[name]
+    assert not r["finished"] and r["objects_added"] == 0 and r["results_added"] == 0, r
+    assert re.search(r"playback(_final)?\.pc2|point cache", r["error"]), r["error"]
+    assert not re.search(r"Traceback", r["error"]), r["error"]
+
+
+@pytest.fixture(scope="module")
+def asset_runs(tmp_path_factory) -> dict:
+    """Run folders that fit the lab asset (its scene.json, a motion of the export, 10,240 lip vertices), with one
+    cache cut or none, handed to the panel's three-step path."""
+    tmp = tmp_path_factory.mktemp("t42_asset")
+    scene = tmp / "scene"
+    assert cli.main(["import-asset", str(REPO / "data" / "lab_export"), str(scene)]) == 0
+    motion = REPO / "data" / "lab_export" / "trajectories" / "jaw_open_12deg.json"
+    frames = json.loads(motion.read_text(encoding="utf-8"))["frames"]
+
+    def run_folder_for_asset(name: str, cut: str | None) -> Path:
+        folder = tmp / name
+        shutil.copytree(scene, folder)
+        shutil.copy(motion, folder / "trajectory.json")
+        feb = folder / "model.feb"
+        feb.write_text("<febio_spec/>\n", encoding="utf-8")
+        rest = np.random.default_rng(3).normal(size=(LIPS, 3)) * 10
+        moved = np.repeat(rest[None], frames, axis=0)
+        playback.write_surface_bundle(folder, rest.tolist(), [[0, 1, 2]], moved, 30.0, feb, "lips", "lips.obj",
+                                      final_frames=moved + 0.5)
+        if cut:
+            data = (folder / cut).read_bytes()
+            (folder / cut).write_bytes(data[: len(data) - 24])
+        return folder
+
+    jobs = {
+        "good": {"cut": None, "cut_after_run": None, "switch": ["physics", "final"]},
+        "final_cut": {"cut": "playback_final.pc2", "cut_after_run": None, "switch": []},
+        "physics_cut": {"cut": "playback.pc2", "cut_after_run": None, "switch": ["physics"]},
+        "final_cut_later": {"cut": None, "cut_after_run": "playback_final.pc2", "switch": ["physics", "final"]},
+    }
+    specs = [{"kind": "asset_run", "scene_json": str(scene / "scene.json"),
+              "run_dir": str(run_folder_for_asset(name, j["cut"])), "cut_after_run": j["cut_after_run"],
+              "switch": j["switch"]} for name, j in jobs.items()]
+    return dict(zip(jobs, run_blender(tmp, specs), strict=True))
+
+
+LIPS = 10240  # the lab lips' vertex count (data/lab_export)
+
+
+def test_a_whole_run_goes_onto_the_asset_and_both_layers_switch(asset_runs):  # guard
+    r = asset_runs["good"]
+    assert not r["run_error"] and r["asset_run"] and r["layer"] == "final", r
+    assert [(s["layer"], s["finished"], s["shown"]) for s in r["switches"]] == [("physics", True, "physics"),
+                                                                                ("final", True, "final")], r
+
+
+def test_after_run_a_cut_off_final_cache_is_refused(asset_runs):
+    r = asset_runs["final_cut"]
+    assert r["run_error"] and "playback_final.pc2" in r["run_error"], r
+    assert not r["asset_run"], r
+
+
+def test_switching_to_a_layer_whose_cache_is_cut_off_is_refused(asset_runs):
+    r = asset_runs["physics_cut"]  # the run shows its final layer, whose cache is whole
+    assert not r["run_error"] and r["layer"] == "final", r
+    [switch] = r["switches"]
+    assert not switch["finished"] and "playback.pc2" in switch["error"] and switch["shown"] == "final", r
+    r = asset_runs["final_cut_later"]  # the final cache is cut after the run was shown
+    physics, final = r["switches"]
+    assert physics["finished"] and physics["shown"] == "physics", r
+    assert not final["finished"] and "playback_final.pc2" in final["error"] and final["shown"] == "physics", r
 
 
 # --- item 5: the run time -----------------------------------------------------------------------------------------
