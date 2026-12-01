@@ -89,10 +89,14 @@ def maya_rows(asset: dict, transforms: np.ndarray) -> list[list[float]]:
     return rows
 
 
-def make_export(folder: Path, asset: dict, degrees: float, frames: int = FRAMES, seal: str = "full") -> Path:
+def make_export(folder: Path, asset: dict, degrees: float, frames: int = FRAMES, seal: str = "full",
+                jaw_rows: list | None = None) -> Path:
     """A Ziva export folder of the two lip streams, `frames` frames, the jaw turned by `degrees`.
-    seal: "full" (both streams sealed, sha256 and bytes right), "none" (no seal.json), "no_entry" (seal.json without
-    lips_physics), "bad_bytes" (lips_physics sealed with the right sha256 but 12 bytes too many)."""
+    seal: "full" (both streams and motion.json sealed, sha256 and bytes right, as the real exports' seal.json lists
+    them), "none" (no seal.json), "no_entry" (seal.json without lips_physics), "bad_bytes" (lips_physics sealed with the
+    right sha256 but 12 bytes too many), "no_motion_entry" (seal.json without motion.json), "motion_bad_bytes" /
+    "motion_bad_sha" (motion.json sealed with a wrong byte count / a wrong sha256), "array" (seal.json is a JSON array).
+    `jaw_rows` replaces the jaw's motion.json rows (for a NaN in one frame)."""
     folder.mkdir(parents=True)
     rng = np.random.default_rng(4)
     streams, files = [], {}
@@ -107,14 +111,23 @@ def make_export(folder: Path, asset: dict, degrees: float, frames: int = FRAMES,
                         "topology_varies": True})
     (folder / "session_report.json").write_text(json.dumps({
         "streams": streams, "requested_frames": [0, frames - 1], "fps": 30.0, "linear_unit": "cm"}), encoding="utf-8")
-    rows = maya_rows(asset, jaw_matrices(asset, degrees, frames))
-    (folder / "motion.json").write_text(json.dumps({
-        "frame_ids": list(range(frames)), "frames": [{"|head|jaw01": r} for r in rows]}), encoding="utf-8")
+    rows = jaw_rows if jaw_rows is not None else maya_rows(asset, jaw_matrices(asset, degrees, frames))
+    motion = json.dumps({"frame_ids": list(range(frames)), "frames": [{"|head|jaw01": r} for r in rows]}).encode("utf-8")
+    (folder / "motion.json").write_bytes(motion)
+    files["motion.json"] = {"bytes": len(motion), "sha256": hashlib.sha256(motion).hexdigest()}
     if seal == "no_entry":
         del files["lips_physics.points.f32"]
     if seal == "bad_bytes":
         files["lips_physics.points.f32"]["bytes"] += 12
-    if seal != "none":
+    if seal == "no_motion_entry":
+        del files["motion.json"]
+    if seal == "motion_bad_bytes":
+        files["motion.json"]["bytes"] += 1
+    if seal == "motion_bad_sha":
+        files["motion.json"]["sha256"] = hashlib.sha256(motion + b" ").hexdigest()
+    if seal == "array":
+        (folder / "seal.json").write_text(json.dumps([files]), encoding="utf-8")
+    elif seal != "none":
         (folder / "seal.json").write_text(json.dumps({"files": files}), encoding="utf-8")
     (folder / "readback_report.json").write_text(json.dumps({"ok": True, "alembic_verified": True, "streams_checked": 2,
                                                              "max_error": 1e-6, "problems": []}), encoding="utf-8")
@@ -198,6 +211,82 @@ def test_the_command_refuses_an_export_without_seal(tmp_path, asset, capsys):
                         make_export(tmp_path / "e", asset, 10.0, seal="none"), out_dir)
     assert code == 1 and "compare DONE" not in out and "seal.json" in out, out
     assert not (out_dir / "compare_report.json").exists()
+
+
+# --- round 2, B3: the seal must vouch for motion.json --------------------------------------------------------------
+
+
+def test_the_helper_seals_motion_json_as_the_real_exports_do(tmp_path, asset):
+    export = make_export(tmp_path / "e", asset, 0.0, frames=3)
+    sealed = json.loads((export / "seal.json").read_text(encoding="utf-8"))["files"]["motion.json"]
+    data = (export / "motion.json").read_bytes()
+    assert sealed == {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+@pytest.mark.parametrize("seal, must_say", [
+    ("no_motion_entry", ["motion.json"]),
+    ("motion_bad_bytes", ["motion.json"]),
+    ("motion_bad_sha", ["motion.json"]),
+])
+def test_an_export_whose_seal_does_not_vouch_for_motion_json_is_not_complete(tmp_path, asset, seal, must_say):
+    ident = ziva_export.identity(make_export(tmp_path / "e", asset, 0.0, frames=3, seal=seal), "lips_physics")
+    why = " ".join(ident["why_not_complete"])
+    assert ident["complete"] is False, f"seal {seal!r}: the stream was judged complete"
+    for word in must_say:
+        assert word in why, (seal, why)
+
+
+@pytest.mark.parametrize("seal", ["no_motion_entry", "motion_bad_bytes", "motion_bad_sha"])
+def test_the_command_refuses_an_export_whose_motion_json_is_not_sealed(tmp_path, asset, capsys, seal):
+    out_dir = tmp_path / "out"
+    code, out = compare(capsys, make_run(tmp_path / "run", asset, 10.0),
+                        make_export(tmp_path / "e", asset, 10.0, seal=seal), out_dir)
+    assert code == 1 and "compare DONE" not in out and "motion.json" in out, out
+    assert not (out_dir / "compare_report.json").exists()
+
+
+def test_a_seal_json_that_is_an_array_is_reported_not_a_crash(tmp_path, asset, capsys):
+    export = make_export(tmp_path / "e", asset, 10.0, seal="array")
+    try:
+        ident = ziva_export.identity(export, "lips_physics")
+    except ziva_export.ZivaExportError as e:  # reported as an error of the export: allowed
+        assert "seal.json" in str(e), str(e)
+    else:  # or reported as the reason the stream is not complete
+        assert ident["complete"] is False and "seal.json" in " ".join(ident["why_not_complete"]), ident
+    code, out = compare(capsys, make_run(tmp_path / "run", asset, 10.0), export, tmp_path / "out")
+    assert code == 1 and "compare DONE" not in out and "seal.json" in out, out
+
+
+# --- round 2, B4: bad numbers in a jaw -----------------------------------------------------------------------------
+
+
+def test_a_non_finite_jaw_frame_is_refused_as_non_finite_and_named(tmp_path, asset, capsys):
+    rows = maya_rows(asset, jaw_matrices(asset, 10.0))
+    rows[3] = list(rows[3])
+    rows[3][5] = float("nan")  # one entry of frame 3 of Ziva's jaw (json writes NaN, Python's json reads it back)
+    export = make_export(tmp_path / "e", asset, 10.0, jaw_rows=rows)
+    assert np.isnan(ziva_export.body_transforms(export, "jaw01", asset["mm"], list(range(FRAMES)))[3]).any()  # helper
+    code, out = compare(capsys, make_run(tmp_path / "run", asset, 10.0), export, tmp_path / "out")
+    assert code == 1 and "compare DONE" not in out, out
+    line = next((s for s in out.splitlines() if s.startswith("ERROR")), "")
+    assert re.search(r"finite|nan", line, re.IGNORECASE), f"not refused as non-finite: {line!r}"
+    assert re.search(r"\bframe 3\b", line), f"the frame is not named: {line!r}"
+    assert re.search(r"ziva|export", line, re.IGNORECASE), f"the side is not named: {line!r}"
+    assert not re.search(r"differs by 0(\.0+)?\b", line), line
+
+
+@pytest.mark.parametrize("shape", [(0, 4, 4), (FRAMES, 3, 3)])
+def test_a_jaw_array_of_the_wrong_shape_is_the_commands_own_error(asset, shape):
+    from asrp_core import ziva_compare
+
+    good = jaw_matrices(asset, 10.0)
+    physics = np.zeros((FRAMES, 4, 3))
+    bad = np.zeros(shape) if shape[0] == 0 else good[:, :3, :3].copy()
+    for ours_jaw, theirs_jaw in ((bad, good), (good, bad), (bad, bad.copy())):  # one side, or both the same bad shape
+        ours = ziva_compare.Side("ours", physics, jaw=ours_jaw)
+        theirs = ziva_compare.Side("ziva", physics.copy(), jaw=theirs_jaw)
+        with pytest.raises(ziva_compare.CompareRunError):
+            ziva_compare.check_same_jaw_motion(ours, theirs)
 
 
 # --- item 1 on the lab's real data --------------------------------------------------------------------------------
