@@ -548,11 +548,11 @@ def test_check_c_range_follows_the_material_a_stiffer_bar_is_expected_to_sag_les
 def test_check_d_fails_on_an_inverted_tet_and_reports_the_volume_ratios():
     rest = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
     tets = np.array([[0, 1, 2, 3], [1, 2, 3, 4]])
-    frames = np.stack([rest, rest * 0.5, rest * 2.0, rest])
+    frames = np.stack([rest, rest * 0.8, rest * 1.2, rest])  # volumes x0.512 and x1.728: inside the bound of (d)
     ok = plausibility.tet_mesh_valid(rest, tets, frames)
     assert ok.passed and ok.numbers["inverted_tets"] == 0 and ok.numbers["frames_with_inverted_tets"] == 0
-    assert ok.numbers["min_volume_ratio"] == pytest.approx(0.125) and ok.numbers["min_volume_ratio_frame"] == 1
-    assert ok.numbers["max_volume_ratio"] == pytest.approx(8.0)
+    assert ok.numbers["min_volume_ratio"] == pytest.approx(0.512) and ok.numbers["min_volume_ratio_frame"] == 1
+    assert ok.numbers["max_volume_ratio"] == pytest.approx(1.728)
 
     bad = frames.copy()
     bad[2, 3, 2] = -1.0  # frame 2: node 3 goes through the opposite face of tet 0; tet 1 shares that node too

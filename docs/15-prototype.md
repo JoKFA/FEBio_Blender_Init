@@ -285,7 +285,7 @@ Ziva 的数是整张脸（只移动了颅骨和下颌，另外 8 块骨头没动
 | 网格 | 帧数 | FEBio 缩小步长重算的次数 | 合理性检查 |
 |---|---|---|---|
 | 粗格子（面板默认） | 51 | 0 | 通过 4 项，没运行 1 项（b），不通过 0 项 |
-| 细网格 | 51 | 0 | 通过 5 项，没运行 0 项，不通过 0 项 |
+| 细网格 | 51 | 0 | 通过 4 项，没运行 0 项，不通过 1 项（d） |
 <!-- END generated: jaw -->
 
 正面看带着骨头的动图（第 0 到 50 帧，物理层，左粗格子、右细网格）。看什么：下颌往下走，粗格子的嘴只开一条缝，细网格的嘴缝更宽，两侧嘴角处连着：
@@ -327,7 +327,7 @@ README 的 "Playing a result in Blender" 一节里的动图是更早的一次运
 | (b) Hard attachments | 硬粘连的顶点是不是跟着骨头走（没有硬粘连的网格上"没运行"） |
 | (b2) Spring anchors | 弹簧的锚点是不是跟着下颌和嘴角锚走 |
 | (c) Gravity sag | 自由的嘴唇顶点往下沉了吗，沉的量在估计值的十分之一到十倍之内 |
-| (d) Tet mesh valid | 每个四面体全程没有翻转 |
+| (d) Tet mesh valid | 每个四面体全程没有翻转，体积也在静止体积的 0.5 到 2 倍之内 |
 
 中性到 AA 这一次运行的结果：
 
@@ -338,9 +338,11 @@ README 的 "Playing a result in Blender" 一节里的动图是更早的一次运
 | (b) Hard attachments | 没运行：no hard attachment in this scene | 通过 |
 | (b2) Spring anchors | 通过 | 通过 |
 | (c) Gravity sag | 通过 | 通过 |
-| (d) Tet mesh valid | 通过 | 通过 |
+| (d) Tet mesh valid | 通过 | **不通过**：volume / rest volume is between 0.843 (frame 37) and 3.987, outside [0.5, 2.0]; the archived report was written when (d) looked only at the orientation |
 | FEBio 缩小步长重算的次数 | 0 | 0 |
 <!-- END generated: checks -->
+
+(d) 的体积范围是 T-42 加的。归档的运行报告写成时 (d) 只看翻转，报告文件保持原样；上表和下颌那张表用现行的范围重新判了它们记下的最小、最大体积比：细网格的两次运行（最大 3.987 和 5.017）不通过，粗格子的两次（0.880 到 1.716）通过。`asrp run` 对不通过的运行返回 1，结果文件照常写出。
 
 (b) 和 (b2) 按做法必然成立，它们是改了变换约定以后能立刻发现写错的回归检查，不是物理对的证据。
 

@@ -394,7 +394,7 @@ This is only our test motion, and **there is no Ziva result to compare with**, s
 | Mesh | Frames | Times FEBio reduced the step size and recomputed | Plausibility checks |
 |---|---|---|---|
 | Coarse lattice (panel default) | 51 | 0 | passed 4, not run 1 (b), failed 0 |
-| Fine mesh | 51 | 0 | passed 5, not run 0, failed 0 |
+| Fine mesh | 51 | 0 | passed 4, not run 0, failed 1 (d) |
 
 The animation seen from the front with bones (frames 0 to 50, physics layer, coarse lattice on the left, fine mesh on the right). What to look
 at: the jaw goes down, the coarse lattice's mouth opens only a crack,
@@ -449,7 +449,7 @@ the physics is right, [07](07-validation.md) section 3):
 | (b) Hard attachments | Do the hard-attached vertices follow the bones (not run on a mesh with no hard attachment) |
 | (b2) Spring anchors | Do the spring anchor points follow the jaw and the mouth corner anchors |
 | (c) Gravity sag | Did the free lip vertices sink, and is the amount within one tenth to ten times the estimate |
-| (d) Tet mesh valid | Is every tetrahedron free of flipping throughout |
+| (d) Tet mesh valid | Is every tetrahedron free of flipping throughout, with its volume between 0.5 and 2 times its rest volume |
 
 The results of this neutral to AA run:
 
@@ -459,8 +459,10 @@ The results of this neutral to AA run:
 | (b) Hard attachments | not run: no hard attachment in this scene | passed |
 | (b2) Spring anchors | passed | passed |
 | (c) Gravity sag | passed | passed |
-| (d) Tet mesh valid | passed | passed |
+| (d) Tet mesh valid | passed | **failed**: volume / rest volume is between 0.843 (frame 37) and 3.987, outside [0.5, 2.0]; the archived report was written when (d) looked only at the orientation |
 | Times FEBio reduced the step size and recomputed | 0 | 0 |
+
+The volume range of (d) was added by T-42. The archived run reports were written when (d) looked only at flipping, and the report files stay as they were; the table above and the jaw table judge their recorded smallest and largest volume ratios again by the range in force now: the two fine-mesh runs (largest 3.987 and 5.017) fail, the two coarse-lattice runs (0.880 to 1.716) pass. `asrp run` returns 1 for a run that fails a check, and still writes its result files.
 
 (b) and (b2) hold by construction. They are regression checks that show at once if a transform convention is changed and something is written
 wrong, and they are not evidence that the physics is right.
