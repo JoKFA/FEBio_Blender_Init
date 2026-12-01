@@ -790,3 +790,159 @@ def test_bad_geometry_never_reaches_a_view(tmp_path, case):
                     f"input as data.\n{show(imp)}", pytrace=False)
     out = one_object(imp.stdout)
     assert_error(inspect(store, out["revision"], tmp_path), "invalid")
+
+
+
+# --- revisions written by hand (spec sections 1 and 3) ------------------------------------------------------------
+# The view is what a host trusts, so it must check a revision on its own, including ones import-v1 would refuse or
+# could not make (a renamed entity table). These helpers write blobs and a manifest exactly as spec section 1 lays
+# them out; `test_a_hand_written_revision_matches_import` checks them against the real import.
+
+
+def inventory(v1: dict) -> dict:
+    """Logical path -> (purpose, format) for every file the v1 declaration references (spec section 1)."""
+    out = {}
+    for t in v1["soft_tissues"]:
+        out[t["mesh"]["path"]] = ("reference_mesh", "obj")
+        out[t["tet_mesh"]["path"]] = ("preferred_tet_mesh", "asrp-tetmesh/1")
+    for b in v1["bones"]:
+        out[b["mesh"]["path"]] = ("reference_mesh", "obj")
+    if v1.get("landmarks"):
+        out[v1["landmarks"]["weights"]["path"]] = ("landmark_binding", "asrp-skin/1")
+    return out
+
+
+def hand_revision(store: Path, scene: bytes, files: dict, labels=None) -> str:
+    """Write the blobs and the manifest of a revision into an existing store; return R. files: path -> bytes.
+    labels: entity id -> display name (default: the legacy key)."""
+    v1 = json.loads(scene)
+    kinds = inventory(v1)
+
+    def blob(data, purpose, fmt):
+        target = store / "blobs" / sha(data)
+        if not target.exists():
+            target.write_bytes(data)
+        return {"purpose": purpose, "format": fmt, "bytes": len(data), "sha256": sha(data)}
+
+    rows = [{"path": p, "blob": blob(files[p], *kinds[p])} for p in sorted(kinds)]
+    table = [{**e, "display_name": (labels or {}).get(e["id"], e["display_name"])} for e in entities(v1)]
+    manifest = canonical({"format": "asrp-v1-revision/1",
+                          "scene": blob(scene, "scene_declaration", "asrp-scene/1"), "files": rows, "entities": table})
+    revision = sha(manifest)
+    (store / "scenes" / revision).mkdir(parents=True, exist_ok=True)
+    (store / "scenes" / revision / "scene.json").write_bytes(manifest)
+    return revision
+
+
+def folder_files(folder: Path) -> dict:
+    v1 = json.loads((folder / "scene.json").read_bytes())
+    return {p: (folder / p).read_bytes() for p in inventory(v1)}
+
+
+def test_a_hand_written_revision_matches_import(tmp_path):
+    """Guard: the hand writer gives the same R as import-v1 for the same scene, so a test built on it inspects a
+    revision of the real shape."""
+    folder = rich_scene(tmp_path / "rich")
+    store = tmp_path / "store"
+    out = published(folder, store, tmp_path)
+    before = tree(store)
+    assert hand_revision(store, (folder / "scene.json").read_bytes(), folder_files(folder)) == out["revision"]
+    assert tree(store) == before
+
+
+def test_display_names_come_from_the_entity_table(tmp_path):
+    """A rename-only revision (same scene blob, other display_name values in the entity table, a Chinese label and
+    one label shared by two bones) shows those names on objects, attachments and drivers; every id is unchanged and
+    nothing else in the view moves."""
+    folder = rich_scene(tmp_path / "rich")
+    store = tmp_path / "store"
+    out = published(folder, store, tmp_path)
+    labels = {"tissue.tissue": "下唇 组织", "bone.skull": "颅骨", "bone.plate": "颅骨", "anchor.chin_anchor": "chin pin",
+              "driver.plate_drive": "下颌 驱动", "driver.follower": "follower (half)",
+              "attachment.a_spring1": "弹簧 一", "attachment.a_anchor": "to the pin"}
+    renamed = hand_revision(store, (folder / "scene.json").read_bytes(), folder_files(folder), labels)
+    assert renamed != out["revision"]
+    old = view_of(store, out["revision"], tmp_path)
+    new = view_of(store, renamed, tmp_path, expect=out["store_id"])
+    for section in ("objects", "attachments", "drivers"):
+        assert [x["id"] for x in new[section]] == [x["id"] for x in old[section]]
+        for x in new[section]:
+            legacy = x["id"].split(".", 1)[1]
+            assert x["display_name"] == labels.get(x["id"], legacy), x["id"]
+        strip = [{k: v for k, v in x.items() if k != "display_name"} for x in new[section]]
+        assert strip == [{k: v for k, v in x.items() if k != "display_name"} for x in old[section]]
+    assert {k: v for k, v in new.items() if k not in ("revision", "objects", "attachments", "drivers")} == \
+        {k: v for k, v in old.items() if k not in ("revision", "objects", "attachments", "drivers")}
+
+
+def test_unknown_v1_fields_are_named_in_the_warnings(tmp_path):
+    """Spec section 1: unknown fields of the original JSON are kept and each gets a warning by its field path; the
+    view carries those warnings."""
+    folder = rich_scene(tmp_path / "rich")
+    v1 = json.loads((folder / "scene.json").read_bytes())
+    v1["lab_extra"] = {"keep": True}
+    v1["soft_tissues"][0]["colour_hint"] = "pink"
+    v1["attachments"][1]["priority_hint"] = 3
+    scene = (json.dumps(v1, indent=2) + "\n").encode("utf-8")
+    store = tmp_path / "store"
+    published(S1, store, tmp_path)  # a store; the revision itself is written by hand
+    revision = hand_revision(store, scene, folder_files(folder))
+    warnings = view_of(store, revision, tmp_path)["warnings"]
+    for parent, key in (("", "lab_extra"), ("soft_tissues", "colour_hint"), ("attachments", "priority_hint")):
+        assert any(key in w and parent in w for w in warnings), (key, warnings)
+    baseline = view_of(store, hand_revision(store, (folder / "scene.json").read_bytes(), folder_files(folder)),
+                       tmp_path)["warnings"]
+    assert not any(k in w for w in baseline for k in ("lab_extra", "colour_hint", "priority_hint"))
+
+
+@pytest.mark.parametrize("row", [8, -1])  # the rich scene's tissue has 8 surface rows (cells 1x1x1)
+def test_an_attachment_row_outside_its_source_surface_is_invalid(tmp_path, row):
+    """A participant (weight > 0) at row = vertex count, or a negative row, cannot be drawn on the source surface;
+    the view refuses the revision as invalid and prints nothing."""
+    folder = rich_scene(tmp_path / "rich")
+    assert len(read_obj(folder / "tissue.obj")[0]) == 8
+    v1 = json.loads((folder / "scene.json").read_bytes())
+    v1["attachments"][1]["weights"].append([row, 0.5])
+    store = tmp_path / "store"
+    published(S1, store, tmp_path)
+    revision = hand_revision(store, (json.dumps(v1, indent=2) + "\n").encode("utf-8"), folder_files(folder))
+    before = tree(store)
+    assert_error(inspect(store, revision, tmp_path), "invalid")
+    assert tree(store) == before
+
+
+@pytest.mark.parametrize("where", ["inside the tet file", "declared by the scene"])
+def test_a_tet_content_digest_that_does_not_match_is_a_digest_mismatch(tmp_path, where):
+    """Every blob digest is right (the blobs are written as they are), but the tet mesh's content digest, inside the
+    tet file or as the scene declares it, is not the digest of its nodes and tets: digest_mismatch, with the
+    declared value as expected and the real content digest (pinned for S1) as actual."""
+    wrong = "0" * 64
+    scene = (S1 / "scene.json").read_bytes()
+    files = folder_files(S1)
+    if where == "inside the tet file":
+        old = files["tissue_tet.json"]
+        files["tissue_tet.json"] = old.replace(f'"content_sha256": "{S1_TET_CONTENT}"'.encode(),
+                                               f'"content_sha256": "{wrong}"'.encode())
+        assert files["tissue_tet.json"] != old
+    else:
+        assert scene.count(S1_TET_CONTENT.encode()) == 1
+        scene = scene.replace(S1_TET_CONTENT.encode(), wrong.encode())
+    store = tmp_path / "store"
+    published(S1, store, tmp_path)
+    revision = hand_revision(store, scene, files)
+    err = assert_error(inspect(store, revision, tmp_path), "digest_mismatch")
+    assert err["expected"] == wrong and err["actual"] == S1_TET_CONTENT, err
+
+
+def test_material_fields_are_editable_only_for_neo_hookean(tmp_path):
+    """Spec section 3: set_material is limited to an existing neo-Hookean tissue; a tissue with another material
+    model lists the same three fields, all with editable false (solver.damping stays editable)."""
+    v1 = json.loads((S1 / "scene.json").read_bytes())
+    v1["soft_tissues"][0]["material"]["model"] = "Mooney-Rivlin"
+    store = tmp_path / "store"
+    published(S1, store, tmp_path)
+    revision = hand_revision(store, (json.dumps(v1, indent=2) + "\n").encode("utf-8"), folder_files(S1))
+    params = {(p["owner_id"], p["field"]): p for p in view_of(store, revision, tmp_path)["parameters"]}
+    for field in sorted(EDITABLE_TISSUE_FIELDS):
+        assert params["tissue.tissue", field]["editable"] is False, field
+    assert {k for k, p in params.items() if p["editable"]} == {("scene", "solver.damping")}
