@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 
 CANCEL_FILE = "cancel"
@@ -66,6 +67,36 @@ def core_command(*args: str) -> list[str]:
     return [uv, "run", "--no-sync", "--project", str(project), "asrp", *args]
 
 
+@dataclass(frozen=True)
+class RunJob:
+    """What a Run fixes at the moment it starts (spec section 7): the document, the file, the Blender Scene's binding and the
+    revision whose result it will deliver, and nowhere else. `request()` is the file the core records in the store; `store` is
+    only where this session found the store (it is never part of the request)."""
+
+    job_id: str
+    document_id: str
+    owner_file: str | None  # the resolved path of the saved file that started it, None for a document never saved
+    binding_id: str
+    store_id: str
+    revision: str
+    trajectory_sha256: str
+    target: str  # "asset" or "files"
+    store: str
+    session_id: None = None  # a cold start: both null, never the last playback state
+    parent_state_id: None = None
+
+    @property
+    def owner_arg(self) -> str:
+        """The owner as `asrp jobs list --owner-file` spells it."""
+        return "-" if self.owner_file is None else self.owner_file
+
+    def request(self) -> dict:
+        return {"job_id": self.job_id, "document_id": self.document_id, "owner_file": self.owner_file,
+                "binding_id": self.binding_id, "store_id": self.store_id, "revision": self.revision,
+                "session_id": self.session_id, "parent_state_id": self.parent_state_id,
+                "trajectory_sha256": self.trajectory_sha256, "target": self.target}
+
+
 class RunSession:
     """state: idle | running | complete | failed | cancelled | not_started."""
 
@@ -91,6 +122,7 @@ class RunSession:
         self.cancel_requested_at = 0.0
         self.handled = False  # the UI has taken the outcome (loaded the results)
         self.target = "files"  # where a complete run's results go: "asset" (the five objects of Open asset) or "files" (new objects)
+        self.job: RunJob | None = None  # the document and Blender Scene this run belongs to (job_owner.py); None: an old-style run
         self.load_error = ""
         self.started_at = 0.0
         self.ended_at = 0.0
@@ -110,13 +142,14 @@ class RunSession:
             return 0.0
         return (self.ended_at or time.monotonic()) - self.started_at
 
-    def start(self, scene: str, trajectory: str, runs_dir: str, name: str = "") -> None:
+    def start(self, scene: str, trajectory: str, runs_dir: str, name: str = "", extra=()) -> None:
+        """`extra`: more arguments of the run command (a job's `--store S --expect-store-id U --job <request>`)."""
         if self.running:
             raise RuntimeError("A run is already going")
         self.reset()  # an earlier run's outcome must not stay on show if this one cannot even start
         try:
             cmd = self.launcher("run", str(scene), str(trajectory), "--runs-dir", str(runs_dir),
-                                *(["--name", name] if name else []))
+                                *(["--name", name] if name else []), *map(str, extra))
             env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
             kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
