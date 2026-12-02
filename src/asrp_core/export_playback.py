@@ -20,7 +20,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from asrp_core import legacy_results, results, results_bundle, revision_store, scene_view
+from asrp_core import legacy_results, playback, results, results_bundle, revision_store, scene_view
 from asrp_core.revision_store import RevisionError, canonical, sha256, strict_json
 
 RECEIPT_FORMAT = "asrp-playback/2"
@@ -63,6 +63,8 @@ def _timeline(manifest: dict) -> tuple[float, list[int], list[float]]:
     timeline = manifest["timeline"]
     fps, frames, seconds = timeline["fps"], timeline["absolute_frames"], timeline["seconds"]
     at = "timeline"
+    if not results_bundle.finite_number(fps) or fps <= 0:
+        raise _invalid("fps must be finite and above zero", f"{at}/fps", actual=fps)
     if not frames or len(frames) != len(seconds):
         raise _invalid("The timeline has no frames or its seconds do not match its frames", at)
     if any(frame != frames[0] + i for i, frame in enumerate(frames)):
@@ -103,35 +105,35 @@ def _rest(root: Path, surface: dict) -> tuple[list, list]:
     return vertices, faces
 
 
-def _pc2(root: Path, stream: dict, points: int, frames: int) -> tuple[bytes, bytes]:
-    """(PC2 file bytes, bytes of the float32 payload) of the source array: rounded to float32 from float64, or the
-    package's own float32 file."""
+def _pc2(root: Path, stream: dict, points: int, frames: int) -> bytes:
+    """The PC2 file bytes of the source array: rounded to float32 from float64, or the package's own float32 file."""
     ref = stream["array"]
+    if stream["first_row"] != 0:
+        raise _invalid("The stream does not start at row 0 of its array, which this export does not read",
+                       ref["path"], 0, stream["first_row"])
     data = _file(root, ref)
     shape = (frames, points, 3)
     if stream["shape"] != list(shape):
         raise _invalid("The stream's shape does not fit the timeline and the rest surface", ref["path"], list(shape),
                        stream["shape"])
     if stream["dtype"] == "float32":
-        values = results_bundle._read_pc2(data, ref["path"])
+        values = results_bundle.read_pc2(data, ref["path"])
         if values.shape != shape:
             raise _invalid("The cache does not fit the timeline and the rest surface", ref["path"], list(shape),
                            list(values.shape))
-        return data, data[results_bundle.PC2_HEAD.size:]
+        return data
     if stream["dtype"] != "float64":
         raise _invalid("The stream is neither float32 nor float64", ref["path"], ["float32", "float64"], stream["dtype"])
-    array = legacy_results._array(data, ref["path"], shape)
+    array = legacy_results.read_npy(data, ref["path"], shape)
     with np.errstate(over="ignore"):
         rounded = array.astype("<f4")
     if not np.isfinite(rounded).all():
         raise _invalid("A value is beyond the float32 range and would become infinite", ref["path"])
-    payload = rounded.tobytes()
-    head = results_bundle.PC2_HEAD.pack(results_bundle.PC2_MAGIC, 1, points, 0.0, 1.0, frames)
-    return head + payload, payload
+    return playback.PC2_HEAD.pack(playback.PC2_MAGIC, 1, points, 0.0, 1.0, frames) + rounded.tobytes()
 
 
-def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256: str | None) -> tuple[bytes, bytes, dict]:
-    """(receipt bytes, cache bytes, source float32 payload) of the request, or the error that refuses it."""
+def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256: str | None) -> tuple[bytes, bytes]:
+    """(receipt bytes, cache bytes) of the request, or the error that refuses it."""
     read = results.inspect(src)
     if expect_sha256 is not None and read.sha256 != expect_sha256:
         raise RevisionError("digest_mismatch", "The results manifest differs from the expected digest", str(src),
@@ -141,7 +143,7 @@ def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256
     surface, stream = _select(manifest, object_id, surface_id, layer)
     fps, frames, seconds = _timeline(manifest)
     vertices, faces = _rest(root, surface)
-    cache, payload = _pc2(root, stream, len(vertices), len(frames))
+    cache = _pc2(root, stream, len(vertices), len(frames))
     receipt = {
         "format": RECEIPT_FORMAT, "results_sha256": read.sha256, "subject_kind": manifest["subject"]["kind"],
         "subject_id": manifest["subject"]["id"], "store_id": manifest["scene"]["store_id"],
@@ -152,26 +154,7 @@ def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256
         "source_array_sha256": stream["array"]["sha256"], "shape": stream["shape"],
         "cache": {"path": CACHE_NAME, "format": "pc2/1", "bytes": len(cache), "sha256": sha256(cache)},
     }
-    return canonical(receipt), cache, {"payload": payload, "points": len(vertices), "frames": len(frames)}
-
-
-def _check_written(folder: Path, receipt: bytes, cache: bytes, expected: dict) -> None:
-    """Read the two files back from disk: the receipt byte for byte, the cache by its header, its length and every
-    float32 against the source's own rounding."""
-    if (folder / RECEIPT_NAME).read_bytes() != receipt:
-        raise _invalid("The receipt on disk differs from the one built", folder / RECEIPT_NAME)
-    raw = (folder / CACHE_NAME).read_bytes()
-    if raw != cache:
-        raise _invalid("The cache on disk differs from the one built", folder / CACHE_NAME)
-    magic, version, points, start, rate, samples = results_bundle.PC2_HEAD.unpack_from(raw)
-    points_expected, frames_expected = expected["points"], expected["frames"]
-    if ((magic, version, points, start, rate, samples)
-            != (results_bundle.PC2_MAGIC, 1, points_expected, 0.0, 1.0, frames_expected)
-            or len(raw) != 32 + 12 * frames_expected * points_expected):
-        raise _invalid("The cache header or length is wrong", folder / CACHE_NAME)
-    if raw[results_bundle.PC2_HEAD.size:] != expected["payload"] or not np.isfinite(
-            np.frombuffer(raw, dtype="<f4", offset=results_bundle.PC2_HEAD.size)).all():
-        raise _invalid("The cache holds values that are not the float32 of the source", folder / CACHE_NAME)
+    return canonical(receipt), cache
 
 
 def _result(receipt: bytes) -> dict:
@@ -181,8 +164,8 @@ def _result(receipt: bytes) -> dict:
 
 def _existing(out: Path, receipt: bytes, cache: bytes) -> dict:
     """The output folder is there: reuse it when it holds exactly this export, otherwise refuse and change nothing."""
-    if not out.is_dir():
-        raise RevisionError("conflict", "The output path exists and is not a folder", out)
+    if os.path.islink(out) or os.path.isjunction(out) or not out.is_dir():
+        raise RevisionError("conflict", "The output path exists and is not a real folder", out)
     names = sorted(entry.name for entry in out.iterdir())
     if names != sorted([RECEIPT_NAME, CACHE_NAME]):
         raise RevisionError("conflict", "The output folder exists and does not hold exactly one export", out,
@@ -190,16 +173,19 @@ def _existing(out: Path, receipt: bytes, cache: bytes) -> dict:
     have_receipt, have_cache = (out / RECEIPT_NAME).read_bytes(), (out / CACHE_NAME).read_bytes()
     if have_receipt == receipt and have_cache == cache:
         return _result(receipt)
-    # Say whether the folder is damaged or holds another request: a damaged one disagrees with itself.
+    # A damaged folder disagrees with itself, and the error names the file whose bytes are not the expected ones.
     try:
         recorded = strict_json(have_receipt, out / RECEIPT_NAME)
-        expected = recorded["cache"]["sha256"] if isinstance(recorded, dict) else None
-        self_consistent = canonical(recorded) == have_receipt and expected == sha256(have_cache)
+        recorded_cache = recorded["cache"]["sha256"]
+        readable = canonical(recorded) == have_receipt
     except (RevisionError, KeyError, TypeError):
-        self_consistent = False
-    if not self_consistent:
-        raise RevisionError("digest_mismatch", "The existing export is damaged: its files disagree with each other",
-                            out, sha256(receipt), sha256(have_receipt))
+        readable = False
+    if not readable:
+        raise RevisionError("digest_mismatch", "The receipt of the existing export is damaged", out / RECEIPT_NAME,
+                            sha256(receipt), sha256(have_receipt))
+    if recorded_cache != sha256(have_cache):
+        raise RevisionError("digest_mismatch", "The cache of the existing export is not the one its receipt records",
+                            out / CACHE_NAME, recorded_cache, sha256(have_cache))
     raise RevisionError("conflict", "The output folder holds an export of another request", out)
 
 
@@ -207,19 +193,45 @@ def export(src: Path, object_id: str, surface_id: str, layer: str, out: Path,
            expect_sha256: str | None = None) -> dict:
     """Export one stream; returns {manifest, receipt_sha256, results_sha256}. D is created by one rename, or an
     identical one is reused."""
-    receipt, cache, expected = _build(src, object_id, surface_id, layer, expect_sha256)
+    receipt, cache = _build(src, object_id, surface_id, layer, expect_sha256)
     if os.path.lexists(out):
         return _existing(out, receipt, cache)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    stage = out.parent / f".{out.name}.{uuid4().hex}.partial"
-    stage.mkdir()
+    revision_store.logical_path(out.name)  # D itself must be a plain name (no stream or device name)
+    created = _make_parents(out.parent)
     try:
-        revision_store._write(stage / CACHE_NAME, cache)
-        revision_store._write(stage / RECEIPT_NAME, receipt)
-        _check_written(stage, receipt, cache, expected)
-        if revision_store._install(stage, out):
-            return _result(receipt)
-    finally:
-        with suppress(OSError):
-            shutil.rmtree(stage)
-    return _existing(out, receipt, cache)  # another request, or the same one, got there first
+        stage = out.parent / f".partial-{uuid4().hex}"
+        stage.mkdir()
+        try:
+            revision_store.write_new(stage / CACHE_NAME, cache)
+            revision_store.write_new(stage / RECEIPT_NAME, receipt)
+            if revision_store.install_new(stage, out):
+                return _result(receipt)
+        finally:
+            with suppress(OSError):
+                shutil.rmtree(stage)
+        return _existing(out, receipt, cache)  # another request, or the same one, got there first
+    except BaseException:
+        for folder in reversed(created):  # a refusal leaves no folder this call made
+            with suppress(OSError):
+                folder.rmdir()
+        raise
+
+
+def _make_parents(parent: Path) -> list[Path]:
+    """Create the missing folders above D, returning those this call made (outermost first)."""
+    missing = []
+    for folder in (parent, *parent.parents):
+        if os.path.lexists(folder):
+            break
+        missing.append(folder)
+    created = []
+    try:
+        for folder in reversed(missing):
+            folder.mkdir()
+            created.append(folder)
+    except BaseException:
+        for folder in reversed(created):
+            with suppress(OSError):
+                folder.rmdir()
+        raise
+    return created
