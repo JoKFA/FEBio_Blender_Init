@@ -1110,3 +1110,140 @@ def test_the_asset_store_is_never_loaded_as_a_run(asset_store_run):
     for key in ("load_run", "load_playback"):
         step = refused(r[key])
         assert step["results_added"] == 0, (key, step)
+
+
+# --- the instance check: object mode and the real per-point integer row attribute -----------------------------------
+
+
+@pytest.fixture(scope="module")
+def instance_check_run(twins, tmp_path_factory) -> dict:
+    """Open, a cache on tissue2, at frame 2. (a) tissue2 in edit mode: highlight refused, follow stays at rest; back in
+    object mode both work. (b) tissue2's asrp_source_row replaced by a FLOAT point attribute holding 0, 1, 2, ...:
+    highlight refused; the real attribute back, it works."""
+    tmp = tmp_path_factory.mktemp("c02_instance_check")
+    t = twins
+    a, b = ({"do": "highlight", "target": f"attachment.{x}"} for x in ("t2_plate_a", "t2_plate_b"))
+    follow = {"do": "follow", "frame": 2}
+    restore = {"do": "restore_rows", "object_id": "tissue.tissue2"}
+    steps = [{"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]},
+             {"do": "cache", "object_id": "tissue.tissue2", "pc2": str(t["real"])}, dict(follow),
+             dict(b), dict(follow),
+             {"do": "edit_mode", "object_id": "tissue.tissue2", "on": True}, dict(a), dict(follow),
+             {"do": "edit_mode", "object_id": "tissue.tissue2", "on": False}, dict(follow), dict(a)]
+    names = ["open", "cache", "frame", "b", "b_follow", "edit_on", "edit_a", "edit_follow", "edit_off", "off_follow",
+             "off_a"]
+    steps += [dict(b), {"do": "replace_rows", "object_id": "tissue.tissue2", "domain": "POINT", "data_type": "FLOAT"},
+              dict(a), dict(restore), dict(a)]
+    names += ["float_b", "float_replace", "float_a", "float_restore", "float_fixed_a"]
+    return dict(zip(names, run_blender(tmp, steps), strict=True))
+
+
+def moved_tissue2(twins) -> list:
+    points = twins["exp"]["surfaces"]["tissue.tissue2"]["points"]
+    return [[struct.unpack("<f", struct.pack("<f", c))[0] * SCALE for c in p] for p in lifted(points, 3, real_motion)[2]]
+
+
+def test_a_source_in_edit_mode_is_refused_and_not_followed(twins, instance_check_run):
+    """Spec section 6 step 2 (edit mode: synchronise or refuse): with tissue2 in edit mode, highlighting from it is
+    refused and the earlier highlight stays; follow at a deformed frame leaves the points at rest; back in object mode
+    follow follows and the highlight works."""
+    r = instance_check_run
+    opened(r["open"])
+    rest = [[c * SCALE for c in p] for p in twins["exp"]["surfaces"]["tissue.tissue2"]["points"]]
+    moved = moved_tissue2(twins)
+    assert ok(r["b"])["finished"], r["b"]["error"]
+    assert rows_at(ok(r["b_follow"])["dump"], moved, "set-up: in object mode the highlight follows") == [3, 6]
+    assert ok(r["edit_on"])["mode"] == "EDIT", f"set-up: background Blender did not enter edit mode: {r['edit_on']}"
+    step = refused(r["edit_a"])
+    assert points_of(step["dump"]) == points_of(r["b_follow"]["dump"]), "the refusal changed the highlight"
+    assert rows_at(ok(r["edit_follow"])["dump"], rest, "in edit mode: expected at rest, it follows") == [3, 6]
+    assert ok(r["edit_off"])["mode"] == "OBJECT", r["edit_off"]
+    assert rows_at(ok(r["off_follow"])["dump"], moved, "back in object mode: expected to follow again") == [3, 6]
+    assert ok(r["off_a"])["finished"], r["off_a"]["error"]
+    assert rows_at(r["off_a"]["dump"], moved, "back in object mode: highlight of t2_plate_a") == [3, 5]
+
+
+TETRA_INVENTORY = {"tissue.obj": REF, "tissue_tet.json": TET, "skull.obj": REF, "plate.obj": REF}
+TETRA_NODES = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
+
+
+def tetra_scene(folder: Path) -> Path:
+    """A tissue of one tet: 4 surface rows and 4 faces, so an attribute on faces has exactly one value per point (a
+    check of the attribute's length alone cannot tell the domains apart). Attachments t_a (row 0), t_b (rows 2, 3)."""
+    cs.write(folder, cells=(1, 1, 1), write_k=False)
+    nodes, tets = np.array(TETRA_NODES), np.array([[0, 1, 2, 3]], dtype=np.int64)
+    assert tetmesh.signed_volumes(nodes, tets)[0] > 0
+    faces = tetmesh.boundary_faces(tets)
+    cs._obj(folder / "tissue.obj", nodes, faces.tolist())
+    obj_sha = tetmesh.file_sha256(folder / "tissue.obj")
+    content = tetmesh.save(folder / "tissue_tet.json", tetmesh.TetMesh(nodes, tets), {
+        "units": "mm", "up_axis": "Z", "axes_from_maya": "none: a test tet", "mm_per_scene_unit": 1.0,
+        "source": {"path": "tissue.obj", "sha256": obj_sha}, "params": {"tool": "tests/test_c02_open_view.py"}})
+    v1 = json.loads((folder / "scene.json").read_text(encoding="utf-8"))
+    tissue = v1["soft_tissues"][0]
+    tissue["mesh"]["sha256"] = obj_sha
+    tissue["source_obj"]["sha256"] = obj_sha
+    tissue["tet_mesh"]["content_sha256"] = content
+    v1["attachments"] = [{"name": n, "from": "tissue", "to": "plate", "kind": "spring",
+                          "stiffness": {"value": 2.0, "source": "ours", "note": "test"}, "weights": w}
+                         for n, w in (("t_a", [[0, 1.0]]), ("t_b", [[2, 1.0], [3, 0.5]]))]
+    (folder / "scene.json").write_text(json.dumps(v1, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+                                       newline="\n")
+    return folder
+
+
+def test_the_tetra_scene_has_as_many_faces_as_rows(tmp_path):
+    """Guard: the one-tet tissue has 4 rows and 4 faces and passes `asrp check`."""
+    folder = tetra_scene(tmp_path / "t")
+    points, faces = read_obj(folder / "tissue.obj")
+    assert len(points) == len(faces) == 4
+    proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "check", str(folder / "scene.json")], cwd=tmp_path,
+                          capture_output=True, text=True, encoding="utf-8", timeout=300)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.fixture(scope="module")
+def face_rows_run(tmp_path_factory) -> dict:
+    """The one-tet scene: open, highlight t_b; asrp_source_row replaced by an INT face attribute holding 0..3; highlight
+    t_a; the real attribute back; highlight t_a."""
+    tmp = tmp_path_factory.mktemp("c02_face_rows")
+    folder = tetra_scene(tmp / "tetra")
+    store_id, revision = publish(tmp / "store", folder, TETRA_INVENTORY)
+    out = run_blender(tmp, [
+        {"do": "open", "store": str(tmp / "store"), "revision": revision, "store_id": store_id},
+        {"do": "highlight", "target": "attachment.t_b"},
+        {"do": "replace_rows", "object_id": "tissue.tissue", "domain": "FACE", "data_type": "INT"},
+        {"do": "highlight", "target": "attachment.t_a"},
+        {"do": "restore_rows", "object_id": "tissue.tissue"},
+        {"do": "highlight", "target": "attachment.t_a"}])
+    return dict(zip(["open", "b", "replace", "a", "restore", "fixed_a"], out, strict=True))
+
+
+def test_the_row_attribute_must_be_integer_on_points(twins, instance_check_run, face_rows_run):
+    """Spec section 6: asrp_source_row is a real POINT/INT attribute. The same name as FLOAT on points holding the same
+    numbers, or as INT on faces holding 0..3 on a mesh of 4 points and 4 faces, is refused and the earlier highlight
+    stays; with the real attribute back, it works."""
+    r = instance_check_run
+    opened(r["open"])
+    assert ok(r["float_b"])["finished"], r["float_b"]["error"]
+    replaced = ok(r["float_replace"])
+    assert (replaced["domain"], replaced["data_type"], replaced["count"]) == ("POINT", "FLOAT", 8)
+    step = refused(r["float_a"])
+    assert points_of(step["dump"]) == points_of(r["float_b"]["dump"]), "float: the refusal changed the highlight"
+    ok(r["float_restore"])
+    fixed = ok(r["float_fixed_a"])
+    assert fixed["finished"], fixed["error"]
+    assert rows_at(fixed["dump"], moved_tissue2(twins), "float: highlight with the real attribute back") == [3, 5]
+
+    f = face_rows_run
+    opened(f["open"])
+    assert ok(f["b"])["finished"], f["b"]["error"]
+    assert highlighted_rows(f["b"]["dump"], "tissue.tissue") == [2, 3]
+    replaced = ok(f["replace"])
+    assert (replaced["domain"], replaced["data_type"], replaced["count"]) == ("FACE", "INT", 4)
+    step = refused(f["a"])
+    assert points_of(step["dump"]) == points_of(f["b"]["dump"]), "face: the refusal changed the highlight"
+    ok(f["restore"])
+    fixed = ok(f["fixed_a"])
+    assert fixed["finished"], fixed["error"]
+    assert highlighted_rows(fixed["dump"], "tissue.tissue") == [0]
