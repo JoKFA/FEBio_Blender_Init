@@ -7,10 +7,12 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parents[1]
 
 
-def load_verify():
+def load_verify(changed=()):
+    """The gate, with the list of changed files fixed so that its steps do not depend on this checkout's git state."""
     spec = importlib.util.spec_from_file_location("verify_tool", REPO / "tools" / "verify.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.changed_files = lambda: list(changed)
     return module
 
 
@@ -98,3 +100,54 @@ def test_auto_picks_the_level_from_the_changed_files():
     assert verify.pick_level(["tools/verify.py"]) == "core"
     assert verify.pick_level(["docs/06-ui.md", "blender_addon/asrp_blender/__init__.py"]) == "full"
     assert verify.pick_level([]) == "full"
+
+
+# --- the ticket tests of card T-44 are outside the everyday suite (tests/conftest.py) -----------------------------
+
+def test_a_changed_path_brings_the_ticket_tests_that_guard_it():
+    verify = load_verify()
+    store = verify.ticket_tests(["src/asrp_core/revision_store.py"])
+    assert {"tests/test_c02_import.py", "tests/test_c02_publish_kill.py"} <= set(store)
+    assert "tests/test_c02_open_view.py" not in store  # the add-on did not change
+    assert "tests/test_c02_open_view.py" in verify.ticket_tests(["blender_addon/asrp_blender/asset.py"])
+    assert verify.ticket_tests(["docs/06-ui.md", "src/asrp_core/skinning.py"]) == []
+    assert verify.ticket_tests(["tests/test_c02_bundle.py"]) == ["tests/test_c02_bundle.py"]  # a changed test file
+    assert all(test.startswith("tests/test_c02_") for test in verify.TICKET_TESTS)
+
+
+def test_a_ticket_test_file_that_does_not_exist_is_not_picked():
+    verify = load_verify()
+    verify.TICKET_TESTS = {"tests/test_c02_not_written_yet.py": ("src/",)}
+    assert verify.ticket_tests(["src/asrp_core/cli.py"]) == []
+
+
+def test_the_gate_runs_the_ticket_tests_of_changed_code_as_their_own_step(monkeypatch):
+    for level, switch in (("core", None), ("full", {"ASRP_SLOW": "1"})):
+        verify = load_verify(changed=["src/asrp_core/scene_view.py"])
+        seen = []
+        monkeypatch.setattr(verify, "step", lambda name, cmd, extra_env=None, seen=seen: seen.append((name, cmd, extra_env)))
+        monkeypatch.setattr(verify, "locate", lambda *a, **k: SimpleNamespace(path=Path("blender.exe"), how=""))
+        monkeypatch.delenv("ASRP_C02", raising=False)
+        verify.main(["--level", level])
+        names = [name for name, _, _ in seen]
+        at = names.index("ticket tests of the changed code")
+        assert names[at - 1] == "tests" and seen[at - 1][2] == switch
+        assert "tests/test_c02_scene_view.py" in seen[at][1] and "tests/test_c02_open_view.py" in seen[at][1]
+
+
+def run_pytest(*args, env=None):
+    import os
+    import subprocess
+    import sys
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args], cwd=REPO,
+                          capture_output=True, text=True, encoding="utf-8",
+                          env={**{k: v for k, v in os.environ.items() if k != "ASRP_C02"}, **(env or {})})
+    return done.stdout.strip().splitlines()[-1]
+
+
+def test_a_ticket_test_is_skipped_in_the_suite_and_runs_when_named_or_switched_on():
+    one = "test_C02_the_windows_name_lists_are_what_they_claim"  # a ticket test that needs no child process
+    assert "1 skipped" in run_pytest("tests", "-k", one)
+    assert "1 passed" in run_pytest("tests/test_c02_bundle.py", "-k", one)
+    assert "1 passed" in run_pytest(f"tests/test_c02_bundle.py::{one}")
+    assert "1 passed" in run_pytest("tests", "-k", one, env={"ASRP_C02": "1"})

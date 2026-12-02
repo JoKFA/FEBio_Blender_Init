@@ -7,7 +7,10 @@ Levels, each containing the one before:
 - docs: the lint check (`ruff check .`; it does not enforce line length and nothing is reformatted), the check that
   no lab or vendor file is tracked by git (`tools/check_no_lab_files.py`), and the tests about the documents and
   about this gate. About ten seconds.
-- core: the whole test suite without the slow real-lip run. About three minutes.
+- core: the test suite without the slow real-lip run. About three minutes. The ticket tests of card T-44
+  (tests/test_c02_*.py: hundreds of child processes, the solver, Blender) are not part of the suite; from this
+  level on, the files of them that guard a changed path (TICKET_TESTS below) run as a step of their own, and
+  `ASRP_C02=1` runs all of them, which is what a merge request that touches what they guard needs.
 - full: the test suite with ASRP_SLOW=1 (the real-lip run in tests/test_prototype.py), `asrp doctor`, Blender's own
   validation of the add-on manifest, the Blender add-on round trip, the FEBio -> Blender playback check, and the
   panel check (real `asrp run` processes: complete, cannot start, cancelled). The three Blender scripts load the
@@ -41,6 +44,41 @@ DOC_TESTS = ["tests/test_docs_references.py", "tests/test_verify_gate.py", "test
              "tests/test_prototype_page.py",  # the results page is a document too
              "tests/test_one_off_files_gone.py"]
 LEVELS = ("docs", "core", "full")
+# The ticket tests of card T-44 (tests/test_c02_*.py; see tests/conftest.py) and the code each file guards. A file
+# runs when a path that starts with one of its prefixes changed. `ASRP_C02=1` in the environment runs them all.
+TICKET_TESTS = {
+    "tests/test_c02_import.py": ("src/asrp_core/revision_store.py", "src/asrp_core/v1_revision.py",
+                                 "src/asrp_core/scene_cli.py", "src/asrp_core/cli_common.py"),
+    "tests/test_c02_publish_kill.py": ("src/asrp_core/revision_store.py", "src/asrp_core/v1_revision.py"),
+    "tests/test_c02_scene_view.py": ("src/asrp_core/scene_view.py", "src/asrp_core/scene_cli.py",
+                                     "src/asrp_core/revision_store.py", "src/asrp_core/v1_revision.py"),
+    "tests/test_c02_scene_edit.py": ("src/asrp_core/scene_edit.py", "src/asrp_core/scene_view.py",
+                                     "src/asrp_core/scene_cli.py", "src/asrp_core/v1_revision.py"),
+    "tests/test_c02_bundle.py": ("src/asrp_core/results", "src/asrp_core/cli_common.py", "src/asrp_core/playback.py"),
+    "tests/test_c02_archived_run.py": ("src/asrp_core/legacy_results.py", "src/asrp_core/results",
+                                       "src/asrp_core/v1_revision.py", "src/asrp_core/simulate.py",
+                                       "src/asrp_core/playback.py"),
+    "tests/test_c02_export_playback.py": ("src/asrp_core/export_playback.py", "src/asrp_core/results",
+                                          "src/asrp_core/legacy_results.py", "src/asrp_core/revision_store.py"),
+    "tests/test_c02_run_revision.py": ("src/asrp_core/run_revision.py", "src/asrp_core/simulate.py",
+                                       "src/asrp_core/cli.py", "src/asrp_core/results", "src/asrp_core/legacy_results.py"),
+    "tests/test_c02_job_mailbox.py": ("src/asrp_core/jobs.py", "src/asrp_core/run_revision.py", "src/asrp_core/cli.py"),
+    "tests/test_c02_open_view.py": ("blender_addon/", "src/asrp_core/scene_view.py"),
+    "tests/test_c02_attach.py": ("blender_addon/", "src/asrp_core/export_playback.py"),
+    "tests/test_c02_compare_preview.py": ("blender_addon/", "src/asrp_core/compare"),
+    "tests/test_c02_addon_boundary.py": ("blender_addon/",),
+    "tests/test_c02_blend_save.py": ("blender_addon/",),
+    "tests/test_c02_edit_document.py": ("blender_addon/", "src/asrp_core/scene_edit.py"),
+    "tests/test_c02_locate_store.py": ("blender_addon/",),
+    "tests/test_c02_job_owner.py": ("blender_addon/", "src/asrp_core/jobs.py", "src/asrp_core/run_revision.py"),
+}
+
+
+def ticket_tests(files: list[str]) -> list[str]:
+    """The ticket test files that exist and guard a changed path; a changed ticket test file names itself."""
+    picked = [test for test, guarded in TICKET_TESTS.items()
+              if (REPO / test).is_file() and any(f == test or f.startswith(guarded) for f in files)]
+    return sorted(picked)
 
 
 def changed_files() -> list[str]:
@@ -81,11 +119,16 @@ def main(argv: list[str] | None = None) -> None:
         step("tests", pytest + DOC_TESTS)
         print("\nverify PASSED (docs level; run the full level before a merge request)")
         return
+    touched = ticket_tests(changed_files())
     if level == "core":
         step("tests", pytest)
+        if touched:
+            step("ticket tests of the changed code", pytest + touched)
         print("\nverify PASSED (core level; run the full level before a merge request)")
         return
     step("tests", pytest, {"ASRP_SLOW": "1"})
+    if touched and os.environ.get("ASRP_C02") != "1":  # with the switch the step above ran them all already
+        step("ticket tests of the changed code", pytest + touched)
     step("asrp doctor", [sys.executable, "-m", "asrp_core.cli", "doctor"])
     blender = locate("ASRP_BLENDER", ["blender"], BLENDER_CANDIDATES)
     if blender.path is None:
