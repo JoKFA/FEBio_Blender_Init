@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 import sys
 from dataclasses import asdict
 
@@ -213,24 +214,30 @@ def cmd_run(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from asrp_core import run
+    from asrp_core.cli_common import error_exit
     from asrp_core.doctor import febio_exe
+    from asrp_core.revision_store import HEX64, RevisionError
 
     def show(p: run.Progress) -> None:
         print(f"progress   frame {p.done} / {p.total if p.total is not None else '?'}", flush=True)
 
-    if args.scene or args.trajectory:
-        if args.feb or not (args.scene and args.trajectory):
-            print("ERROR  Give either <scene.json> <trajectory.json>, or --feb <existing .feb>.")
-            return 2
+    if (args.feb is not None
+            and any(value is not None for value in (args.scene, args.trajectory, args.store, args.expect_store_id))):
+        return error_exit(RevisionError("usage", "--feb is exclusive with scene, trajectory and store arguments"))
+    if args.store is None and (args.expect_store_id is not None
+                               or (args.scene and HEX64.fullmatch(args.scene))):
+        return error_exit(RevisionError("usage", "A scene revision or --expect-store-id requires --store"))
+    if not math.isfinite(args.timeout):
+        return error_exit(RevisionError("usage", "--timeout must be finite"))
+    if args.feb is None:
+        if not (args.scene and args.trajectory):
+            return error_exit(RevisionError("usage", "Give a scene and trajectory, or --feb <existing .feb>"))
         return run_scene(args, show)
-    if not args.feb:
-        print("ERROR  Give <scene.json> <trajectory.json>, or --feb <existing .feb>.")
-        return 2
 
     try:
         prepared = run.standin(Path(args.feb))
         result = run.execute(prepared, Path(args.runs_dir), febio_exe(), args.name, show, None, args.timeout, args.threads)
-    except (run.RunError, FileNotFoundError) as e:
+    except (run.RunError, OSError, ValueError) as e:
         print(f"ERROR  {e}")
         return 1
     print(f"run folder {result.run_dir}")
@@ -254,17 +261,47 @@ def surface_text(h: dict) -> str:
 def run_scene(args: argparse.Namespace, show) -> int:
     from pathlib import Path
 
-    from asrp_core import run, simulate
+    from asrp_core import run, run_revision, simulate
+    from asrp_core.cli_common import error_exit
     from asrp_core.doctor import febio_exe
+    from asrp_core.revision_store import RevisionError
 
+    bound = args.store is not None
+    store = Path(args.store) if bound else None
     try:
-        result = simulate.run_scene(Path(args.scene), Path(args.trajectory), Path(args.runs_dir), febio_exe(),
-                                    args.name, show, None, args.timeout, args.threads,
-                                    on_start=lambda d: print(f"run folder {d}", flush=True))
-    except (simulate.SceneRunError, run.RunError, FileNotFoundError) as e:
+        with run_revision.scene_source(
+            args.scene, Path(args.trajectory), store, args.expect_store_id
+        ) as (scene_path, motion, revision_inputs, binding):
+            archive = run_revision.RunArchive(binding)
+
+            def on_start(directory: Path) -> None:
+                archive.start(directory)
+                print(f"run folder {directory}", flush=True)
+
+            result = simulate.run_scene(scene_path, motion, Path(args.runs_dir), febio_exe(),
+                                        args.name, show, None, args.timeout, args.threads, on_start,
+                                        revision_inputs=revision_inputs)
+    except RevisionError as exc:
+        return error_exit(exc)
+    except (simulate.SceneRunError, run.RunError, OSError, ValueError, RuntimeError, ArithmeticError, TypeError,
+            LookupError) as e:
+        if bound:
+            code = "missing" if isinstance(e, FileNotFoundError) else "io" if isinstance(e, OSError) else "invalid"
+            return error_exit(RevisionError(code, str(e), getattr(e, "filename", None) or args.scene))
         print(f"ERROR  {e}")
         print("run NOT STARTED")
         return 1
+    if result.status == "complete":
+        try:
+            archive.publish(result.run_dir)
+        except RevisionError as exc:
+            details = exc.details
+            return error_exit(RevisionError(details["code"], f"Results packaging failed: {exc}", details["at"],
+                                            details["expected"], details["actual"]))
+        except OSError as exc:
+            return error_exit(RevisionError("io", f"Results packaging failed: {exc}", exc.filename or result.run_dir))
+        except (ValueError, RuntimeError, ArithmeticError, TypeError, LookupError) as exc:
+            return error_exit(RevisionError("invalid", f"Results packaging failed: {exc}", result.run_dir))
     r = result.report
     g = r["generator"]
     print(f"run folder {result.run_dir}")
@@ -345,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
 
     argv = sys.argv[1:] if argv is None else argv
     group = argv[:1]
-    parser_class = JsonArgumentParser if group in (["scene"], ["results"]) else argparse.ArgumentParser
+    parser_class = JsonArgumentParser if group in (["scene"], ["results"], ["run"]) else argparse.ArgumentParser
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -402,10 +439,13 @@ def main(argv: list[str] | None = None) -> int:
     lm.add_argument("folder", help="the export folder (it has a trajectories/ folder), or a folder of trajectory files")
     lm.set_defaults(func=cmd_list_motions)
 
-    r = sub.add_parser("run", help="run a scene with a motion (or a ready .feb) once, everything in a run folder")
-    r.add_argument("scene", nargs="?", help="path of scene.json")
+    r = sub.add_parser("run", allow_abbrev=False,
+                       help="run a scene with a motion (or a ready .feb) once, everything in a run folder")
+    r.add_argument("scene", nargs="?", help="path of scene.json, or a published revision SHA-256 with --store")
     r.add_argument("trajectory", nargs="?", help="path of trajectory.json")
     r.add_argument("--feb", help="stand-in mode: run this existing .feb as is")
+    r.add_argument("--store", metavar="S", help="scene store for a published revision")
+    r.add_argument("--expect-store-id", metavar="U", help="require this scene store identity")
     r.add_argument("--runs-dir", default="runs", help="where run folders go (default: runs; English-only path)")
     r.add_argument("--name", help="name for the run folder (default: the trajectory's or the .feb's name)")
     r.add_argument("--timeout", type=float, default=3600, help="stop FEBio after this many seconds")
