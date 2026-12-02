@@ -2177,9 +2177,10 @@ def blend_child(phase, repo, tmp):
             run_dir = three_steps_run("neutral_to_AA.json")
             check_landmarks_hidden_with_result(sc)
             assert SESSION.state == "complete"
-            state_file.write_text(json.dumps({"run_dir": str(run_dir), "scene": sc.asrp_asset_scene, "frame_end": sc.frame_end}), encoding="utf-8")
             assert bpy.ops.wm.save_as_mainfile(filepath=str(blend)) == {"FINISHED"}
-            print(f"CHILD saved {blend.name} after Open asset and a run of neutral_to_AA ({sc.frame_end + 1} frames)")
+            saved_binding_checks(sc, blend, run_dir, state_file)
+            print(f"CHILD saved {blend.name} after Open asset and a run of neutral_to_AA ({sc.frame_end + 1} frames); the file holds its "
+                  "reference (store, revision, results, relative hints) and no setup rows")
         elif phase == "reopen":
             state = json.loads(state_file.read_text(encoding="utf-8"))
             assert bpy.ops.wm.open_mainfile(filepath=str(blend)) == {"FINISHED"}
@@ -2194,6 +2195,41 @@ def blend_child(phase, repo, tmp):
         asrp_blender.unregister()
 
 
+def saved_bytes(blend):
+    """The saved file's bytes before Blender's compression (the zstandard module ships with Blender)."""
+    data = Path(blend).read_bytes()
+    if data[:4] == bytes.fromhex("28b52ffd"):
+        import io
+
+        import zstandard
+
+        data = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data), read_across_frames=True).read()
+    return data
+
+
+def saved_binding_checks(sc, blend, run_dir, state_file):
+    """After a real Save As: the Scene holds the reference spec section 7 describes (store, revision, a relative hint, the shown
+    result), and the saved file holds none of the setup rows and no absolute path of the store; the cache is saved disabled."""
+    ref = json.loads(sc["asrp_ref"])
+    sel = ref["selection"]
+    need(ref["format"] == "asrp-blend-ref/1" and ref["store_hint"] == "//../blend_runs/_store" and ref["session_id"] is None
+         and ref["state_id"] is None, "blend-ref", f"the saved reference is {ref}")
+    need(sel and (sel["layer"], sel["object_id"]) == ("final", "tissue.lips") and sel["results_hint"], "blend-ref", f"the saved selection is {sel}")
+    need(Path(blend.parent / sel["results_hint"][2:]).resolve() in (Path(run_dir).resolve(), (Path(run_dir) / "results.json").resolve()),
+         "blend-ref", f"the results hint {sel['results_hint']!r} does not lead to {run_dir}")
+    data = saved_bytes(blend)
+    for known_bad in (b'"binding"', b'"participants"'):  # the rows the earlier version kept in the scene property
+        need(known_bad not in data, "blend-ref", f"the saved file still holds {known_bad!r}: the setup rows are in it")
+    tail = os.path.splitdrive(os.path.realpath(asrp_blender.asset.store_folder()))[1].lower()  # the path without its drive: a relative hint is no match
+    need(not any(form.encode(enc) in data.lower() for form in (tail, tail.replace("\\", "/")) for enc in ("utf-8", "utf-16-le")), "blend-ref",
+         "the saved file holds the absolute path of the store")
+    mods = [m for o in bpy.data.objects for m in o.modifiers if m.type == "MESH_CACHE"]
+    need(mods and all(m.show_viewport and m.show_render for m in mods), "blend-ref", "after the save the cache is not shown again in this session")
+    need("binding" in sc.asrp_asset_setup, "blend-ref", "after the save the setup rows are not back in this session")
+    state_file.write_text(json.dumps({"run_dir": str(run_dir), "scene": sc.asrp_asset_scene, "frame_end": sc.frame_end,
+                                      "binding_id": ref["binding_id"], "document": sc["asrp_document_id"]}), encoding="utf-8")
+
+
 def case_from_state(sc, file, state, layer):
     motion = json.loads((REPO / "data" / "lab_export" / "trajectories" / file).read_text(encoding="utf-8"))
     _layer, mid, movers, still = MOTIONS[file]
@@ -2202,6 +2238,13 @@ def case_from_state(sc, file, state, layer):
 
 
 def reopen_checks(sc, state, tmp):
+    ref_module = asrp_blender.blend_ref
+    ref = json.loads(sc["asrp_ref"])
+    need(ref["binding_id"] == state["binding_id"] and sc["asrp_document_id"] == state["document"] and not ref_module._PROBLEMS, "reopen",
+         f"the reference of the saved file was not read back whole: {ref}, problems {ref_module._PROBLEMS}")
+    store = asrp_blender.asset.open_store(sc)  # found through the saved hint, not through a registry of this process
+    need("binding" in sc.asrp_asset_setup and os.path.normcase(os.path.realpath(store)) == os.path.normcase(os.path.realpath(asrp_blender.asset.store_folder())),
+         "reopen", "the setup rows and the store were not found again through the saved reference")
     objs = asset_now()
     need(sorted(objs) == sorted(ROLES) and asrp_blender.asset_open(sc), "reopen", f"after reopening the panel knows the objects {sorted(objs)}")
     need(asrp_blender.asset.is_live(sc.asrp_asset_landmarks), "reopen", "the landmarks object is gone after reopening")
@@ -2258,6 +2301,12 @@ def reopen_checks(sc, state, tmp):
 def missing_checks(sc, tmp):
     """The scene and run folders the .blend points to are gone: plain words, Open asset offered, no traceback."""
     need(not Path(sc.asrp_asset_scene).exists(), "missing", "the scene folder is still there: this check would prove nothing")
+    ref_module = asrp_blender.blend_ref
+    why = ref_module._PROBLEMS.get(sc.session_uid, "")  # the store the saved reference points at is gone with the runs folder
+    need("scene store" in why and json.loads(sc.asrp_asset_setup).get("error") == why and json.loads(sc["asrp_ref"])["store_hint"], "missing",
+         f"the missing store is not reported through the saved reference: {why!r}")
+    need(ref_module.ASRP_PT_file_reference.poll(bpy.context) and why in " ".join(labels_of(draw_panel(ref_module.ASRP_PT_file_reference))).replace("  ", " "),
+         "missing", "the File reference panel does not say why the file was not restored")
     problem = asrp_blender.asset.files_problem(sc)
     need(problem and "scene files of this asset are gone" in problem and "Open asset again" in problem, "missing", f"the problem sentence is {problem!r}")
     log = asset_log()
@@ -2288,6 +2337,8 @@ def missing_checks(sc, tmp):
     # Open asset again repairs it
     assert bpy.ops.asrp.open_asset() == {"FINISHED"}
     need(not asrp_blender.asset.files_problem(sc) and len(asset_now()) == 5 and not result_run(sc)[0], "missing", "Open asset did not repair the scene")
+    need(not ref_module._PROBLEMS and not ref_module.ASRP_PT_file_reference.poll(bpy.context) and "binding" in sc.asrp_asset_setup, "missing",
+         "after Open asset the File reference panel still tells of the store that was gone")
     # an asset opened a second time has the plain names again (seen by hand: "ASRP jaw.001"), and the status of the run
     # on the asset before it is gone (seen by hand: "Complete" under a fresh asset with no result)
     names = sorted(o.name for o in bpy.data.objects if o.name.startswith(asrp_blender.asset.ASSET_PREFIX))
