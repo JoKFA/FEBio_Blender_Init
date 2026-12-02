@@ -14,6 +14,7 @@
 |---|---|---|
 | **本页** | 四处核心边界、模块职责、CLI 全景（现行 + 新增）、与实验室代码的分界 | [ADR-46](../decisions/ADR-46.md)–[ADR-54](../decisions/ADR-54.md) |
 | [scene-and-data.md](scene-and-data.md) | 六种落盘数据形态、版本与未知字段契约、场景版本库落盘与 `.blend` 引用 | [ADR-46](../decisions/ADR-46.md) · [T-44](../tasks/T-44.md)、[T-45](../tasks/T-45.md) |
+| [store-and-results-interface.md](store-and-results-interface.md) | 版本库、视图、编辑、结果、回放、作业与 `.blend` 引用的现行接口与示例 | [ADR-55](../decisions/ADR-55.md)–[ADR-60](../decisions/ADR-60.md) |
 | [build-and-attachments.md](build-and-attachments.md) | 五层设置归属、`legacy-v1`/`demo-v1`、计算网格、粘连三层表达与 FEBio 三路实现、骨头通道预分配与旧入口切换 | [ADR-47](../decisions/ADR-47.md)、[ADR-48](../decisions/ADR-48.md)、[ADR-51](../decisions/ADR-51.md) · [T-46](../tasks/T-46.md)、[T-49](../tasks/T-49.md)–[T-51](../tasks/T-51.md) |
 | [sessions-and-results.md](sessions-and-results.md) | 会话状态树与七条规矩、检查与提交分工、结果层（`physics`/`final`）、`asrp_query` 训练查询、段界插值 | [ADR-49](../decisions/ADR-49.md)、[ADR-50](../decisions/ADR-50.md)、[ADR-52](../decisions/ADR-52.md)–[ADR-54](../decisions/ADR-54.md) · [T-47](../tasks/T-47.md)、[T-48](../tasks/T-48.md)、[T-50](../tasks/T-50.md)、[T-52](../tasks/T-52.md) |
 
@@ -95,7 +96,7 @@
 
 | 任务卡 | 新增命令 |
 |---|---|
-| [T-44](../tasks/T-44.md) | `asrp scene inspect <rev> --store <dir>` · `asrp scene edit <rev> --store <dir> --patch <json>` · `asrp results inspect <results.json>` · `asrp results export-playback <results.json> --object <id> --surface <id> --layer <name> --out <dir>` |
+| [T-44](../tasks/T-44.md) | `asrp scene import-v1 <文件夹或 scene.json> --store <dir>` · `asrp scene inspect <rev> --store <dir>` · `asrp scene edit <rev> --store <dir> --patch <file>` · `asrp run <rev> <trajectory.json> --store <dir>` · `asrp results inspect <results.json 或旧运行文件夹>` · `asrp results export-playback <results.json 或旧运行文件夹> --object <id> --surface <id> --layer <name> --out <dir>` · `asrp jobs list --store <dir> …`（前三条和最后一条的由来见卡片“设计补充”） |
 | [T-45](../tasks/T-45.md) | `asrp import-bundle <bundle> --store <dir>` · `asrp scene inspect <rev> --store <dir> --edge <id>` |
 | [T-46](../tasks/T-46.md) | `asrp build <rev> --store <dir> --profile <profile> --out <dir>` · 临时对比选项 `asrp run <scene> <motion> --candidate-build`（T-47 切换后移除） |
 | [T-47](../tasks/T-47.md) | `asrp session create <rev> --store <dir> --profile <profile> --out <dir>` · `asrp session advance <session> --parent <state> --segment <file>` |

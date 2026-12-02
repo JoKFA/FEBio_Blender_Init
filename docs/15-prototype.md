@@ -73,7 +73,7 @@
   - 视口里出现颅骨、下颌、上牙、下牙、嘴唇五个物体（骨头灰白，嘴唇红）和嘴唇上的 300 个 landmark 小点；面板写 "Open: lips, jaw, skull, upper teeth, lower teeth"。
   - Blender 启动场景里那个 2 米的方块被隐藏，视角对准资产。单位、材料（"Material: 12 kPa, 0.4 (measured in Ziva)"）、导入报告收在 **Asset details** 里。
 - **Physics setup**（默认收着）：展开看；每一行右边的小按钮在视口里点亮对应的东西，**Check setup** 检查场景设置。
-  - 显示软组织、四块骨头各自在物理里做什么、四组粘连各连着多少个顶点。这一版只读："Read-only in this version."。
+  - 显示软组织、四块骨头各自在物理里做什么、四组粘连各连着多少个顶点。参数与标签可在 **Edit parameters** 里修改（**Apply edits**）；面板底行写着 "Marking meshes as bone or tissue in Blender comes later."。
 - **2  Choose a motion**：在列表里点一条（三个标题见第 1 节的表）。
   - 每条标题下一行小字写帧数、帧率、“lab motion”或“test motion”。打开资产后默认选中实验室的中性到 AA；压下的那一条是选中的。
 - **3  Run**：按 **Run**。

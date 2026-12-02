@@ -1,0 +1,462 @@
+"""Read and publish immutable scene revisions and their history on disk."""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import math
+import ntpath
+import os
+import re
+import shutil
+import stat
+import sys
+import time
+from collections.abc import Callable
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+from uuid import UUID, uuid4
+
+if TYPE_CHECKING:
+    from asrp_core.v1_revision import V1Revision
+
+SCENE_NAME = "scene.json"
+STORE_FORMAT = "asrp-store/1"
+STORE_NAME = "store.json"
+HEX64 = re.compile(r"[a-f0-9]{64}")
+SHORT_NAME = re.compile(r"~[0-9]")
+SHARING_VIOLATION = 32
+INSTALL_ATTEMPTS = 6
+INSTALL_RETRY_DELAY = 0.05
+
+
+class RevisionError(Exception):
+    """Structured error shared by the store-backed commands."""
+
+    def __init__(self, code: str, message: str, at=None, expected=None, actual=None):
+        super().__init__(message)
+        self.details = dict(code=code, message=message, at=None if at is None else str(at),
+                            expected=expected, actual=actual)
+
+
+def logical_path(name: str, reserved: frozenset[str] = frozenset()) -> str:
+    """The one rule for a relative file name taken from a record (a scene reference or a name in a results record):
+    forward-slash form, no empty, dot or dot-dot segment, no Windows device or short name, and a first segment that
+    is not one of `reserved` (lower-case names, compared case-insensitively). `ntpath.isreserved` also refuses a
+    segment with a control or forbidden character or a trailing dot or space, but it reads `C:` or `C:x` as a drive
+    and passes them, so a colon (drive letter, data stream) is refused here."""
+    path = name.replace("\\", "/")
+    parts = path.split("/")
+    if (":" in path or any(part in ("", ".", "..") or ntpath.isreserved(part) or SHORT_NAME.search(part)
+                           for part in parts)
+            or parts[0].casefold() in reserved):
+        raise RevisionError("invalid", "Unsafe or reserved relative file path", name)
+    return path
+
+
+def canonical(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _finite_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite JSON number {text}")
+    return value
+
+
+def strict_json(data: bytes, at):
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object,
+                           parse_float=_finite_float, parse_constant=_finite_float)
+        # A UTF-8 decoder cannot see surrogate code points escaped inside JSON strings.
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, RecursionError) as exc:
+        raise RevisionError("invalid", f"Invalid UTF-8 JSON: {exc}", at) from exc
+    return value
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def verify_digest(data: bytes, expected: str, at) -> None:
+    actual = sha256(data)
+    if actual != expected:
+        raise RevisionError("digest_mismatch", "SHA-256 differs", at, expected, actual)
+
+
+def _path_for_comparison(path: Path) -> Path:
+    if os.name == "nt":
+        # Windows may return an extended path while a missing path is being created.
+        name = str(path)
+        if name.upper().startswith("\\\\?\\UNC\\"):
+            return Path("\\\\" + name[8:])
+        if name.startswith("\\\\?\\") and len(name) > 5 and name[5] == ":":
+            return Path(name[4:])
+    return path
+
+
+def same_path(left: Path, right: Path) -> bool:
+    return _path_for_comparison(left) == _path_for_comparison(right)
+
+
+def _inside(root: Path, path: Path) -> Path:
+    if not _path_for_comparison(path).is_relative_to(_path_for_comparison(root)):
+        raise RevisionError("invalid", "File resolves outside the scene root", path)
+    return path
+
+
+def resolved_under(root: Path, relative: str) -> Path:
+    try:
+        path = (root / relative).resolve()
+    except (RuntimeError, ValueError) as exc:
+        raise RevisionError("invalid", f"Cannot resolve file: {exc}", relative) from exc
+    return _inside(root, path)
+
+
+def _windows_final_path(fd: int) -> Path:
+    import msvcrt
+    from ctypes import wintypes
+
+    get_path = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    get_path.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    get_path.restype = wintypes.DWORD
+    handle = msvcrt.get_osfhandle(fd)
+    size = get_path(handle, None, 0, 0)
+    if not size:
+        raise ctypes.WinError(ctypes.get_last_error())
+    buffer = ctypes.create_unicode_buffer(size)
+    length = get_path(handle, buffer, size, 0)
+    if not 0 < length < size:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return Path(buffer.value)
+
+
+def _open_under(root: Path, path: Path) -> int:
+    if os.name == "nt":
+        fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+        try:
+            _inside(root, _windows_final_path(fd))
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    # Follow no links during the open itself. In-root links have already been resolved.
+    *parents, leaf = path.relative_to(root).parts
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(root, flags)
+    try:
+        for part in parents:
+            next_directory = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = next_directory
+        return os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
+def read_regular(root: Path, path: Path) -> bytes:
+    try:
+        if path == root or not stat.S_ISREG(path.stat().st_mode):
+            raise RevisionError("invalid", "Expected a regular file", path)
+        with os.fdopen(_open_under(root, path), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise RevisionError("invalid", "Expected a regular file", path)
+            return stream.read()
+    except FileNotFoundError as exc:
+        raise RevisionError("missing", "File is missing", path) from exc
+
+
+def is_uuid4(value) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = UUID(value)
+    except ValueError:
+        return False
+    return parsed.version == 4 and str(parsed) == value
+
+
+def _store_path(root: Path, name: str) -> Path:
+    target = root / name
+    if not same_path(resolved_under(root, name), target):
+        raise RevisionError("invalid", "Store paths must not redirect", target)
+    return target
+
+
+def _read(root: Path, name: str) -> bytes:
+    return read_regular(root, _store_path(root, name))
+
+
+def _read_canonical(data: bytes, at) -> dict:
+    value = strict_json(data, at)
+    if not isinstance(value, dict) or canonical(value) != data:
+        raise RevisionError("invalid", "Expected a canonical JSON object", at)
+    return value
+
+
+def open_store(root: Path, expected: str | None = None) -> str:
+    """Read the identity of an existing store without making changes."""
+    at = root / STORE_NAME
+    value = _read_canonical(_read(root, STORE_NAME), at)
+    if set(value) != {"format", "store_id"} or value["format"] != STORE_FORMAT or not is_uuid4(value["store_id"]):
+        raise RevisionError("invalid", "Invalid scene store identity", at)
+    identity = value["store_id"]
+    if expected is not None and identity != expected:
+        raise RevisionError("store_mismatch", "Store identity differs", at, expected, identity)
+    return identity
+
+
+def _mkdir(root: Path, name: str) -> Path:
+    path = _store_path(root, name)
+    path.mkdir(exist_ok=True)
+    return _store_path(root, name)
+
+
+@contextmanager
+def _staging(root: Path):
+    directory = _mkdir(root, ".stage") / str(uuid4())
+    directory.mkdir()
+    try:
+        yield directory
+    finally:
+        with suppress(OSError):
+            shutil.rmtree(directory)
+
+
+def _sync(stream) -> None:
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def write_new(path: Path, data: bytes, *, halfway: Callable[[], None] | None = None) -> None:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600),
+                   "wb") as stream:
+        offset = 0
+        if halfway is not None and len(data) > 1:
+            offset = len(data) // 2
+            stream.write(data[:offset])
+            _sync(stream)
+            halfway()
+        stream.write(data[offset:])
+        _sync(stream)
+    verify_bytes(path.read_bytes(), data, path)
+
+
+def verify_bytes(data: bytes, expected: bytes, at) -> None:
+    if data != expected:
+        verify_digest(data, sha256(expected), at)
+        raise RevisionError("invalid", "Bytes differ despite matching SHA-256", at)
+
+
+def _rename_exclusive(source: Path, target: Path) -> None:
+    if os.name == "nt":
+        # Windows rename fails if the destination already exists, for files and directories.
+        source.rename(target)
+    elif not source.is_dir():
+        os.link(source, target)
+    else:
+        libc = ctypes.CDLL(None, use_errno=True)
+        old, new = os.fsencode(source), os.fsencode(target)
+        if sys.platform == "linux" and hasattr(libc, "renameat2"):
+            result = libc.renameat2(-100, old, -100, new, 1)  # AT_FDCWD, RENAME_NOREPLACE
+        elif sys.platform == "darwin":
+            result = libc.renamex_np(old, new, 4)  # RENAME_EXCL
+        else:
+            raise RevisionError("io", "Exclusive directory rename is unavailable", target)
+        if result:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err), target)
+
+
+def install_new(source: Path, target: Path) -> bool:
+    for attempt in range(1, INSTALL_ATTEMPTS + 1):
+        try:
+            _rename_exclusive(source, target)
+        except FileExistsError:
+            return False
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != SHARING_VIOLATION:
+                raise
+            if os.path.lexists(target):
+                return False
+            if attempt == INSTALL_ATTEMPTS:
+                raise RevisionError("io", str(exc), target) from exc
+            time.sleep(INSTALL_RETRY_DELAY)
+        else:
+            return True
+
+
+def _store_for_import(root: Path, expected: str | None) -> str:
+    try:
+        return open_store(root, expected)
+    except RevisionError as exc:
+        if exc.details["code"] != "missing" or expected is not None:
+            raise
+    root.mkdir(parents=True, exist_ok=True)
+    if any(path.name != ".stage" or not path.is_dir() for path in root.iterdir()):
+        # The directory listing may include files installed by a concurrent initializer.
+        try:
+            return open_store(root)
+        except RevisionError as exc:
+            if exc.details["code"] != "missing":
+                raise
+            raise RevisionError("invalid", "Non-empty folder has no scene store identity", root) from exc
+    with _staging(root) as stage:
+        data = canonical(dict(format=STORE_FORMAT, store_id=str(uuid4())))
+        candidate = stage / STORE_NAME
+        write_new(candidate, data)
+        install_new(candidate, root / STORE_NAME)
+        return open_store(root)
+
+
+def _manifest_bytes(root: Path, revision: str) -> bytes:
+    if not HEX64.fullmatch(revision):
+        raise RevisionError("invalid", "Invalid revision SHA-256", revision)
+    name = f"scenes/{revision}/{SCENE_NAME}"
+    target = root / name
+    try:
+        data = _read(root, name)
+    except RevisionError as exc:
+        if exc.details["code"] == "missing" and os.path.lexists(target.parent):
+            raise RevisionError("invalid", "Published revision directory has no manifest", target) from exc
+        raise
+    verify_digest(data, revision, target)
+    if {entry.name for entry in target.parent.iterdir()} != {SCENE_NAME}:
+        raise RevisionError("invalid", "Revision directory must contain only its manifest", target.parent)
+    return data
+
+
+def _read_blob(root: Path, descriptor: dict) -> bytes:
+    if (not isinstance(descriptor, dict) or not isinstance(descriptor.get("sha256"), str)
+            or not HEX64.fullmatch(descriptor["sha256"]) or type(descriptor.get("bytes")) is not int
+            or descriptor["bytes"] < 0):
+        raise RevisionError("invalid", "Invalid blob descriptor", root / "blobs")
+    digest = descriptor["sha256"]
+    name = f"blobs/{digest}"
+    data = _read(root, name)
+    verify_digest(data, digest, root / name)
+    if len(data) != descriptor["bytes"]:
+        raise RevisionError("invalid", "Blob length differs", root / name, descriptor["bytes"], len(data))
+    return data
+
+
+def read_revision(root: Path, revision: str) -> V1Revision:
+    """Verify an existing manifest against its declaration, entities and complete blob closure."""
+    from asrp_core.v1_revision import FORMAT, read_frozen_v1
+
+    at = root / "scenes" / revision / SCENE_NAME
+    raw = _manifest_bytes(root, revision)
+    manifest = _read_canonical(raw, at)
+    if (set(manifest) != {"format", "scene", "files", "entities"} or manifest["format"] != FORMAT
+            or not isinstance(manifest["files"], list) or not isinstance(manifest["entities"], list)):
+        raise RevisionError("invalid", "Invalid v1 revision manifest", at)
+    return read_frozen_v1(manifest, lambda descriptor: _read_blob(root, descriptor), at)
+
+
+def _verify_published(root: Path, revision: str, manifest: bytes, blobs: dict[str, bytes]) -> None:
+    verify_bytes(_manifest_bytes(root, revision), manifest, root / "scenes" / revision / SCENE_NAME)
+    for digest, data in blobs.items():
+        name = f"blobs/{digest}"
+        verify_bytes(_read(root, name), data, root / name)
+
+
+class TestBarrier:
+    """One-shot coordination with a test parent through an inherited pipe."""
+
+    def __init__(self):
+        self.stage = os.environ.get("ASRP_TEST_BARRIER")
+        self.pipe = os.environ.get("ASRP_TEST_BARRIER_PIPE")
+
+    def callback(self, stage: str, path: Path, *, sha256=None, revision=None, event_id=None):
+        if not self.pipe or self.stage != stage:
+            return None
+
+        def stop():
+            self.stage = None
+            fd = int(self.pipe)
+            if os.name == "nt":
+                import msvcrt
+
+                fd = msvcrt.open_osfhandle(fd, os.O_WRONLY | os.O_BINARY)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(canonical(dict(stage=stage, pid=os.getpid(), path=str(path), sha256=sha256,
+                                            revision=revision, event_id=event_id)) + b"\n")
+                stream.flush()
+            if not sys.stdin.buffer.read(1):
+                os._exit(1)
+
+        return stop
+
+    def reach(self, stage: str, path: Path, **details) -> None:
+        stop = self.callback(stage, path, **details)
+        if stop is not None:
+            stop()
+
+
+def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: str | None = None,
+            parent_revision: str | None = None, note: str | None = None, source_hint: str | None = None) -> dict:
+    """Install a frozen closure, then its manifest, then one event for this invocation."""
+    store_id = _store_for_import(root, expected_store_id) if action == "import_v1" else open_store(root, expected_store_id)
+    manifest = canonical(frozen.manifest)
+    revision = sha256(manifest)
+    blobs = dict(frozen.blobs())
+    barrier = TestBarrier()
+    for name in ("blobs", "scenes", "history"):
+        _mkdir(root, name)
+    target = root / "scenes" / revision
+    if os.path.lexists(target):
+        _verify_published(root, revision, manifest, blobs)
+
+    event_id = str(uuid4())
+    event = dict(event_id=event_id, action=action, parent_revision=parent_revision, revision=revision,
+                 time_utc=datetime.now(UTC).isoformat().replace("+00:00", "Z"), actor=None, note=note,
+                 source_hint=source_hint if action == "import_v1" else None,
+                 source_json_sha256=frozen.manifest["scene"]["sha256"] if action == "import_v1" else None,
+                 warnings=frozen.warnings)
+    with _staging(root) as stage:
+        for digest, data in blobs.items():
+            name = f"blobs/{digest}"
+            destination = root / name
+            installed = False
+            if not os.path.lexists(destination):
+                candidate = stage / digest
+                write_new(candidate, data, halfway=barrier.callback("blob_partial", candidate, sha256=digest))
+                installed = install_new(candidate, destination)
+            verify_bytes(_read(root, name), data, destination)
+            if installed:
+                barrier.reach("blob_installed", destination, sha256=digest)
+
+        candidate = stage / "revision"
+        candidate.mkdir()
+        staged_manifest = candidate / SCENE_NAME
+        write_new(staged_manifest, manifest,
+               halfway=barrier.callback("manifest_partial", staged_manifest, revision=revision))
+        install_new(candidate, target)
+        _verify_published(root, revision, manifest, blobs)
+        barrier.reach("revision_installed", target, revision=revision)
+
+        candidate = stage / "event.json"
+        event_data = canonical(event)
+        write_new(candidate, event_data)
+        name = f"history/{event_id}.json"
+        destination = root / name
+        if not install_new(candidate, destination):
+            raise RevisionError("conflict", "History event ID already exists", destination)
+        barrier.reach("event_installed", destination, revision=revision, event_id=event_id)
+    return dict(store_id=store_id, revision=revision, event_id=event_id, warnings=frozen.warnings)

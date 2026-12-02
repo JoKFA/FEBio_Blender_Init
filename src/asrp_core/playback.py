@@ -21,6 +21,8 @@ from pathlib import Path
 import numpy as np
 
 FORMAT = "asrp-playback/1"
+PC2_HEAD = struct.Struct("<12siiffi")  # magic, version, points, start frame, sample rate, samples
+PC2_MAGIC = b"POINTCACHE2\0"
 
 # Outward faces of a positively oriented tet (a, b, c, d).
 _TET_FACES = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))
@@ -41,6 +43,12 @@ def boundary_faces(domains: dict[str, Sequence[Sequence[int]]]) -> list[tuple[tu
     return [entry for entry in seen.values() if entry is not None]
 
 
+def pack_pc2(frames: np.ndarray) -> bytes:
+    """Pack a float32 (frames, points, 3) array as PC2 bytes: 32-byte header plus little-endian float32 xyz."""
+    body = np.asarray(frames, dtype="<f4")
+    return PC2_HEAD.pack(PC2_MAGIC, 1, body.shape[1], 0.0, 1.0, body.shape[0]) + body.tobytes()
+
+
 def write_pc2(path: Path, frames: Sequence[Sequence[Sequence[float]]] | np.ndarray) -> None:
     """PC2: 'POINTCACHE2\\0', version 1, point count, start frame, sample rate, sample count, float32 xyz.
 
@@ -54,8 +62,7 @@ def write_pc2(path: Path, frames: Sequence[Sequence[Sequence[float]]] | np.ndarr
     if data.ndim != 3 or data.shape[2] != 3 or data.shape[0] == 0:
         raise ValueError(f"a point cache needs frames of (x, y, z) points, got an array of shape {list(data.shape)}")
     with path.open("wb") as f:
-        f.write(struct.pack("<12siiffi", b"POINTCACHE2\0", 1, data.shape[1], 0.0, 1.0, data.shape[0]))
-        f.write(data.astype("<f4").tobytes())
+        f.write(pack_pc2(data.astype("<f4")))
 
 
 def write_bundle(
@@ -132,11 +139,11 @@ def read_pc2(path: Path) -> np.ndarray:
     """A PC2 file back as float32 (frames, points, 3); what `write_pc2` wrote, and what Blender's Mesh Cache
     modifier reads. The header is checked against the file's length."""
     raw = Path(path).read_bytes()
-    head = struct.calcsize("<12siiffi")
+    head = PC2_HEAD.size
     if len(raw) < head:
         raise ValueError(f"{path} is shorter than a PC2 header")
-    magic, version, points, _start, _rate, samples = struct.unpack("<12siiffi", raw[:head])
-    if magic != b"POINTCACHE2\0" or version != 1:
+    magic, version, points, _start, _rate, samples = PC2_HEAD.unpack_from(raw)
+    if magic != PC2_MAGIC or version != 1:
         raise ValueError(f"{path} is not a version 1 PC2 file")
     if len(raw) != head + samples * points * 12:
         raise ValueError(f"{path} says {samples} frames of {points} points but its length does not fit")
