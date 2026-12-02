@@ -6,7 +6,7 @@ while a panel draws: the panel only shows them and starts nothing, writes nothin
 opened, or its scene could not be verified after a load) draws no edit control and Apply refuses there.
 
 What Apply does (`asrp.apply_edits`). Everything that can fail comes first: the fields' numbers are read (ASCII digits only), ONE
-patch is built from the fields that differ from the view's (a value that is only the float32 of the view's counts as unchanged;
+patch is built from the fields that differ from the view's (a number equal to the view's, however it is spelled, is unchanged;
 with nothing different nothing is started), the instances of the open scene are verified and found not to be shared with another
 Blender Scene or another object's mesh. The patch goes to `asrp scene edit R --store S --expect-store-id U`; the core judges the
 values and the labels and publishes the child or nothing. The answer is checked against what was asked. Only then is the host looked
@@ -21,7 +21,6 @@ so. The file is marked changed whenever anything was written (it reaches disk on
 import json
 import math
 import re
-import struct
 import subprocess
 import sys
 import tempfile
@@ -58,13 +57,6 @@ def changed_fields(scene) -> bool:
 # --- the patch --------------------------------------------------------------------------------------------------------------
 
 
-def float32(x: float):
-    try:
-        return struct.unpack("<f", struct.pack("<f", x))[0]
-    except (OverflowError, struct.error):
-        return None
-
-
 def parse_number(text: str, what: str) -> float:
     """A number as a researcher types it: ASCII digits with an optional sign, decimal point and exponent, spaces around it ignored.
     Whatever else `float()` would take (`1_6e-2`, full-width digits, `inf`, `nan`) is refused, and so is an empty field."""
@@ -93,7 +85,7 @@ def build_ops(params: list, labels: list) -> list:
         if text == base:
             continue
         new, old = parse_number(text, f"{short_name(field)} of {owner}"), float(base)
-        if new != old and new != float32(old):  # a value that is only the float32 of the view's is the view's
+        if new != old:
             ops.append(numeric_op(owner, field, new))
     for entity, text, base in labels:
         if text != base:
