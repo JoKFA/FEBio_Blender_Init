@@ -19,7 +19,7 @@ from pathlib import Path
 import bpy
 from mathutils import Matrix, Vector
 
-from . import previews, scene_view
+from . import edit_fields, previews, scene_view
 from .session import NO_PROJECT, core_command, core_project
 
 MM_TO_BLENDER = 0.001  # the meshes stay in mm; only the objects' scale shows them in metres
@@ -499,11 +499,24 @@ def remove_objects(objects) -> None:
             bpy.data.meshes.remove(mesh)
 
 
-def bind_view(scene, view: dict, store) -> None:
-    """What the scene keeps of the revision it shows: the Physics setup rows with the binding, and the lines of the Asset section."""
-    rows = scene_view.setup_rows(view)
-    scene.asrp_asset_material, scene.asrp_asset_units = scene_view.material_line(view), scene_view.units_line(view)
-    scene.asrp_asset_setup = json.dumps(rows)
+def read_view(view: dict) -> dict:
+    """Everything `bind_view` writes, read from the view before anything of the Scene is changed: the Physics setup rows with the
+    binding, the lines of the Asset section and the edit fields. ValueError when the view is not what the core promises."""
+    try:
+        return {"rows": scene_view.setup_rows(view), "material": scene_view.material_line(view), "units": scene_view.units_line(view),
+                "fields": edit_fields.read(view)}
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+        raise ValueError(f"The scene view cannot be read: {type(exc).__name__}: {exc}") from exc
+
+
+def bind_view(scene, view: dict, store, read: dict | None = None) -> None:
+    """The one place that binds a verified view to a Blender Scene: the Physics setup rows with the binding, the lines of the
+    Asset section, the store it came from (in memory only) and the edit fields. The view is read first (`read_view`, or what the
+    caller already read before it changed anything else): a view that cannot be read raises ValueError and nothing is written."""
+    read = read or read_view(view)
+    scene.asrp_asset_material, scene.asrp_asset_units = read["material"], read["units"]
+    scene.asrp_asset_setup = json.dumps(read["rows"])
+    edit_fields.make(scene, read["fields"])
     _OPEN_STORES[scene.session_uid] = os.path.abspath(store)
 
 
@@ -651,6 +664,22 @@ def build_objects(context, view: dict) -> tuple[dict, object]:
     return made, landmarks
 
 
+def shared_elsewhere(scene, objects, meshes: bool = False) -> list:
+    """The one guard of Open and of an edit: the objects (of this Blender Scene) that another Blender Scene also holds, as
+    "name (also in Scene, Scene)", sorted. With `meshes`, also an object whose mesh has another user (a linked duplicate), as
+    "name (its mesh is also used by other, in Scene)". Empty when nothing is shared."""
+    found = []
+    for o in objects:
+        others = sorted(s.name for s in o.users_scene if s != scene)
+        twins = [t for t in bpy.data.objects if t is not o and o.data is not None and t.data is o.data] if meshes else []
+        if others:
+            found.append(f"{o.name} (also in {', '.join(others)})")
+        elif twins:
+            where = sorted({s.name for t in twins for s in t.users_scene}) or ["no Scene"]
+            found.append(f"{o.name} (its mesh is also used by {', '.join(sorted(t.name for t in twins))}, in {', '.join(where)})")
+    return sorted(found)
+
+
 def install_view(context, view: dict, store, scene_json) -> dict:
     """Build the view's objects, and only then replace the earlier Open of this Blender Scene by them."""
     scene = context.scene
@@ -658,18 +687,16 @@ def install_view(context, view: dict, store, scene_json) -> dict:
     for obj in [i.obj for i in scene.asrp_asset_objects if in_scene(scene, i.obj)] + previews.scene_meshes(scene) + (
             [scene.asrp_asset_landmarks] if is_live(scene.asrp_asset_landmarks) else []):  # the earlier Open of this Scene
         earlier[obj.session_uid] = obj
-    shared = sorted(f"{o.name} (also in {', '.join(sorted(s.name for s in o.users_scene if s != scene))})"
-                    for o in earlier.values() if any(s != scene for s in o.users_scene))
+    shared = shared_elsewhere(scene, earlier.values())
     if shared:  # a Blender Scene made as a linked copy holds the very same objects: replacing them here would delete them there
         raise ValueError(f"These objects of the earlier Open are also in another Blender Scene: {'; '.join(shared)}. "
                          "Take them out of that Scene first. Nothing was changed.")
     made, landmarks = build_objects(context, view)
     try:
-        rows = scene_view.setup_rows(view)
-        material_text, units_text = scene_view.material_line(view), scene_view.units_line(view)
-    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+        read = read_view(view)
+    except ValueError:
         remove_objects(list(made.values()) + ([landmarks] if landmarks is not None else []))
-        raise ValueError(f"The scene view cannot be read: {type(exc).__name__}: {exc}") from exc
+        raise
     if scene.asrp_highlight:
         clear_highlight(context)
     # The result of the asset opened before goes with it: Ziva's lips, the difference colours (their handler and the
@@ -692,10 +719,8 @@ def install_view(context, view: dict, store, scene_json) -> dict:
         landmarks.data.name = LANDMARKS_NAME
     register_objects(scene, made, scene_json)
     scene.asrp_asset_landmarks = landmarks
-    scene.asrp_asset_material, scene.asrp_asset_units = material_text, units_text
     scene.asrp_asset_report = ""
-    scene.asrp_asset_setup = json.dumps(rows)
-    _OPEN_STORES[scene.session_uid] = os.path.abspath(store)
+    bind_view(scene, view, store, read)
     scene.asrp_setup_check = ""
     scene.asrp_asset_tet = ""
     fill_motions(scene, [])  # the motions belong to an export folder: Open asset fills them
