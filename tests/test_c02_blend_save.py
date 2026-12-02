@@ -435,18 +435,23 @@ def run_blender(tmp: Path, steps: list[dict]) -> list[dict]:
     return out
 
 
-def read_files(tmp: Path, files: list[Path]) -> dict:
-    """The saved files as a second Blender process without the add-on reads them; keyed by real path."""
+def read_files(tmp: Path, files: list[Path], edits: list[dict] | None = None) -> dict:
+    """The saved files as a second Blender process without the add-on reads them; keyed by real path. `edits` (made
+    first, by the same process): each opens src, sets one Scene custom property and saves as dst; every edit must
+    have finished."""
     tmp.mkdir(parents=True, exist_ok=True)
     job = tmp / "read.json"
     result = tmp / "read_result.json"
     result.unlink(missing_ok=True)
-    job.write_text(json.dumps({"result": str(result), "files": [str(f) for f in files]}, ensure_ascii=False),
-                   encoding="utf-8")
+    job.write_text(json.dumps({"result": str(result), "files": [str(f) for f in files], "edits": edits or []},
+                              ensure_ascii=False), encoding="utf-8")
     done = subprocess.run(blender_argv(READER, job), capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=900, cwd=tmp, env=child_env())
     assert done.returncode == 0 and result.is_file(), done.stdout[-4000:] + done.stderr[-4000:]
-    return {real(f["path"]): f for f in json.loads(result.read_text(encoding="utf-8"))["files"]}
+    out = json.loads(result.read_text(encoding="utf-8"))
+    for e in out.get("edits", []):
+        assert e["finished"], f"set-up: the edit without the add-on failed: {e}"
+    return {real(f["path"]): f for f in out["files"]}
 
 
 def ok(step: dict) -> dict:
@@ -1304,6 +1309,8 @@ def overlays(archive) -> dict:
                       ("load", "Load run folder of the reference package"), ("save", "Save As Z")):
         done(res[key], what)
     res["read"] = read_files(root / "read", [z])[real(z)]
+    res["reopened_intact"] = run_blender(root / "reopen_intact", [{"do": "open_file", "filepath": str(z)},
+                                                                  {"do": "scene_state", "name": "Second"}])
     caches_ = sorted(package.glob("*.pc2"))
     assert caches_, f"set-up: the comparison wrote no point cache into {package}"
     kept = {p: p.read_bytes() for p in caches_}
@@ -1365,3 +1372,287 @@ def test_reopening_plays_nothing_unverified_in_the_scene_that_is_not_current(ove
     playing = [(o["name"], c) for o in state["objects"] if not o["hide_viewport"] for c in o["caches"]
                if c["show_viewport"] and c["file"].startswith(pkg + os.sep)]
     assert not playing, f"in Second unverified caches play: {playing}"
+
+
+# --- follow-up A: an Advanced result in a Scene that is not current ------------------------------------------------
+
+
+def test_an_advanced_result_in_a_scene_not_current_leaves_no_absolute_path(overlays, archive):
+    """Ruling 77: Z (saved with Scene current) holds, in its bytes and in every asrp* property the second process
+    reads, no absolute path of the run folder (and its reference package) that Advanced "Load run folder" loaded in
+    Second, nor of the store, the runs or the export folder."""
+    folders = {**known_folders(archive), "copied run": overlays["run"], "copied runs folder": overlays["run"].parent,
+               "reference package": overlays["package"]}
+    e = overlays["read"]
+    problems = [f"bytes: {path_hits(blend_bytes(e), folders)}"] if path_hits(blend_bytes(e), folders) else []
+    problems += [f"{w}: {path_hits(t.encode('utf-8'), folders)}" for w, t in asrp_texts(e)
+                 if path_hits(t.encode("utf-8"), folders)]
+    assert not problems, "absolute paths saved in Z:\n" + "\n".join(problems)
+
+
+def test_an_advanced_result_in_a_scene_not_current_plays_again_once_verified(overlays):
+    """Ruling 79: Z reopened as saved in a fresh Blender: in Second, which is not current, the reference package's
+    preview that Advanced "Load run folder" made plays its whole cache file again (the package and the cache were
+    verified on load). The damaged case is test_reopening_plays_nothing_unverified_in_the_scene_that_is_not_current."""
+    out = overlays["reopened_intact"]
+    done(out[0], "File > Open of Z")
+    state = ok(out[1])["state"]
+    assert state["current"] == "Scene", state["current"]
+    pkg = real(overlays["package"])
+    preview = [o for o in state["objects"] if o["name"].startswith("ASRP ziva_playback")]
+    assert len(preview) == 1, [o["name"] for o in state["objects"]]
+    on = [c for c in preview[0]["caches"] if c["show_viewport"] and c["file"].startswith(pkg + os.sep)]
+    assert not preview[0]["hide_viewport"] and len(on) == 1, f"the verified Advanced result does not play: {preview[0]}"
+    assert on[0]["bytes"] == len(pc2_bytes(FINAL)), on[0]
+
+
+# --- follow-up B: save_pre itself fails -----------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def failing_save(archive) -> dict:
+    """One Scene: Open R, attach, frame 1, first save to a/A.blend; then a plain Save of A with os.path.relpath failing
+    (every hint is made with it); a Save As to x/X.blend and a Save Copy to y/Y.blend with uuid.uuid4 failing (a new
+    document id is drawn for another target); then a normal Save As to w/W.blend. A second process reads all four."""
+    root = archive["root"] / "rB"
+    paths = {k: root / k.lower() / f"{k}.blend" for k in ("A", "X", "Y", "W")}
+    for p in paths.values():
+        p.parent.mkdir(parents=True, exist_ok=True)
+    steps = [("open", {"do": "open", "store": str(archive["store"]), "revision": archive["R"], "store_id": archive["store_id"]}),
+             ("attach", {"do": "attach", "results": str(archive["run"]), "object_id": O_T, "surface_id": F_T, "layer": LAYER}),
+             ("frame", {"do": "frame", "frame": 1}),
+             ("first", {"do": "save", "how": "as", "filepath": str(paths["A"])}),
+             ("plain", {"do": "save", "how": "save", "inject": "relpath"}),
+             ("as", {"do": "save", "how": "as", "filepath": str(paths["X"]), "inject": "uuid4"}),
+             ("copy", {"do": "save", "how": "copy", "filepath": str(paths["Y"]), "inject": "uuid4"}),
+             ("normal", {"do": "save", "how": "as", "filepath": str(paths["W"])})]
+    out = run_blender(root / "session", [s for _, s in steps])
+    res = {k: v for (k, _), v in zip(steps, out, strict=True)}
+    done(res["open"], "Open")
+    done(res["attach"], "attach_result")
+    saved_ok(res["first"], "the first save of A")
+    res.update(paths=paths, read=read_files(root / "read", list(paths.values())))
+    return res
+
+
+def injected(step: dict, what: str) -> dict:
+    """A save whose save_pre met the injected failure: the injection really fired and Blender's save still finished."""
+    assert ok(step)["injected_calls"] > 0, f"set-up: the injection was never called in {what}"
+    return saved_ok(step, what)
+
+
+def no_rows_and_caches_off(e: dict, name: str) -> None:
+    data = blend_bytes(e)
+    found = [n.decode() for n in FORBIDDEN_BYTES if n in data]
+    assert not found, f"{name} holds rows or geometry: {found}"
+    for s in e["scenes"]:
+        setup = s["registered"].get("asrp_asset_setup", "")
+        assert not forbidden(setup) and '"binding"' not in setup, f"{name}/{s['name']}: Physics setup rows saved: {setup[:200]}"
+    caches = [(o["name"], m) for o in e["objects"] for m in o["caches"]]
+    assert caches, f"{name}: the add-on's cache was not saved at all"
+    on = [c for c in caches if c[1]["show_viewport"] or c[1]["show_render"]]
+    assert not on, f"{name}: Mesh Cache modifiers saved enabled: {on}"
+
+
+def test_a_failing_save_pre_still_writes_a_file_without_rows_identity_or_shown_caches(failing_save):
+    """Ruling 79 (last sentence): Save As to X and Save Copy to Y, each with save_pre failing, still write their file;
+    read by a second process, it holds no Physics setup rows, its add-on caches are disabled, and no Scene carries a
+    reference, a document id or a first-save owner."""
+    for key, name in (("as", "X"), ("copy", "Y")):
+        injected(failing_save[key], f"the {name} save")
+        e = failing_save["read"][real(failing_save["paths"][name])]
+        assert e["opened"], e["error"]
+        no_rows_and_caches_off(e, name)
+        for s in e["scenes"]:
+            props = merged(s)
+            held = {k: props.get(k) for k in ("asrp_ref", "asrp_document_id", "asrp_first_save_owner")
+                    if props.get(k) not in (None, "")}
+            assert not held, f"{name}/{s['name']} carries an identity after a failed save_pre: {held}"
+
+
+def test_a_failing_save_pre_leaves_memory_as_before(failing_save):
+    """Ruling 79: after each save whose save_pre failed, memory is exactly as before it (a Save As moves only the
+    active file path to its target)."""
+    chain = (("first", "plain", True), ("plain", "as", False), ("as", "copy", True))
+    for before_key, key, with_path in chain:
+        before = saved_ok(failing_save[before_key], before_key)
+        after = injected(failing_save[key], key)
+        for part in ("scenes", "meshes", "modifiers") + (("filepath",) if with_path else ()):
+            assert after[part] == before[part], f"{key} changed {part}:\nbefore {before[part]}\nafter  {after[part]}"
+    assert real(failing_save["as"]["memory"]["filepath"]) == real(failing_save["paths"]["X"])
+
+
+def test_a_normal_save_after_failed_ones_writes_a_correct_file(failing_save, archive):
+    """Ruling 79: the normal Save As to W after the failed saves writes a correct file: the reference with hints from
+    W's folder and the attached selection, a new document id, no owner, no rows, caches disabled."""
+    first = saved_ok(failing_save["first"], "the first save of A")
+    saved_ok(failing_save["normal"], "Save As W")
+    w = failing_save["paths"]["W"]
+    e = failing_save["read"][real(w)]
+    found = refs(e)
+    assert set(found) == {"Scene"}, sorted(found)
+    check_ref(found["Scene"], w, archive, "W/Scene")
+    [mod] = [m for m in first["modifiers"] if m["object_id"] == O_T]
+    check_selection(found["Scene"]["selection"], w, archive, mod["receipt"], "W/Scene")
+    doc = documents(e)
+    assert len(doc) == 1 and is_uuid4(next(iter(doc))) and doc != {scene_doc(first)}, (doc, scene_doc(first))
+    assert owner_of(scene_props(e, "Scene")) in (None, "")
+    no_rows_and_caches_off(e, "W")
+
+
+def test_a_failing_plain_save_keeps_the_files_identity(failing_save):
+    """Ruling 79: a plain Save of A whose save_pre failed (os.path.relpath raising) still writes A, without rows and
+    with its caches disabled; A keeps its identity: the reference, the document id and the owner it had in memory."""
+    mem = injected(failing_save["plain"], "the plain Save of A")
+    a = failing_save["paths"]["A"]
+    assert real(mem["filepath"]) == real(a)
+    e = failing_save["read"][real(a)]
+    want = json.loads(next(s for s in mem["scenes"] if s["name"] == "Scene")["props"]["asrp_ref"])
+    assert refs(e) == {"Scene": want}, refs(e)
+    assert documents(e) == {scene_doc(mem)} and is_uuid4(scene_doc(mem))
+    owner = owner_of(scene_props(e, "Scene"))
+    assert isinstance(owner, str) and real(owner) == real(a), owner
+    no_rows_and_caches_off(e, "A")
+
+
+# --- follow-up C: other valid results at the hinted place ----------------------------------------------------------
+
+
+def core_manifest(results: Path) -> dict:
+    proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "results", "inspect", str(results)], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=600)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return json.loads(proc.stdout)
+
+
+@pytest.fixture(scope="module")
+def replaced(archive) -> dict:
+    """Open R, attach the final layer of a copy of the run, save q/Q.blend. Then the results at Q's hinted place become
+    other valid results of the same scene: the same run, now bound (scene-binding.json, the results-required marker and
+    the results.json the core derives), so its subject and revision are the same and its digest is another. Q is
+    reopened in a fresh Blender, saved again with a plain Save and read by a second process."""
+    from asrp_core import legacy_results
+    from asrp_core import results as results_module
+
+    root = archive["root"] / "rC"
+    run = root / "run" / archive["run"].name
+    shutil.copytree(archive["run"], run)
+    q = root / "q" / "Q.blend"
+    q.parent.mkdir(parents=True, exist_ok=True)
+    out = run_blender(root / "session", [
+        {"do": "open", "store": str(archive["store"]), "revision": archive["R"], "store_id": archive["store_id"]},
+        {"do": "attach", "results": str(run), "object_id": O_T, "surface_id": F_T, "layer": LAYER},
+        {"do": "frame", "frame": 1},
+        {"do": "save", "how": "as", "filepath": str(q)}])
+    for step, what in zip(out, ("Open", "attach_result", None, "Save As Q")):
+        if what:
+            done(step, what)
+    before = core_manifest(run)
+    saved_sel = refs(read_files(root / "read1", [q])[real(q)])["Scene"]["selection"]
+    scene_bytes = (run / "scene.json").read_bytes()
+    names = {row["id"]: row["legacy_key"] for row in entities(json.loads(scene_bytes))}
+    (run / legacy_results.BINDING).write_bytes(canonical({
+        "format": results_module.BINDING_FORMAT, "store_id": archive["store_id"], "revision": archive["R"],
+        "display_names": names, "scene_input_sha256": sha(scene_bytes)}))
+    (run / results_module.REQUIRED_NAME).write_bytes(canonical({"format": results_module.REQUIRED_FORMAT}))
+    (run / results_module.RESULTS_NAME).write_bytes(
+        canonical(legacy_results.read_run_folder(run, allow_binding=True).manifest))
+    after = core_manifest(run)
+    reopened = run_blender(root / "reopen", [{"do": "open_file", "filepath": str(q)}, {"do": "file_panel"},
+                                             {"do": "scene_state", "name": "Scene"}, {"do": "memory"},
+                                             {"do": "save", "how": "save"}])
+    return {"before": before, "after": after, "saved_sel": saved_sel, "reopened": reopened, "Q": q,
+            "read2": read_files(root / "read2", [q])[real(q)]}
+
+
+def test_other_valid_results_at_the_hinted_place_are_not_attached(replaced):
+    """Spec section 7, check 2: the results at the saved place are replaced by other valid results of the same scene
+    (same subject and revision, another digest). Reopened: nothing is attached, the tissue's cache stays off, the File
+    reference panel says these are not the results the file was showing, and asrp_ref.selection still names the
+    original results, also after the next Save (never silently replaced)."""
+    sel, before, after = replaced["saved_sel"], replaced["before"], replaced["after"]
+    d_before, d_after = sha(canonical(before)), sha(canonical(after))
+    assert sel["results_sha256"] == d_before, "set-up: Q does not name the results it was saved with"
+    assert d_after != d_before, "set-up: the replacing results have the same digest"
+    assert after["subject"]["id"] == before["subject"]["id"] == sel["subject_id"], "set-up: another subject"
+    assert after["scene"]["revision"] == before["scene"]["revision"] == sel["revision"], "set-up: another revision"
+    load, panel, state, memory_, save = replaced["reopened"]
+    done(load, "File > Open of Q")
+    [tissue] = [o for o in ok(state)["state"]["objects"] if o["marks"].get("asrp_object_id") == O_T]
+    assert not [c for c in tissue["caches"] if c["show_viewport"] or c["show_render"]], f"attached: {tissue['caches']}"
+    p = ok(panel)["panel"]["Scene"]
+    assert p["shown"] and any("not the results this file was showing" in t for t in p["texts"]), p
+    [scene] = [s for s in ok(memory_)["memory"]["scenes"] if s["name"] == "Scene"]
+    assert json.loads(scene["props"]["asrp_ref"])["selection"] == sel, "the selection in memory was replaced"
+    saved_ok(save, "the plain Save after the reopen")
+    again = refs(replaced["read2"])["Scene"]["selection"]
+    assert again["results_sha256"] == d_before and again["results_hint"] == sel["results_hint"], again
+
+
+# --- follow-ups D and E: references a user changed without the add-on ---------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def edited(saved) -> dict:
+    """A (two bound Scenes) changed in a Blender without the add-on and saved beside A: one Scene's document id
+    changed (docs), the selected Scene's asrp_ref with a session_id or a state_id (session, state), and a control
+    that sets the document id to the value it already has (same). Each is reopened in a fresh Blender with the add-on."""
+    ready(saved)
+    a = saved["paths"]["A"]
+    props = scene_props(entry(saved, "A"), "Scene")
+    doc, ref = props["asrp_document_id"], json.loads(props["asrp_ref"])
+    files = {"same": ("Second", "asrp_document_id", doc), "docs": ("Second", "asrp_document_id", str(uuid.uuid4())),
+             "session": ("Scene", "asrp_ref", dumps({**ref, "session_id": str(uuid.uuid4())})),
+             "state": ("Scene", "asrp_ref", dumps({**ref, "state_id": str(uuid.uuid4())}))}
+    dst = {k: a.with_name(f"A_{k}.blend") for k in files}
+    edits = [{"src": str(a), "dst": str(dst[k]), "scene": s, "prop": p, "value": v} for k, (s, p, v) in files.items()]
+    root = a.parent.parent / "edited"
+    read = read_files(root / "read", list(dst.values()), edits)
+    reopened = {k: run_blender(root / k, [{"do": "open_file", "filepath": str(f)}, {"do": "file_panel"},
+                                          {"do": "scene_state", "name": "Scene"}, {"do": "scene_state", "name": "Second"}])
+                for k, f in dst.items()}
+    return {"read": {k: read[real(f)] for k, f in dst.items()}, "reopened": reopened}
+
+
+def dumps(value) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def reopen_view(out: list) -> dict:
+    done(out[0], "File > Open")
+    return {"panel": ok(out[1])["panel"],
+            "on": {name: [(o["name"], c["file"]) for o in ok(step)["state"]["objects"] for c in o["caches"]
+                          if c["show_viewport"] or c["show_render"]] for name, step in (("Scene", out[2]), ("Second", out[3]))}}
+
+
+def test_a_file_changed_without_the_add_on_but_still_valid_reopens(edited):
+    """Control for D and E: the same way of changing a file, setting the document id to the value it has, leaves a
+    file whose Scene is opened again: its tissue plays, no File reference panel is drawn."""
+    assert len(documents(edited["read"]["same"])) == 1
+    view = reopen_view(edited["reopened"]["same"])
+    assert not any(p["shown"] for p in view["panel"].values()), view["panel"]
+    assert view["on"]["Scene"], "the unchanged file's attached result does not play again"
+
+
+def test_scenes_that_disagree_on_their_document_are_not_opened_again(edited):
+    """D: the bound Scenes of a file disagree on asrp_document_id (one changed without the add-on). Reopened with the
+    add-on: no Scene is opened again (no cache plays in either) and each says so in the File reference panel."""
+    assert len(documents(edited["read"]["docs"])) == 2, "set-up: the edit did not give the Scenes two document ids"
+    view = reopen_view(edited["reopened"]["docs"])
+    for name in ("Scene", "Second"):
+        p = view["panel"][name]
+        assert p["shown"] and any("do not agree on their document" in t for t in p["texts"]), (name, p)
+        assert not view["on"][name], f"{name}: caches play although the document is in doubt: {view['on'][name]}"
+
+
+@pytest.mark.parametrize("field", ["session", "state"])
+def test_a_reference_with_a_session_or_state_is_damaged(edited, field):
+    """E: asrp_ref of the selected Scene carries a non-null session_id or state_id (spec section 7: both are null in a
+    file). Reopened: that reference counts as damaged, its Scene is not opened again (its tissue stays off) and the
+    File reference panel says so."""
+    raw = scene_props(edited["read"][field], "Scene")["asrp_ref"]
+    assert json.loads(raw)[f"{field}_id"] is not None, "set-up: the edit did not stick"
+    view = reopen_view(edited["reopened"][field])
+    p = view["panel"]["Scene"]
+    assert p["shown"] and any("damaged" in t for t in p["texts"]), p
+    assert not view["on"]["Scene"], f"the Scene with a damaged reference plays: {view['on']['Scene']}"

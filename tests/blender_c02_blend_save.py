@@ -34,6 +34,9 @@ Steps:
     {"do": "load_run_folder", "directory"}              bpy.ops.asrp.load_run_folder(directory=) (Advanced)
     {"do": "scene_state", "name"}                       the objects of the Blender Scene `name` (current or not), without
                                                         switching to it: visibility and every Mesh Cache modifier
+    {"do": "file_panel"}                                per Blender Scene: is the File reference panel drawn, its text
+    A save step may carry "inject": "uuid4" or "relpath": for that one save the standard-library function raises
+    (uuid.uuid4 / os.path.relpath), so that the add-on's save_pre fails; "injected_calls" says how often it was called.
 
 The memory state, read from Blender's own data: bpy.data.filepath; per Blender Scene every custom property and every
 bpy.props-defined property whose name starts with "asrp" (Blender 5 keeps the two apart); per mesh its asrp_* marks; per
@@ -50,6 +53,8 @@ import os
 import sys
 import time
 import traceback
+import types
+import uuid
 from pathlib import Path
 
 import bpy
@@ -210,7 +215,56 @@ def compare_and_wait():
     raise RuntimeError("the comparison did not end within 900 s")
 
 
+INJECT = {"uuid4": (uuid, "uuid4"), "relpath": (os.path, "relpath")}
+
+
+def inject_failure(kind: str):
+    """For the length of one save: the standard-library function `kind` raises (a new document id is drawn with
+    uuid.uuid4 for another target; every hint is made with os.path.relpath), so that the add-on's save_pre fails.
+    Returns (undo, calls)."""
+    module, name = INJECT[kind]
+    original, calls = getattr(module, name), [0]
+
+    def fail(*_args, **_kw):
+        calls[0] += 1
+        raise RuntimeError(f"test injection: {name} fails")
+
+    setattr(module, name, fail)
+    return (lambda: setattr(module, name, original)), calls
+
+
 def save(step: dict) -> dict:
+    undo, calls = inject_failure(step["inject"]) if step.get("inject") else ((lambda: None), [0])
+    try:
+        out = save_now(step)
+    finally:
+        undo()
+    out["injected_calls"] = calls[0]
+    out["memory"] = memory()
+    return out
+
+
+def file_panel() -> dict:
+    """Per Blender Scene: whether the File reference panel is drawn there, and the text it draws (the add-on's `wrapped`
+    is recorded for the call)."""
+    panel = bpy.types.ASRP_PT_file_reference
+    out = {}
+    for scene in sorted(bpy.data.scenes, key=lambda s: s.name):
+        texts = []
+        original = asrp_blender.wrapped
+        asrp_blender.wrapped = lambda _ctx, _layout, text, *_a, _texts=texts, **_kw: _texts.append(text)
+        try:
+            with bpy.context.temp_override(scene=scene):
+                shown = bool(panel.poll(bpy.context))
+                if shown:
+                    panel.draw(types.SimpleNamespace(layout=None), bpy.context)
+        finally:
+            asrp_blender.wrapped = original
+        out[scene.name] = {"shown": shown, "texts": texts}
+    return out
+
+
+def save_now(step: dict) -> dict:
     how = step["how"]
     if how == "as":
         out = press(lambda: bpy.ops.wm.save_as_mainfile(filepath=step["filepath"]))
@@ -222,7 +276,6 @@ def save(step: dict) -> dict:
         out = press(lambda: bpy.ops.wm.save_as_mainfile("INVOKE_DEFAULT"))
     else:
         raise ValueError(f"unknown save {how!r}")
-    out["memory"] = memory()
     return out
 
 
@@ -272,6 +325,8 @@ def run(step: dict) -> dict:
         return press(lambda: bpy.ops.asrp.load_run_folder(directory=step["directory"]))
     if do == "scene_state":
         return {"state": scene_state(step["name"])}
+    if do == "file_panel":
+        return {"panel": file_panel()}
     raise ValueError(f"unknown step {do!r}")
 
 

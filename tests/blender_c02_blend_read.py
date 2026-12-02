@@ -3,7 +3,9 @@ the way a second, independent process sees them.
 
     blender --background --factory-startup --python-exit-code 1 --python tests/blender_c02_blend_read.py -- <job.json>
 
-job.json: {"result": <path>, "files": [<.blend path>, ...]}. Each file is opened with bpy.ops.wm.open_mainfile
+job.json: {"result": <path>, "files": [<.blend path>, ...], "edits"?: [{"src", "dst", "scene", "prop", "value"}]}.
+Each edit first opens src, sets that custom property of that Blender Scene and saves as dst, as a user without the
+add-on could (the result lists each edit as {dst, finished, error}). Each file is opened with bpy.ops.wm.open_mainfile
 (load_ui=False); the add-on is never imported or registered here, so nothing of it can repair or fill in what the file
 holds. Per file: whether it opened (and the error if not), its first 12 bytes, the path of its uncompressed bytes
 (<index>.raw beside the result; Blender 5.2 compresses with zstd by default) and their first 12 bytes, and
@@ -33,7 +35,7 @@ job = json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text(encoding="ut
 # that a search for absolute paths (ruling 77) sees them too.
 REGISTERED = ("asrp_ref", "asrp_document_id", "asrp_first_save_owner", "asrp_attached", "asrp_source_result",
               "asrp_source_open", "asrp_asset_run", "asrp_runs_dir", "asrp_asset_export", "asrp_asset_scene",
-              "asrp_scene_path", "asrp_trajectory_path")
+              "asrp_scene_path", "asrp_trajectory_path", "asrp_asset_setup")
 for _name in REGISTERED:
     setattr(bpy.types.Scene, _name, bpy.props.StringProperty())
 
@@ -114,6 +116,18 @@ def read(path: str, index: int) -> dict:
     return out
 
 
+def edit(change: dict) -> dict:
+    """What a user can do without the add-on: open `src`, set one custom property of one Blender Scene, save as `dst`."""
+    try:
+        bpy.ops.wm.open_mainfile(filepath=change["src"], load_ui=False)
+        bpy.data.scenes[change["scene"]][change["prop"]] = change["value"]
+        state = bpy.ops.wm.save_as_mainfile(filepath=change["dst"])
+        return {"dst": change["dst"], "finished": "FINISHED" in state, "error": ""}
+    except Exception:  # noqa: BLE001
+        return {"dst": change["dst"], "finished": False, "error": traceback.format_exc(limit=6)}
+
+
+edits = [edit(c) for c in job.get("edits", [])]
 results = []
 for i, f in enumerate(job["files"]):
     try:
@@ -121,4 +135,4 @@ for i, f in enumerate(job["files"]):
     except Exception:  # noqa: BLE001
         results.append({"path": f, "opened": False, "error": traceback.format_exc(limit=6)})
 assert "asrp_blender" not in sys.modules, "the add-on was loaded into the reading process"
-Path(job["result"]).write_text(json.dumps({"files": results}, ensure_ascii=False), encoding="utf-8")
+Path(job["result"]).write_text(json.dumps({"files": results, "edits": edits}, ensure_ascii=False), encoding="utf-8")
