@@ -81,7 +81,9 @@ try:
         assert bpy.ops.asrp.load_playback(directory=str(layered), version=version) == {"FINISHED"}
         obj = bpy.context.view_layer.objects.active
         assert version in obj.name, f"{obj.name!r} does not say which version it is"
-        assert obj.modifiers["ASRP result"].filepath.endswith(versions[version])
+        # the cache the modifier reads is the export of that layer (its own folder, named playback.pc2): the very bytes of the layer's file
+        cache = Path(bpy.path.abspath(obj.modifiers["ASRP result"].filepath))
+        assert cache.read_bytes() == (layered / versions[version]).read_bytes(), f"{version}: the modifier reads another cache"
         scene.frame_set(30)
         mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
         worst = max(math.dist(v.co, (truth[30][n][0] + shift, truth[30][n][1], truth[30][n][2]))

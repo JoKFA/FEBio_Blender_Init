@@ -19,7 +19,9 @@ With --frames-dir <dir> [--frames-size <px>] it also renders every frame of the 
 
 import json
 import math
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -48,8 +50,13 @@ settled = settled_shape["frame"]
 for obj in list(bpy.data.objects):
     bpy.data.objects.remove(obj)
 asrp_blender.register()
+# T-44: Load Result plays a run on the bound instance of its object in an open scene (the attach check), not on a mesh it builds from
+# the run's own files. The run folder is a sealed v1 scene: it is opened from a store of its own first; the exports of the playback
+# go to a temporary runs folder.
+work = Path(tempfile.mkdtemp(prefix="asrp_prototype_"))
+os.environ["ASRP_RUNS_DIR"] = str(work / "runs")
+assert bpy.ops.asrp.open_scene(source=str(run_dir), store=str(work / "store")) == {"FINISHED"}
 assert bpy.ops.asrp.load_playback(directory=str(run_dir), version=version) == {"FINISHED"}
-lips = bpy.context.view_layer.objects.active
 scene = bpy.context.scene
 
 display_dir = run_dir / ("final" if version == "final" else "physics")
@@ -58,6 +65,7 @@ display = np.load(display_dir / display_header["array"], allow_pickle=False)
 assert list(display.shape) == display_header["shape"], f"{display_dir.name}/display.json and its array do not belong together"
 motion = json.loads((run_dir / "trajectory.json").read_text())
 scene_json = json.loads((run_dir / "scene.json").read_text())
+lips = asrp_blender.scene_view.instances(scene, "tissue." + scene_json["soft_tissues"][0]["name"])[0]
 jaw = next(b for b in scene_json["bones"] if b["name"] == "jaw")
 jaw_motion = motion["drivers"][jaw["driver"]]
 
@@ -110,6 +118,9 @@ def add(name: str, path: Path, color):
     return ob
 
 
+for other in asrp_blender.scene_view.marked_meshes(scene):  # the opened scene's bones: this tool draws its own skull and jaw
+    if other is not lips:
+        other.hide_render = other.hide_viewport = True
 skull = add("skull", run_dir / next(b for b in scene_json["bones"] if b["name"] == "skull")["mesh"]["path"],
             (0.82, 0.8, 0.74, 0.35))
 jaw_obj = add("jaw", run_dir / jaw["mesh"]["path"], (0.55, 0.62, 0.75, 1.0))

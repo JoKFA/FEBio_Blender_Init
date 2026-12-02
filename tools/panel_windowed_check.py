@@ -456,10 +456,10 @@ def three_steps_script():
     yield from draw_panel("ASRP_PT_run")  # drawn while the run is going
     yield from wait_for_end()
     assert SESSION.state == "complete" and not SESSION.load_error, (SESSION.state, SESSION.error, SESSION.load_error)
-    say(f"run: {SESSION.state}, passed {SESSION.passed}, layer on the lips: {sc.asrp_asset_layer}, timeline 0..{sc.frame_end} at {sc.render.fps} fps")
+    say(f"run: {SESSION.state}, passed {SESSION.passed}, layer on the lips: {asrp_blender.loading.selected_run(sc)[1]}, timeline 0..{sc.frame_end} at {sc.render.fps} fps")
     stopped = yield from stop_autoplay()  # a finished run starts playing by itself; the screenshots below need a still frame
     say(f"after the run the animation was playing by itself: {stopped}, the current frame was {sc.frame_current}")
-    lips = next(i.obj for i in sc.asrp_asset_objects if i.role == "lips")
+    lips = next(i.obj for i in sc.asrp_asset_objects if i.role == "tissue.lips")  # T-44: keyed by object id
     sc.frame_set(25)
     yield 0.6
     say(f"viewport render at frame 25, final shape: {screenshots('three_steps_final', lips)}")
@@ -496,7 +496,7 @@ def three_steps_script():
     assert SESSION.state == "complete" and not SESSION.load_error, (SESSION.state, SESSION.error, SESSION.load_error)
     assert {i.role: i.obj.session_uid for i in sc.asrp_asset_objects} == before, "the head shake is not on the same five objects"
     yield from stop_autoplay()
-    say(f"head shake run: {SESSION.state}, passed {SESSION.passed}, layer on the lips: {sc.asrp_asset_layer}, timeline "
+    say(f"head shake run: {SESSION.state}, passed {SESSION.passed}, layer on the lips: {asrp_blender.loading.selected_run(sc)[1]}, timeline "
         f"0..{sc.frame_end} at {sc.render.fps} fps, the same five objects")
     sc.frame_set(24)
     yield 1.0

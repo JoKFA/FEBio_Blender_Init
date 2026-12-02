@@ -11,6 +11,8 @@ the add-on says about itself. Steps:
                                                        store id U: bpy.ops.asrp.open_scene(store=, revision=, store_id=)
     {"do": "open_source", "source", "store"}           Open that imports a v1 scene folder first:
                                                        bpy.ops.asrp.open_scene(source=, store=)
+    {"do": "attach", "results", "object_id", "surface_id", "layer"}
+                                                       bpy.ops.asrp.attach_result(...) (ticket 010; used since 011)
     {"do": "highlight", "target"}                      bpy.ops.asrp.highlight(kind="attachment", target=<attachment id>)
     {"do": "follow", "frame"}                          set the scene frame, call asrp_blender.asset.follow_lips(scene)
     {"do": "dump"}                                     the state of every object of the current scene (below)
@@ -30,7 +32,10 @@ the add-on says about itself. Steps:
     {"do": "swap_rows", "object_id", "a", "b"}         swap two values of that mesh's asrp_source_row
     {"do": "set_mark", "object_id", "key", "value"}    change one asrp_* property of that mesh;
     {"do": "restore_mark", "object_id", "key"}         ... and put the old value back
-    {"do": "set_setup", "value"}                       the scene's Physics setup property as an older .blend holds it
+    {"do": "edit_mode", "object_id", "on"}             put that object into edit mode (on) or back to object mode
+    {"do": "replace_rows", "object_id", "domain", "data_type"}   asrp_source_row replaced by a same-named attribute of
+                                                       that domain and type holding 0, 1, 2, ...; restore_rows undoes it
+    {"do": "set_setup", "value"}                     the scene's Physics setup property as an older .blend holds it
     {"do": "env", "name", "value"}                     set an environment variable of this Blender process
     {"do": "open_asset"}                               press Open asset (bpy.ops.asrp.open_asset)
     {"do": "load_run_folder" | "load_playback", "directory"}   press Load run folder / Load result on a folder
@@ -181,7 +186,7 @@ def mesh_state(obj) -> dict:
            "vertex_count": n, "co_f32_hex": struct.pack(f"<{3 * n}f", *co).hex(),
            "polygons": [list(p.vertices) for p in me.polygons], "rows": None}
     attr = me.attributes.get("asrp_source_row")
-    if attr is not None and attr.domain == "POINT" and attr.data_type == "INT":
+    if attr is not None and attr.domain == "POINT" and attr.data_type == "INT" and len(attr.data) == n:  # (empty in edit mode)
         rows = [0] * n
         attr.data.foreach_get("value", rows)
         out["rows"] = rows
@@ -356,6 +361,9 @@ def run(step: dict) -> dict:
                                                      store_id=step["store_id"]))
     if do == "open_source":
         return press(lambda: bpy.ops.asrp.open_scene(source=step["source"], store=step["store"]))
+    if do == "attach":  # ticket 011: an attached, verified result (ruling 26's operator)
+        return press(lambda: bpy.ops.asrp.attach_result(results=step["results"], object_id=step["object_id"],
+                                                        surface_id=step["surface_id"], layer=step["layer"]))
     if do == "highlight":
         out = press(lambda: bpy.ops.asrp.highlight(kind="attachment", target=step["target"]))
         out["dump"] = dump()
@@ -431,6 +439,27 @@ def run(step: dict) -> dict:
                     and o.data.get("asrp_object_id") == step["object_id"]]
         assert len(the_mesh) == 1
         the_mesh[0].data[step["key"]] = SAVED.pop((step["object_id"], step["key"]))
+        return {}
+    if do == "edit_mode":  # the object active and selected, then Object > Edit mode (or back)
+        obj = the(step["object_id"])
+        for other in bpy.context.view_layer.objects:
+            other.select_set(False)
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
+            bpy.ops.object.mode_set(mode="EDIT" if step["on"] else "OBJECT")
+        return {"mode": obj.mode}
+    if do == "replace_rows":  # asrp_source_row replaced by an attribute of the same name, another domain or type
+        me = the(step["object_id"]).data
+        me.attributes.remove(me.attributes["asrp_source_row"])
+        attr = me.attributes.new("asrp_source_row", step["data_type"], step["domain"])
+        n = len(attr.data)
+        attr.data.foreach_set("value", [float(i) for i in range(n)] if step["data_type"] == "FLOAT" else list(range(n)))
+        return {"domain": attr.domain, "data_type": attr.data_type, "count": n}
+    if do == "restore_rows":  # the real one again: INT on points, 0..V-1
+        me = the(step["object_id"]).data
+        me.attributes.remove(me.attributes["asrp_source_row"])
+        me.attributes.new("asrp_source_row", "INT", "POINT").data.foreach_set("value", list(range(len(me.vertices))))
         return {}
     if do == "set_setup":  # what a .blend saved before this ticket holds in the Physics setup property
         scene.asrp_asset_setup = step["value"]

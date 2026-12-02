@@ -43,14 +43,17 @@ class RevisionError(Exception):
 
 
 def logical_path(name: str, reserved: frozenset[str] = frozenset()) -> str:
-    """The one rule for a relative file name taken from a record: forward-slash form, no empty, dot or dot-dot
-    segment, no Windows device or short name, and a first segment that is not one of `reserved` (lower-case
-    names, compared case-insensitively)."""
+    """The one rule for a relative file name taken from a record (a scene reference or a name in a results record):
+    forward-slash form, no empty, dot or dot-dot segment, no Windows device or short name, and a first segment that
+    is not one of `reserved` (lower-case names, compared case-insensitively). `ntpath.isreserved` also refuses a
+    segment with a control or forbidden character or a trailing dot or space, but it reads `C:` or `C:x` as a drive
+    and passes them, so a colon (drive letter, data stream) is refused here."""
     path = name.replace("\\", "/")
     parts = path.split("/")
-    if (any(part in ("", ".", "..") or ntpath.isreserved(part) or SHORT_NAME.search(part) for part in parts)
+    if (":" in path or any(part in ("", ".", "..") or ntpath.isreserved(part) or SHORT_NAME.search(part)
+                           for part in parts)
             or parts[0].casefold() in reserved):
-        raise RevisionError("invalid", "Unsafe or reserved scene dependency path", name)
+        raise RevisionError("invalid", "Unsafe or reserved relative file path", name)
     return path
 
 
@@ -179,7 +182,7 @@ def read_regular(root: Path, path: Path) -> bytes:
         raise RevisionError("missing", "File is missing", path) from exc
 
 
-def _uuid4(value) -> bool:
+def is_uuid4(value) -> bool:
     if not isinstance(value, str):
         return False
     try:
@@ -211,7 +214,7 @@ def open_store(root: Path, expected: str | None = None) -> str:
     """Read the identity of an existing store without making changes."""
     at = root / STORE_NAME
     value = _read_canonical(_read(root, STORE_NAME), at)
-    if set(value) != {"format", "store_id"} or value["format"] != STORE_FORMAT or not _uuid4(value["store_id"]):
+    if set(value) != {"format", "store_id"} or value["format"] != STORE_FORMAT or not is_uuid4(value["store_id"]):
         raise RevisionError("invalid", "Invalid scene store identity", at)
     identity = value["store_id"]
     if expected is not None and identity != expected:
@@ -241,7 +244,7 @@ def _sync(stream) -> None:
     os.fsync(stream.fileno())
 
 
-def _write(path: Path, data: bytes, *, halfway: Callable[[], None] | None = None) -> None:
+def write_new(path: Path, data: bytes, *, halfway: Callable[[], None] | None = None) -> None:
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600),
                    "wb") as stream:
         offset = 0
@@ -252,10 +255,10 @@ def _write(path: Path, data: bytes, *, halfway: Callable[[], None] | None = None
             halfway()
         stream.write(data[offset:])
         _sync(stream)
-    _verify_bytes(path.read_bytes(), data, path)
+    verify_bytes(path.read_bytes(), data, path)
 
 
-def _verify_bytes(data: bytes, expected: bytes, at) -> None:
+def verify_bytes(data: bytes, expected: bytes, at) -> None:
     if data != expected:
         verify_digest(data, sha256(expected), at)
         raise RevisionError("invalid", "Bytes differ despite matching SHA-256", at)
@@ -281,7 +284,7 @@ def _rename_exclusive(source: Path, target: Path) -> None:
             raise OSError(err, os.strerror(err), target)
 
 
-def _install(source: Path, target: Path) -> bool:
+def install_new(source: Path, target: Path) -> bool:
     for attempt in range(1, INSTALL_ATTEMPTS + 1):
         try:
             _rename_exclusive(source, target)
@@ -317,8 +320,8 @@ def _store_for_import(root: Path, expected: str | None) -> str:
     with _staging(root) as stage:
         data = canonical(dict(format=STORE_FORMAT, store_id=str(uuid4())))
         candidate = stage / STORE_NAME
-        _write(candidate, data)
-        _install(candidate, root / STORE_NAME)
+        write_new(candidate, data)
+        install_new(candidate, root / STORE_NAME)
         return open_store(root)
 
 
@@ -367,13 +370,13 @@ def read_revision(root: Path, revision: str) -> V1Revision:
 
 
 def _verify_published(root: Path, revision: str, manifest: bytes, blobs: dict[str, bytes]) -> None:
-    _verify_bytes(_manifest_bytes(root, revision), manifest, root / "scenes" / revision / SCENE_NAME)
+    verify_bytes(_manifest_bytes(root, revision), manifest, root / "scenes" / revision / SCENE_NAME)
     for digest, data in blobs.items():
         name = f"blobs/{digest}"
-        _verify_bytes(_read(root, name), data, root / name)
+        verify_bytes(_read(root, name), data, root / name)
 
 
-class _TestBarrier:
+class TestBarrier:
     """One-shot coordination with a test parent through an inherited pipe."""
 
     def __init__(self):
@@ -413,7 +416,7 @@ def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: s
     manifest = canonical(frozen.manifest)
     revision = sha256(manifest)
     blobs = dict(frozen.blobs())
-    barrier = _TestBarrier()
+    barrier = TestBarrier()
     for name in ("blobs", "scenes", "history"):
         _mkdir(root, name)
     target = root / "scenes" / revision
@@ -433,27 +436,27 @@ def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: s
             installed = False
             if not os.path.lexists(destination):
                 candidate = stage / digest
-                _write(candidate, data, halfway=barrier.callback("blob_partial", candidate, sha256=digest))
-                installed = _install(candidate, destination)
-            _verify_bytes(_read(root, name), data, destination)
+                write_new(candidate, data, halfway=barrier.callback("blob_partial", candidate, sha256=digest))
+                installed = install_new(candidate, destination)
+            verify_bytes(_read(root, name), data, destination)
             if installed:
                 barrier.reach("blob_installed", destination, sha256=digest)
 
         candidate = stage / "revision"
         candidate.mkdir()
         staged_manifest = candidate / SCENE_NAME
-        _write(staged_manifest, manifest,
+        write_new(staged_manifest, manifest,
                halfway=barrier.callback("manifest_partial", staged_manifest, revision=revision))
-        _install(candidate, target)
+        install_new(candidate, target)
         _verify_published(root, revision, manifest, blobs)
         barrier.reach("revision_installed", target, revision=revision)
 
         candidate = stage / "event.json"
         event_data = canonical(event)
-        _write(candidate, event_data)
+        write_new(candidate, event_data)
         name = f"history/{event_id}.json"
         destination = root / name
-        if not _install(candidate, destination):
+        if not install_new(candidate, destination):
             raise RevisionError("conflict", "History event ID already exists", destination)
         barrier.reach("event_installed", destination, revision=revision, event_id=event_id)
     return dict(store_id=store_id, revision=revision, event_id=event_id, warnings=frozen.warnings)
