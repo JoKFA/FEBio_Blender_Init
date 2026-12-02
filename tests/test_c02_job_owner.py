@@ -1346,3 +1346,566 @@ def test_C02_job_owner_blender_quitting_mid_job_leaves_no_process_running(base, 
     assert set(c["pids"]) == {"shim", "child", "command"}, c["pids"]
     assert not c["left"], f"still running 20 s after Blender quit: {c['left']}"
     assert out["record"] is None or out["record"]["status"] != "complete", out["record"]
+
+
+# --- review of ticket 016: rulings 94 to 100 -------------------------------------------------------------------------
+#
+# Finished jobs that need no real run of their own are planted from the main scenario's real job run folder (tests/
+# c02_job_hold.plant_job: the folder copied, its job-binding.json rewritten for the new request, the manifest's evidence
+# entry re-digested, the record written complete in the mailbox's own format), so the core's `asrp jobs list` verifies them
+# as it verifies any job, and their attach goes through `asrp results inspect` like a real run's.
+
+
+def source_run(base, main) -> str:
+    """The main scenario's real job run folder: the source every planted job is copied from."""
+    return str(main_job(base, main)[2]["run_dir"])
+
+
+def receipt_hs(memory: dict) -> list:
+    return [m["receipt"].get("results_sha256") if isinstance(m["receipt"], dict) else None for m in caches(memory)]
+
+
+def plays(memory: dict, H: str, where: str) -> None:
+    """Exactly one cache, shown, whose receipt is H."""
+    mods = caches(memory)
+    assert len(mods) == 1 and mods[0]["show_viewport"] and receipt_hs(memory) == [H], \
+        f"{where}: caches {[(m['object'], m['show_viewport'], h) for m, h in zip(mods, receipt_hs(memory))]}, expected H {H}"
+
+
+def plant_step(base, src, dest, **more) -> dict:
+    return {"do": "plant", "store": str(base["store"]), "source": src, "dest": str(dest), **more}
+
+
+def waiting_text(panel_step: dict, count: int) -> list:
+    """Ruling 97: the Run panel says how many finished runs wait and names "Load run folder"."""
+    lines = run_texts(panel_step)
+    joined = " ".join(lines)
+    return [t for t in lines if re.search(rf"\b{count}\b", t)] if "Load run folder" in joined else []
+
+
+def saved_ok(step: dict, what: str) -> dict:
+    return done(step, what)["memory"]
+
+
+# ruling 94 (and the request file of a start that fails, ruling 100)
+
+
+@pytest.fixture(scope="module")
+def r94(base, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r94"), Box()
+
+    def run():
+        base.need("prep_b")
+        a = base["files"] / "R94 bound with a typed scene.blend"
+        shutil.copyfile(base["B"], a)
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("run", {"do": "run", "scene": str(S1 / "scene.json"), "trajectory": str(base["motion"]),
+                     "runs_dir": str(tmp / "runs")}),
+            ("mem", {"do": "memory"}),
+            ("end_any", {"do": "settle", "ticks": 600}),  # a run the refusal let through ends before the next start
+            ("clear", {"do": "set_prop", "name": "asrp_scene_path", "value": ""}),
+            ("fail", {"do": "run", "trajectory": str(base["motion"]), "runs_dir": str(tmp / "runs_fail"),
+                      "hold": {"fail_start": True}}),
+            ("after_fail", {"do": "memory"})])
+        return {"a": a, "s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r94_a_bound_scene_with_a_typed_scene_path_is_refused_and_nothing_changes(base, r94):
+    s = r94.need("run")["s"]
+    before = ok(s["open"])["memory"]
+    assert len(caches(before)) == 1 and caches(before)[0]["show_viewport"], "nothing shown: this proves nothing"
+    run = ok(s["run"])
+    assert not run["finished"], "the Run of a bound Scene with a typed scene path was not refused"
+    assert not runs_spawned(run) and not run["spawned_during"], f"a process started: {run['spawned_during']}"
+    assert re.search(r"(?i)scene path", run["error"]) and re.search(r"(?i)clear", run["error"]), run["error"]
+    after = ok(s["mem"])["memory"]
+    assert caches(after) == caches(before), "the refused Run changed the shown result"
+    assert scene_of(after, "Scene")["objects"] == scene_of(before, "Scene")["objects"]
+
+
+def test_C02_job_owner_r100_the_request_file_of_a_start_that_failed_is_removed(base, r94):
+    s = r94.need("run")["s"]
+    fail = ok(s["fail"])
+    recs = runs_spawned(fail)
+    assert len(recs) == 1 and recs[0].get("job_file"), f"the failing start handed over no request: {fail['spawned_during']}"
+    assert not fail["finished"], "a start whose process could not be created reported FINISHED"
+    assert not Path(recs[0]["job_file"]).exists(), f"the request file stayed after the start failed: {recs[0]['job_file']}"
+
+
+def test_C02_job_owner_r100_the_request_file_is_removed_once_the_child_ended(base, main, lost):
+    for fixture, key in ((main, "p1"), (lost, "s")):
+        run = ok(fixture.need("run")[key]["run"])
+        job = runs_spawned(run)[0]["job_file"]
+        assert job and not Path(job).exists(), f"the request file stayed after the child ended: {job}"
+
+
+# ruling 95: the old path delivers nowhere once another file was loaded
+
+
+@pytest.fixture(scope="module")
+def r95(base, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r95"), Box()
+
+    def run():
+        base.need("prep_b")
+        b, empty = str(base["B"]), base["files"] / "R95 nothing open.blend"
+        h = hold(tmp, "old")
+        s = run_blender(tmp / "p", [
+            ("save_empty", {"do": "save", "how": "as", "filepath": str(empty)}),
+            ("b_open", {"do": "open_file", "filepath": b}), ("b0_dump", {"do": "dump"}), ("b0_panel", {"do": "panel"}),
+            ("e_open", {"do": "open_file", "filepath": str(empty)}),
+            ("run", {"do": "run", "scene": str(S1 / "scene.json"), "trajectory": str(base["motion"]),
+                     "runs_dir": str(tmp / "runs"), "hold": h}),
+            ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("b_held", {"do": "open_file", "filepath": b}), ("b_held_settle", {"do": "settle", "ticks": 10}),
+            ("b_held_dump", {"do": "dump"}), ("b_held_panel", {"do": "panel"}),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("b_mem", {"do": "memory"}), ("b_dump", {"do": "dump"}), ("b_panel", {"do": "panel"}),
+            ("b_sha", {"do": "sha", "path": b})])
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r95_an_old_path_run_delivers_nothing_into_a_file_opened_while_it_ran(base, r95):
+    s = r95.need("run")["s"]
+    run = done(s["run"], "the old-path Run in a Blender Scene with nothing open")
+    assert runs_spawned(run) and "--job" not in runs_spawned(run)[0]["argv"], "the old path started a job"
+    line = held_line(s["held"], "the old-path run")
+    b0 = ok(s["b_open"])["memory"]
+    d0, t0 = ok(s["b0_dump"])["dump"], run_texts(s["b0_panel"])
+    assert len(caches(b0)) == 1, "B shows no layer: this proves nothing"
+    assert ok(s["settle"])["exit"] is not None, "the old-path run never ended"
+    for when, dump, panel in (("while it ran", "b_held_dump", "b_held_panel"), ("after it ended", "b_dump", "b_panel")):
+        assert ok(s[dump])["dump"] == d0, f"B {when}: the frame or the evaluated mesh changed"
+        assert run_texts(s[panel]) == t0, f"B {when}: B's Run panel draws {run_texts(s[panel])}, before {t0}"
+    mem = ok(s["b_mem"])["memory"]
+    assert caches(mem) == caches(b0) and scene_of(mem, "Scene")["objects"] == scene_of(b0, "Scene")["objects"], \
+        "the old-path result was put into B"
+    assert s["b_sha"]["sha256"] == base["prep_b"], "B's bytes changed"
+    assert Path(line["path"]).is_dir() and (Path(line["path"]) / "results.json").is_file(), "the run folder is gone"
+
+
+# ruling 96: shared objects refuse the start, and a delivery onto objects that became shared
+
+
+@pytest.fixture(scope="module")
+def r96(base, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r96"), Box()
+
+    def run():
+        base.need("prep_b")
+        shown = base["files"] / "R96 shows a layer.blend"
+        shutil.copyfile(base["B"], shown)
+        plain_a = copy_of(base, "R96 held.blend")
+        h = hold(tmp, "copy")
+        runner_ = {"do": "run", "trajectory": str(base["motion"]), "runs_dir": str(tmp / "runs")}
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(shown)}), ("link", {"do": "link_copy"}),
+            ("l_before", {"do": "memory"}), ("l_run", dict(runner_)), ("l_after", {"do": "memory"}),
+            ("l_end", {"do": "settle", "ticks": 600}),  # a start the guard let through ends before the next case
+            ("reopen", {"do": "open_file", "filepath": str(shown)}),
+            ("share", {"do": "share_mesh", "object_id": O_T}),
+            ("s_before", {"do": "memory"}), ("s_run", dict(runner_)), ("s_after", {"do": "memory"}),
+            ("s_end", {"do": "settle", "ticks": 600}),
+            ("a_open", {"do": "open_file", "filepath": str(plain_a)}),
+            ("h_run", runner(base, tmp, "copy", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("h_link", {"do": "link_copy"}), ("h_before", {"do": "memory"}), ("h_dump0", {"do": "dump"}),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("h_after", {"do": "memory"}), ("h_dump", {"do": "dump"}), ("h_panel", {"do": "panel"}),
+            ("a_reload", {"do": "open_file", "filepath": str(plain_a)}), ("a_settle", {"do": "settle"}),
+            ("a_mem", {"do": "memory"})])
+        return {"a": plain_a, "s": s}
+
+    w.step("run", run)
+    return w
+
+
+@pytest.mark.parametrize("case", ["l", "s"])
+def test_C02_job_owner_r96_a_run_onto_shared_objects_is_refused_at_start_and_the_result_stays_shown(base, r96, case):
+    """l: a linked copy of the bound Scene; s: another object uses the tissue's mesh."""
+    s = r96.need("run")["s"]
+    ok(s["link"] if case == "l" else s["share"])
+    before = ok(s[f"{case}_before"])["memory"]
+    assert [m for m in caches(before) if m["show_viewport"]], "nothing shown before the Run: this proves nothing"
+    run = ok(s[f"{case}_run"])
+    assert not run["finished"], "a Run onto shared objects was not refused at its start"
+    assert "in progress" not in run["error"], f"refused for another reason (an earlier run still going): {run['error']}"
+    assert not runs_spawned(run), "a run process started"
+    assert caches(ok(s[f"{case}_after"])["memory"]) == caches(before), "the refused start changed the shown result"
+
+
+def test_C02_job_owner_r96_a_delivery_onto_objects_shared_during_the_run_is_refused_and_not_received(base, r96):
+    c = r96.need("run")
+    s = c["s"]
+    opened = ok(s["a_open"])["memory"]
+    req = check_request(started_job(s["h_run"], "Run in R96"), base, owner=c["a"],
+                        document_id=prop(opened, "Scene", "asrp_document_id"), binding_id=ref_of(opened)["binding_id"])
+    out = job_outcome(base, req, held_line(s["held"], "Run in R96"))
+    done(s["h_link"], "the linked copy made while the job was held")
+    check_record_complete(base, req, out)
+    before, after = ok(s["h_before"])["memory"], ok(s["h_after"])["memory"]
+    assert caches(after) == caches(before), f"a delivery onto shared objects changed the Scene: {caches(after)}"
+    assert ok(s["h_dump"])["dump"] == ok(s["h_dump0"])["dump"]
+    assert not success_texts(run_texts(s["h_panel"])), run_texts(s["h_panel"])
+    # the copy is gone with the reload (the file never held it): the job was not received, so it is delivered now
+    plays(ok(s["a_mem"])["memory"], out["H"], "R96 reloaded without the copy")
+
+
+# ruling 97: which job is delivered
+
+
+@pytest.fixture(scope="module")
+def r97a(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r97a"), Box()
+
+    def run():
+        src = source_run(base, main)
+        a = copy_of(base, "R97a.blend")
+        h1, h2 = hold(tmp, "first"), hold(tmp, "second")
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("run1", runner(base, tmp, "first", h1)), ("held1", {"do": "wait_hold", "dir": h1["dir"]}),
+            ("release1", {"do": "release", "dir": h1["dir"]}), ("settle1", {"do": "settle", "dir": h1["dir"]}),
+            ("old", plant_step(base, src, tmp / "older job", future=True)),
+            ("run2", runner(base, tmp, "second", h2)), ("held2", {"do": "wait_hold", "dir": h2["dir"]}),
+            ("release2", {"do": "release", "dir": h2["dir"]}), ("settle2", {"do": "settle", "dir": h2["dir"]}),
+            ("mem", {"do": "memory"})])
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r97_the_child_delivers_its_own_job_not_a_newer_dated_older_job(base, r97a):
+    s = r97a.need("run")["s"]
+    old = ok(s["old"])
+    assert Path(old["run_dir"], "results.json").stat().st_mtime > time.time(), "the older job is not dated ahead"
+    second = held_line(s["held2"], "the second Run")
+    assert ok(s["settle2"])["exit"] is not None
+    H2 = sha((Path(second["path"]) / "results.json").read_bytes())
+    assert old["H"] != H2
+    plays(ok(s["mem"])["memory"], H2, "after the second job's child ended")
+
+
+@pytest.fixture(scope="module")
+def r97b(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r97b"), Box()
+
+    def run():
+        src = source_run(base, main)
+        two, one = copy_of(base, "R97b two waiting.blend"), copy_of(base, "R97b one waiting.blend")
+        s = run_blender(tmp / "p", [
+            ("open2", {"do": "open_file", "filepath": str(two)}),
+            ("j1", plant_step(base, src, tmp / "two_1")), ("j2", plant_step(base, src, tmp / "two_2", future=True)),
+            ("load2", {"do": "open_file", "filepath": str(two)}), ("settle2", {"do": "settle"}),
+            ("mem2", {"do": "memory"}), ("panel2", {"do": "panel"}),
+            ("open1", {"do": "open_file", "filepath": str(one)}),
+            ("j3", plant_step(base, src, tmp / "one_1")),
+            ("load1", {"do": "open_file", "filepath": str(one)}), ("settle1", {"do": "settle"}),
+            ("mem1", {"do": "memory"})])
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r97_two_finished_unreceived_jobs_at_load_deliver_none_and_say_two_wait(base, r97b):
+    s = r97b.need("run")["s"]
+    ok(s["j1"]), ok(s["j2"])
+    assert caches(ok(s["mem2"])["memory"]) == [], "a job was delivered although two finished runs wait"
+    assert waiting_text(s["panel2"], 2), f"no 'two runs wait' with Load run folder: {run_texts(s['panel2'])}"
+
+
+def test_C02_job_owner_r97_exactly_one_finished_unreceived_job_at_load_is_delivered(base, r97b):
+    s = r97b.need("run")["s"]
+    plays(ok(s["mem1"])["memory"], ok(s["j3"])["H"], "one finished job waiting at load")
+
+
+@pytest.fixture(scope="module")
+def r97c(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r97c"), Box()
+
+    def run():
+        src = source_run(base, main)
+        n = base["files"] / "R97c first saved.blend"
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open", "store": str(base["store"]), "revision": base["R"], "store_id": base["U"]}),
+            ("first", {"do": "save", "how": "as", "filepath": str(n)}),
+            ("j_path", plant_step(base, src, tmp / "under the path")),
+            ("j_none", plant_step(base, src, tmp / "under the unnamed starter", owner="none")),
+            ("load", {"do": "open_file", "filepath": str(n)}), ("settle", {"do": "settle"}),
+            ("mem", {"do": "memory"}), ("panel", {"do": "panel"})])
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r97_a_first_saved_file_makes_one_choice_over_its_path_and_the_unnamed_starter(base, r97c):
+    s = r97c.need("run")["s"]
+    done(s["first"], "the first save")
+    assert ok(s["j_none"])["request"]["owner_file"] is None and ok(s["j_path"])["request"]["owner_file"]
+    assert caches(ok(s["mem"])["memory"]) == [], f"delivered with two waiting: {receipt_hs(s['mem']['memory'])}"
+    assert waiting_text(s["panel"], 2), run_texts(s["panel"])
+
+
+@pytest.fixture(scope="module")
+def r97d(base, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r97d"), Box()
+
+    def run():
+        a = copy_of(base, "R97d.blend")
+        h = hold(tmp, "moved")
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("run", runner(base, tmp, "moved", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("change", {"do": "set_prop", "name": "asrp_document_id", "value": str(uuid.uuid4())}),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("mem", {"do": "memory"})])
+        return {"a": a, "s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r97_the_query_at_child_end_carries_the_sealed_identity_and_delivers_nothing_if_it_moved(base, r97d):
+    c = r97d.need("run")
+    s = c["s"]
+    opened = ok(s["open"])["memory"]
+    req = check_request(started_job(s["run"], "Run in R97d"), base, owner=c["a"],
+                        document_id=prop(opened, "Scene", "asrp_document_id"), binding_id=ref_of(opened)["binding_id"])
+    ok(s["change"])
+    assert ok(s["settle"])["exit"] is not None
+    queries = _jobs_lists(s["settle"]["spawned_during"])
+    assert queries, "no jobs list when the child ended"
+    for q in queries:
+        assert (flag(q, "--document"), flag(q, "--binding"), flag(q, "--owner-file"), flag(q, "--expect-store-id")) == \
+            (req["document_id"], req["binding_id"], req["owner_file"], base["U"]), q
+        assert real(flag(q, "--store")) == real(base["store"]), q
+    assert caches(ok(s["mem"])["memory"]) == [], "delivered into a Scene whose document changed during the run"
+
+
+# ruling 98: what "received" means
+
+
+R98_COUNT = 65  # more than the 64 the first implementation kept
+
+
+@pytest.fixture(scope="module")
+def r98_many(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r98_many"), Box()
+
+    def run():
+        src = source_run(base, main)
+        a = copy_of(base, "R98 many.blend")
+        steps = [("open", {"do": "open_file", "filepath": str(a)})]
+        for k in range(R98_COUNT):
+            steps += [(f"plant{k}", plant_step(base, src, tmp / f"job{k:03d}")),
+                      (f"load{k}", {"do": "open_file", "filepath": str(a)}), (f"settle{k}", {"do": "settle", "ticks": 5}),
+                      (f"save{k}", {"do": "save", "how": "save"})]
+        steps += [("final", {"do": "open_file", "filepath": str(a)}), ("final_settle", {"do": "settle"}),
+                  ("final_mem", {"do": "memory"})]
+        return {"s": run_blender(tmp / "p", steps)}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r98_more_than_64_received_jobs_are_all_kept(base, r98_many):
+    s = r98_many.need("run")["s"]
+    for k in (0, R98_COUNT - 1):
+        plays(saved_ok(s[f"save{k}"], f"save {k}"), ok(s[f"plant{k}"])["H"], f"after receiving job {k}")
+    plays(ok(s["final_mem"])["memory"], ok(s[f"plant{R98_COUNT - 1}"])["H"],
+          f"reopened after {R98_COUNT} received jobs (an early one came back)")
+
+
+@pytest.fixture(scope="module")
+def r98(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r98"), Box()
+
+    def run():
+        src = source_run(base, main)
+        a = copy_of(base, "R98.blend")
+        x, z = str(uuid.uuid4()), str(uuid.uuid4())
+        jobs = base["store"] / "jobs"
+        aside = tmp / f"{x}.json.aside"
+        load = {"do": "open_file", "filepath": str(a)}
+        npy = str(tmp / "job z" / "physics" / "display.npy")
+        s = run_blender(tmp / "p", [
+            ("open", dict(load)),
+            ("x", plant_step(base, src, tmp / "job x", job_id=x)), ("lx", dict(load)), ("sx", {"do": "settle"}),
+            ("mx", {"do": "memory"}),
+            ("lx2", dict(load)), ("sx2", {"do": "settle"}), ("mx2", {"do": "memory"}),  # reopened unsaved: claims again
+            ("save_x", {"do": "save", "how": "save"}),
+            ("y", plant_step(base, src, tmp / "job y")), ("ly", dict(load)), ("sy", {"do": "settle"}),
+            ("save_y", {"do": "save", "how": "save"}),
+            ("hide_x", {"do": "rename", "src": str(jobs / f"{x}.json"), "dst": str(aside)}),
+            ("lgone", dict(load)), ("sgone", {"do": "settle"}), ("save_gone", {"do": "save", "how": "save"}),
+            ("back_x", {"do": "rename", "src": str(aside), "dst": str(jobs / f"{x}.json")}),
+            ("lback", dict(load)), ("sback", {"do": "settle"}), ("mback", {"do": "memory"}),
+            ("save_back", {"do": "save", "how": "save"}),
+            ("z", plant_step(base, src, tmp / "job z", job_id=z)), ("flip", {"do": "flip_file", "path": npy}),
+            ("lz", dict(load)), ("sz", {"do": "settle"}), ("mz", {"do": "memory"}),
+            ("save_z", {"do": "save", "how": "save"}),
+            ("unflip", {"do": "flip_file", "path": npy}),
+            ("lz2", dict(load)), ("sz2", {"do": "settle"}), ("mz2", {"do": "memory"})])
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r98_a_file_reopened_unsaved_after_a_claim_claims_again_once(base, r98):
+    s = r98.need("run")["s"]
+    H = ok(s["x"])["H"]
+    first, again = ok(s["mx"])["memory"], ok(s["mx2"])["memory"]
+    plays(first, H, "after the claim")
+    plays(again, H, "reopened without a save")
+    assert scene_of(again, "Scene")["objects"] == scene_of(first, "Scene")["objects"], "a second object appeared"
+
+
+def test_C02_job_owner_r98_an_id_whose_record_left_the_mailbox_is_dropped_at_the_next_listing(base, r98):
+    s = r98.need("run")["s"]
+    ok(s["hide_x"]), ok(s["back_x"])
+    plays(ok(s["mback"])["memory"], ok(s["x"])["H"], "x's record came back after a listing without it")
+
+
+def test_C02_job_owner_r98_a_job_whose_attach_was_refused_is_not_received(base, r98):
+    s = r98.need("run")["s"]
+    shown_before = receipt_hs(ok(s["mback"])["memory"])
+    assert len(shown_before) == 1, shown_before
+    plays(ok(s["mz"])["memory"], shown_before[0], "while z's array was damaged (the result shown before stays)")
+    plays(ok(s["mz2"])["memory"], ok(s["z"])["H"], "z repaired: refused before, so not received, so delivered now")
+
+
+# ruling 99: "already shown" is what really plays
+
+
+@pytest.fixture(scope="module")
+def r99(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r99"), Box()
+
+    def run():
+        src = source_run(base, main)
+        a = copy_of(base, "R99.blend")
+        first, moved, req = tmp / "run here", tmp / "run moved", tmp / "request.json"
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("plant", plant_step(base, src, first, record=False, request_file=str(req))),
+            ("attach", {"do": "attach", "results": str(first), "object_id": O_T, "surface_id": F_T, "layer": LAYER}),
+            ("save", {"do": "save", "how": "save"}),
+            ("move", {"do": "rename", "src": str(first), "dst": str(moved)}),
+            ("record", {"do": "record", "store": str(base["store"]), "request_file": str(req), "run_dir": str(moved)}),
+            ("load", {"do": "open_file", "filepath": str(a)}), ("settle", {"do": "settle"}),
+            ("mem", {"do": "memory"}), ("panel", {"do": "panel"}),
+            ("frame", {"do": "frame", "frame": CHECK_FRAME}), ("dump", {"do": "dump"})])
+        return {"s": s, "moved": moved}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r99_a_stale_saved_hint_with_the_jobs_digest_is_really_attached_on_load(base, r99):
+    c = r99.need("run")
+    s = c["s"]
+    H = ok(s["plant"])["H"]
+    done(s["attach"], "the explicit attach of the run before the save")
+    ok(s["move"]), ok(s["record"])
+    mem = ok(s["mem"])["memory"]
+    if not [m for m in caches(mem) if m["show_viewport"] and m["file_sha256"]]:
+        assert not success_texts(run_texts(s["panel"])), f"'Complete' while no verified cache plays: {run_texts(s['panel'])}"
+    plays(mem, H, "loaded with a stale saved hint, the job's run fine in the mailbox")
+    array = np.load(c["moved"] / "physics" / "display.npy", allow_pickle=False)
+    assert tissue_f32_hex(ok(s["dump"])["dump"]) == array[CHECK_FRAME].astype("<f4").tobytes().hex(), "the cache does not play"
+
+
+# ruling 100: what the Run panel says, per Scene of the open file
+
+
+@pytest.fixture(scope="module")
+def r100(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r100"), Box()
+
+    def run():
+        src = source_run(base, main)
+        a = copy_of(base, "R100.blend")
+        dup = base["files"] / "R100 byte copy.blend"
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("x", plant_step(base, src, tmp / "job x")),
+            ("load", {"do": "open_file", "filepath": str(a)}), ("settle", {"do": "settle"}), ("p_claim", {"do": "panel"}),
+            ("save", {"do": "save", "how": "save"}),
+            ("copy", {"do": "copy_file", "src": str(a), "dst": str(dup)}),
+            ("dup", {"do": "open_file", "filepath": str(dup)}), ("dup_settle", {"do": "settle"}), ("p_dup", {"do": "panel"}),
+            ("back", {"do": "open_file", "filepath": str(a)}), ("back_settle", {"do": "settle"}),
+            ("unreg", {"do": "unregister"}), ("reg", {"do": "register"}), ("p_rereg", {"do": "panel"})])
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r100_a_byte_copy_and_a_re_registered_add_on_say_nothing_of_a_received_job(base, r100):
+    s = r100.need("run")["s"]
+    assert success_texts(run_texts(s["p_claim"])), f"no notice after the claim: this proves nothing {run_texts(s['p_claim'])}"
+    assert not success_texts(run_texts(s["p_dup"])), f"the byte copy speaks of A's job: {run_texts(s['p_dup'])}"
+    ok(s["unreg"]), ok(s["reg"])
+    assert not success_texts(run_texts(s["p_rereg"])), f"after unregister and register: {run_texts(s['p_rereg'])}"
+
+
+def test_C02_job_owner_r100_a_finished_job_of_another_revision_is_told_with_its_run_folder(base, edited):
+    c = edited.need("run")
+    p1 = c["p1"]
+    opened = ok(p1["open"])["memory"]
+    req = check_request(started_job(p1["run"], "Run in A7"), base, owner=c["a7"],
+                        document_id=prop(opened, "Scene", "asrp_document_id"), binding_id=ref_of(opened)["binding_id"])
+    out = job_outcome(base, req, held_line(p1["held"], "Run in A7"))
+    joined = " ".join(run_texts(p1["a_panel"]))
+    assert "A run of another revision ended." in joined, joined
+    assert out["run_dir"].name in joined and "Load run folder" in joined, joined
+
+
+def test_C02_job_owner_r100_the_list_is_asked_when_the_child_ends_with_a_failing_exit_and_delivers_nothing(
+        base, lost, cancelled):
+    for fixture, name in ((lost, "lost"), (cancelled, "cancelled")):
+        s = fixture.need("run")["s"]
+        req = started_job(s["run"], name)["request"]
+        ex = ok(s["settle"])["exit"]
+        assert ex is not None and ex["code"] != 0, ex
+        asked = [q for q in _jobs_lists(s["settle"]["spawned_during"]) if flag(q, "--document") == req["document_id"]]
+        assert asked, f"{name}: no jobs list when the child ended with exit {ex['code']}"
+        assert caches(ok(s["mem"])["memory"]) == [], f"{name}: something was delivered"
+
+
+@pytest.fixture(scope="module")
+def r100_unreadable(base, tmp_path_factory):
+    """Last in the file: two unreadable records go into the shared mailbox for one listing, then come out again."""
+    tmp, w = tmp_path_factory.mktemp("r100u"), Box()
+
+    def run():
+        a = copy_of(base, "R100 unreadable.blend")
+        bad = [base["store"] / "jobs" / f"{uuid.uuid4()}.json" for _ in range(2)]
+        try:
+            s = run_blender(tmp / "p", [
+                ("open", {"do": "open_file", "filepath": str(a)}), ("settle0", {"do": "settle"}), ("p0", {"do": "panel"}),
+                *[(f"bad{i}", {"do": "write_file", "path": str(p), "text": "not a job record"}) for i, p in enumerate(bad)],
+                ("load", {"do": "open_file", "filepath": str(a)}), ("settle", {"do": "settle"}), ("p1", {"do": "panel"})])
+        finally:
+            for p in bad:
+                p.unlink(missing_ok=True)
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r100_unreadable_records_are_told_as_a_count(base, r100_unreadable):
+    s = r100_unreadable.need("run")["s"]
+    new = [t for t in run_texts(s["p1"]) if t not in run_texts(s["p0"])]
+    assert [t for t in new if re.search(r"\b2\b", t)], f"no count of the 2 unreadable records: {run_texts(s['p1'])}"

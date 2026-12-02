@@ -34,6 +34,14 @@ Blender). Steps:
                                                       stopping early when it returns None
     {"do": "wait_file", "path"} / {"do": "touch", "path"}   call the timer function until a file exists / create one
     {"do": "flip", "from_hold", "rel"}                flip the last byte of <run folder of the held command>/<rel>
+    {"do": "plant", "store", "source", "dest", "owner"?, "job_id"?, "future"?, "record"?, "request_file"?}
+                                                      a finished job of the current Scene (c02_job_hold.plant_job)
+    {"do": "record", "store", "request_file", "run_dir"}   its complete record, naming run_dir
+    {"do": "rename" | "flip_file" | "write_file" | "copy_file", ...}   plain file operations
+    {"do": "link_copy"} / {"do": "share_mesh", "object_id"} / {"do": "remove_scene", "name"}   Blender's linked copy
+                                                      of the Scene / another object using a marked mesh / remove a Scene
+    {"do": "set_prop", "name", "value"} / {"do": "unregister"} / {"do": "register"}
+    A "run" step's "hold" may be {"fail_start": true}: the run command's process cannot be created (FileNotFoundError).
     {"do": "set", "owner_id", "field", "value"}       the Physics setup's edit control of that parameter (as ticket
                                                       013's tests find it), then
     {"do": "apply"}                                   bpy.ops.asrp.apply_edits()                          (ticket 013)
@@ -121,6 +129,7 @@ HELD: set = set()  # hold folders a run command was actually started under; wait
 
 
 sys.path.insert(0, str(REPO / "tests"))
+import c02_job_hold as hold_tools  # noqa: E402
 from c02_job_hold import command_index  # noqa: E402  the one rule for where the core's command word is
 
 
@@ -135,8 +144,13 @@ class Watched(_REAL_POPEN):
         rec = {"argv": argv, "run": c is not None and argv[c] == "run", "held": None}
         if rec["run"]:
             job = _arg_after(argv, "--job")
+            rec["job_file"] = job
             if job and job != "-" and Path(job).is_file():
                 rec["request_text"] = Path(job).read_bytes().decode("utf-8", "replace")
+            if HOLD["armed"] and HOLD["armed"].get("fail_start"):  # the process cannot be started (as a missing uv)
+                HOLD["armed"] = None
+                SPAWNED.append(rec)
+                raise FileNotFoundError(2, "stand-in: the run command cannot be started")
             if HOLD["armed"]:
                 hold, HOLD["armed"] = HOLD["armed"], None
                 rec["held"] = hold["dir"]
@@ -391,6 +405,34 @@ def settle(step: dict) -> dict:
     return out
 
 
+def scene_value(scene, name):
+    if name in scene.keys():
+        return plain(scene[name])
+    value = getattr(scene, name, None)
+    return value if value not in ("", None) else None
+
+
+def plant(step: dict) -> dict:
+    """A finished job of the CURRENT Blender Scene (its document, binding, U, R; owner the open file's resolved path, or
+    null with "owner": "none"), built from a real run folder by tests/c02_job_hold.plant_job."""
+    import uuid
+
+    scene = bpy.context.scene
+    ref = json.loads(scene_value(scene, "asrp_ref"))
+    source = Path(step["source"])
+    owner = None if step.get("owner") == "none" else os.path.realpath(bpy.data.filepath)
+    request = {"job_id": step.get("job_id") or str(uuid.uuid4()), "document_id": scene_value(scene, "asrp_document_id"),
+               "owner_file": owner, "binding_id": ref["binding_id"], "store_id": ref["store_id"],
+               "revision": step.get("revision") or ref["revision"], "session_id": None, "parent_state_id": None,
+               "trajectory_sha256": hold_tools.sha((source / "trajectory.json").read_bytes()), "target": "files"}
+    out = hold_tools.plant_job(Path(step["store"]), source, Path(step["dest"]), request, future=bool(step.get("future")),
+                               record=step.get("record", True))
+    if step.get("request_file"):
+        Path(step["request_file"]).write_text(json.dumps(request), encoding="utf-8")
+    out["request"] = request
+    return out
+
+
 def run_step(step: dict) -> dict:
     sc = bpy.context.scene
     sc.asrp_trajectory_path = step["trajectory"]
@@ -481,6 +523,58 @@ def run(step: dict) -> dict:
         data[-1] ^= 0x01
         target.write_bytes(bytes(data))
         return {"flipped": str(target)}
+    if do == "plant":
+        return plant(step)
+    if do == "record":  # a complete record naming a run folder planted earlier (moved: "run_dir")
+        req = json.loads(Path(step["request_file"]).read_text(encoding="utf-8"))
+        data = (Path(step["run_dir"]) / "results.json").read_bytes()
+        return {"record": str(hold_tools.write_record(Path(step["store"]), req, Path(step["run_dir"]),
+                                                       hold_tools.sha(data)))}
+    if do == "rename":
+        os.replace(step["src"], step["dst"])
+        return {}
+    if do == "flip_file":
+        target = Path(step["path"])
+        data = bytearray(target.read_bytes())
+        data[-1] ^= 0x01
+        target.write_bytes(bytes(data))
+        return {}
+    if do == "write_file":
+        Path(step["path"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(step["path"]).write_bytes(step["text"].encode("utf-8"))
+        return {}
+    if do == "copy_file":
+        import shutil
+        shutil.copyfile(step["src"], step["dst"])
+        return {}
+    if do == "link_copy":  # Blender's own linked copy of the current Scene; the window goes back to the original
+        original = bpy.context.window.scene
+        out = press(lambda: bpy.ops.scene.new(type="LINK_COPY"))
+        out["copy"] = bpy.context.window.scene.name
+        bpy.context.window.scene = original
+        return out
+    if do == "share_mesh":  # another object in the Scene that uses the mesh of the object marked object_id
+        scene = bpy.context.scene
+        [obj] = [o for o in scene.objects if o.type == "MESH" and o.data.get("asrp_object_id") == step["object_id"]]
+        other = bpy.data.objects.new("shares " + obj.name, obj.data)
+        scene.collection.objects.link(other)
+        return {"object": other.name, "users": obj.data.users}
+    if do == "remove_scene":
+        bpy.data.scenes.remove(bpy.data.scenes[step["name"]])
+        return {}
+    if do == "set_prop":  # a Scene property, custom or bpy.props-defined
+        scene = bpy.context.scene
+        if step["name"] in scene.keys():
+            scene[step["name"]] = step["value"]
+        else:
+            setattr(scene, step["name"], step["value"])
+        return {}
+    if do == "unregister":
+        asrp_blender.unregister()
+        return {}
+    if do == "register":
+        asrp_blender.register()
+        return {}
     if do == "set":
         return set_control(step)
     if do == "apply":

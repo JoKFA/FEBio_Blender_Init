@@ -51,6 +51,60 @@ def command_index(argv: list) -> int | None:
     return None
 
 
+def canonical(value) -> bytes:
+    """C of spec section 1."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def sha(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def run_hint(store: Path, run_dir: Path) -> str:
+    """Spec 7: relative to the store on the store's drive, an absolute path otherwise."""
+    store, run_dir = Path(os.path.realpath(store)), Path(os.path.realpath(run_dir))
+    if store.drive.lower() != run_dir.drive.lower():
+        return str(run_dir)
+    return Path(os.path.relpath(run_dir, store)).as_posix()
+
+
+def write_record(store: Path, request: dict, run_dir: Path, results_sha256: str) -> Path:
+    """A complete job record in the format of spec 7 (S/jobs/<job_id>.json), naming `run_dir`."""
+    path = Path(store) / "jobs" / f"{request['job_id']}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(canonical({"format": "asrp-job/1", "request": request, "status": "complete",
+                                "run_hint": run_hint(store, run_dir), "results_sha256": results_sha256,
+                                "diagnostic": None}))
+    return path
+
+
+def plant_job(store, source_run, dest, request: dict, future: bool = False, record: bool = True) -> dict:
+    """A finished job built faithfully from a real job's run folder (as tests/test_c02_job_mailbox.py plants one): the folder
+    copied to `dest`, its job-binding.json rewritten for `request` (request_sha256 = SHA-256 of C(request), spec 7), the
+    manifest's evidence entry for it re-digested, results.json written in C; then, with `record`, the complete record. With
+    `future`, results.json gets a file time one day ahead (a time that must decide nothing, ruling 97). The motion bytes stay
+    the source run's, so request["trajectory_sha256"] must be theirs."""
+    import shutil
+
+    dest = Path(dest)
+    shutil.copytree(source_run, dest)
+    jb = canonical({"format": "asrp-run-job/1", "job_id": request["job_id"], "request_sha256": sha(canonical(request))})
+    (dest / "job-binding.json").write_bytes(jb)
+    manifest = json.loads((dest / "results.json").read_bytes())
+    manifest["evidence"] = [dict(f, bytes=len(jb), sha256=sha(jb)) if f["path"] == "job-binding.json" else f
+                            for f in manifest["evidence"]]
+    data = canonical(manifest)
+    (dest / "results.json").write_bytes(data)
+    if future:
+        later = time.time() + 86400
+        os.utime(dest / "results.json", (later, later))
+    if record:
+        write_record(store, request, dest, sha(data))
+    return {"run_dir": str(dest), "H": sha(data), "job_id": request["job_id"]}
+
+
 def put(folder: Path, name: str, value) -> None:
     tmp = folder / (name + ".tmp")
     tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
