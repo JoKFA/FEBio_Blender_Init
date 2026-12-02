@@ -385,10 +385,10 @@ def write_job(tmp: Path, body: dict) -> tuple[Path, Path]:
     return job, result
 
 
-def run_blender(tmp: Path, steps: list[dict]) -> list[dict]:
+def run_blender(tmp: Path, steps: list[dict], env: dict | None = None) -> list[dict]:
     job, result = write_job(tmp, {"mode": "steps", "steps": steps})
     done_ = subprocess.run(blender_argv(job), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=1800, cwd=tmp, env=child_env(tmp))
+                           timeout=1800, cwd=tmp, env=child_env(tmp, env))
     assert done_.returncode == 0 and result.is_file(), done_.stdout[-4000:] + done_.stderr[-4000:]
     out = json.loads(result.read_text(encoding="utf-8"))["steps"]
     assert len(out) == len(steps)
@@ -1707,3 +1707,113 @@ def test_a_store_that_does_not_verify_is_offered_locate_and_a_good_copy_binds(un
     assert again["enabled"] and again["row2"] == PLAYS, f"{case}: the reopened file does not play: {again}"
     assert unverified["bad_after"] == unverified["bad_before"], f"{case}: the folder that did not verify was changed"
     assert unverified["good_after"] == unverified["good_before"], f"{case}: the good copy was changed"
+
+
+# --- ruling 91: a check that could not run is not "did not verify"; any attach ends a kept selection ---------------
+
+
+@pytest.fixture(scope="module")
+def unchecked(archive, tmp_path_factory) -> dict:
+    """A good store at the saved place, but the core cannot be started: the Blender child gets ASRP_PROJECT naming a
+    folder that does not exist. Reopen A: look; Locate the same good store; look. Control: the same file in a child
+    with the real project."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_unchecked")
+    base = make_base(root / "base", archive)
+    store_before = snapshot(base["store"])
+    nowhere = root / "no project here"
+    out = run_blender(root / "s", [{"do": "open_file", "filepath": str(base["A"])}, *LOOK,
+                                   {"do": "locate", "store": str(base["store"])}, {"do": "controls"}, {"do": "panel"}],
+                      env={"ASRP_PROJECT": str(nowhere)})
+    control = run_blender(root / "control", [{"do": "open_file", "filepath": str(base["A"])}, {"do": "controls"},
+                                             {"do": "frame", "frame": 1}, {"do": "dump"}])
+    return {"base": base, "out": out, "control": control, "nowhere_exists": nowhere.exists(),
+            "store_before": store_before, "store_after": snapshot(base["store"])}
+
+
+def test_a_check_that_could_not_run_is_not_offered_locate(unchecked):
+    """Ruling 91: with the core unstartable (no project folder), the Scene is not bound (no edit fields, nothing
+    plays); the Open step says neither "did not verify" nor "is missing" and draws no Locate store; the File reference
+    panel says the scene could not be checked and why (the project); Locate with the same good store is refused as
+    "could not be checked", never as "not the scene store", and changes nothing. The same file with the real project
+    is restored (control)."""
+    out = unchecked["out"]
+    assert not unchecked["nowhere_exists"]
+    done(out[0], "File > Open of A")
+    panel0, mem0, ctl0, dump0, loc, ctl1, panel1 = out[1:8]
+    assert ok(ctl0)["controls"] == NO_FIELDS and not tissue(dump0)["enabled"], "bound although nothing was checked"
+    labels = [i["text"] for i in ok(panel0)["panel"]["panels"]["ASRP_PT_asset"]["items"] if i["what"] == "label"]
+    assert NOT_VERIFIED_LINE not in labels and MISSING_LINE not in labels, f"the Open step says {labels}"
+    assert not offered_in_open_step(panel0), f"Locate is offered: {offered_in_open_step(panel0)}"
+    ref_panel = ok(panel0)["panel"]["panels"].get("ASRP_PT_file_reference", {})
+    told = squash(" ".join(i["text"] for i in ref_panel.get("items", [])))
+    assert ref_panel.get("poll") and "couldnotbechecked" in told and "project" in told, (
+        f"the File reference panel does not say the scene could not be checked and why: {told!r}")
+    ok(loc)
+    assert not loc["finished"], "Locate store ran although the store could not be checked"
+    err = squash(loc["error"])
+    assert "notthescenestore" not in err and "couldnotbechecked" in err, f"the refusal says {loc['error']!r}"
+    assert loc["memory"]["scenes"] == ok(mem0)["memory"]["scenes"], "the refused Locate changed Scene properties"
+    assert ok(ctl1)["controls"] == NO_FIELDS and not offered_in_open_step(panel1)
+    assert unchecked["store_after"] == unchecked["store_before"]
+    control = unchecked["control"]
+    done(control[0], "File > Open of A with the real project")
+    assert ok(control[1])["controls"] != NO_FIELDS, "control: the Scene is not bound with the real project"
+    state = tissue(control[3])
+    assert state["enabled"] and state["row2"] == PLAYS, f"control: the saved layer does not play: {state}"
+
+
+def write_package(folder: Path) -> Path:
+    """An old stand-alone package (asrp-playback/1), written with json and struct only, with the fields
+    tests/c02_guard_support.py:bundle_package writes: the tissue's four rows, two frames, physics only."""
+    folder.mkdir(parents=True)
+    pb = {"format": "asrp-playback/1", "units": "mm", "fps": 24.0, "frame_count": len(PHYSICS), "node_ids": None,
+          "vertices": REST, "faces": FACES, "face_materials": [0] * len(FACES), "materials": ["tissue"],
+          "cache": "playback.pc2", "source": {"feb": "model.feb", "feb_sha256": "0" * 64, "surface": "tissue.obj"}}
+    (folder / "playback.pc2").write_bytes(pc2_bytes(PHYSICS))
+    (folder / "playback.json").write_bytes(json.dumps(pb, indent=1).encode("utf-8"))
+    return folder
+
+
+@pytest.fixture(scope="module")
+def kept_then_package(archive, tmp_path_factory) -> dict:
+    """The kept selection of ruling 88 (the saved result's run folder and cache gone at reopen, store fine), then a
+    package attached through Advanced > Load result; Save; read; reopened."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_package")
+    base = make_base(root / "base", archive)
+    package = write_package(root / "pkg")
+    entry = read_files(root / "r0", [base["A"]])[real(base["A"])]
+    [cache] = [c["resolved"] for o in entry["objects"] if o["marks"].get("asrp_object_id") == O_T for c in o["caches"]]
+    export = Path(cache).parent
+    assert real(export).startswith(real(root)) and real(export) != real(base["run"]), f"SET-UP: export folder {export}"
+    moves = [(base["run"].parent, base["run"].parent.with_name("run.away")), (export, export.with_name("export.away"))]
+    for src, dst in moves:
+        os.rename(src, dst)
+    try:
+        out = run_blender(root / "s", [
+            {"do": "open_file", "filepath": str(base["A"])}, {"do": "frame", "frame": 1}, {"do": "dump"},
+            {"do": "load_playback", "directory": str(package), "version": "physics"}, {"do": "memory"},
+            {"do": "save", "how": "save"}])
+        read = read_files(root / "r", [base["A"]])
+        reopen = run_blender(root / "reopen", [{"do": "open_file", "filepath": str(base["A"])}, {"do": "memory"}])
+    finally:
+        for src, dst in moves:
+            os.rename(dst, src)
+    return {"base": base, "out": out, "read": read, "reopen": reopen}
+
+
+def test_attaching_a_package_ends_the_kept_selection(kept_then_package):
+    """Ruling 91: a Scene keeping a saved selection it could not show (ruling 88) loses it with any attach: after a
+    package is loaded through Advanced > Load result, Save writes a selection that is not the old one, and a new
+    Blender reopening the file holds no old selection either."""
+    base, out = kept_then_package["base"], kept_then_package["out"]
+    old = base["refs"]["A"]["selection"]
+    done(out[0], "File > Open of A")
+    assert not tissue(out[2])["enabled"], "SET-UP: the saved result still plays although it is gone"
+    done(out[3], "Load result of a package (tickets 010, 011)")
+    done(out[5], "Save")
+    saved = file_ref(kept_then_package["read"][real(base["A"])])
+    assert saved["selection"] != old, f"the old selection was written back after a package was attached: {old}"
+    done(kept_then_package["reopen"][0], "File > Open of A")
+    assert mem_ref(ok(kept_then_package["reopen"][1])["memory"])["selection"] != old, "the old selection came back"

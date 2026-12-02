@@ -34,6 +34,8 @@ observed and the next step goes on whatever happened (an exception is recorded, 
     {"do": "copy_scene", "type", "name"}               bpy.ops.scene.new(type=) (Blender's own copy), renamed, the
                                                        current Scene set back
     {"do": "set_layer", "layer"}                       bpy.ops.asrp.set_layer(layer=): the Results panel's layer button
+    {"do": "load_playback", "directory", "version"}    bpy.ops.asrp.load_playback(directory=, version=): Advanced >
+                                                       Load result on a playback package folder
     {"do": "stage_running", "on"}                      asrp_blender.SESSION.state = "running" / "idle" (the add-on's run
                                                        session as its panels read it; no process is started)
     {"do": "sha", "path"}                              the sha256 of a file's bytes
@@ -491,6 +493,8 @@ def run(step: dict, asrp_blender) -> dict:
         new.name = step["name"]
         bpy.context.window.scene = source
         return {"scene": new.name}
+    if do == "load_playback":  # Advanced > Load result on a package folder (tickets 010, 011)
+        return press(lambda: bpy.ops.asrp.load_playback(directory=step["directory"], version=step["version"]))
     if do == "set_layer":
         return press(lambda: bpy.ops.asrp.set_layer(layer=step["layer"]))
     if do == "stage_running":  # the add-on's run session in the state its panels read as running (no process)
