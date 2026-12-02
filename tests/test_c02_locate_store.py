@@ -385,10 +385,10 @@ def write_job(tmp: Path, body: dict) -> tuple[Path, Path]:
     return job, result
 
 
-def run_blender(tmp: Path, steps: list[dict]) -> list[dict]:
+def run_blender(tmp: Path, steps: list[dict], env: dict | None = None) -> list[dict]:
     job, result = write_job(tmp, {"mode": "steps", "steps": steps})
     done_ = subprocess.run(blender_argv(job), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=1800, cwd=tmp, env=child_env(tmp))
+                           timeout=1800, cwd=tmp, env=child_env(tmp, env))
     assert done_.returncode == 0 and result.is_file(), done_.stdout[-4000:] + done_.stderr[-4000:]
     out = json.loads(result.read_text(encoding="utf-8"))["steps"]
     assert len(out) == len(steps)
@@ -1336,7 +1336,8 @@ def offered_in_open_step(panel_step: dict) -> list:
         for i in meta["items"]:
             if i["what"] == "op" and i.get("idname") == LOCATE_OP:
                 hits.append((name, "button"))
-            if i["what"] == "label" and "store" in i["text"].lower() and "missing" in i["text"].lower():
+            low = i["text"].lower()
+            if i["what"] == "label" and "store" in low and ("missing" in low or "did not verify" in low):
                 hits.append((name, i["text"]))
     return hits
 
@@ -1385,15 +1386,29 @@ def elsewhere(archive, tmp_path_factory) -> dict:
                                          {"do": "locate", "store": str(new)}, *LOOK])
            for key, f in files.items()}
     out["noref"] = run_blender(root / "noref", [*LOOK, {"do": "locate", "store": str(new)}, *LOOK])
+    # ruling 88 as amended: the same files with a store at the saved place that does not verify (one blob byte)
+    shutil.copytree(new, base["store"])
+    blob = base["store"] / "blobs" / sha((base["run"] / "tissue.obj").read_bytes())
+    data = bytearray(blob.read_bytes())
+    data[len(data) // 2] ^= 0x01
+    blob.write_bytes(bytes(data))
+    try:
+        for key, f in files.items():
+            out[f"{key}_bad_store"] = run_blender(root / f"{key}_bad", [{"do": "open_file", "filepath": str(f)}, *LOOK,
+                                                                         {"do": "locate", "store": str(new)}, *LOOK])
+    finally:
+        shutil.rmtree(base["store"])  # the damaged copy this test made at the saved place
     return {"base": base, "new": new, "new_before": new_before, "new_after": snapshot(new), "out": out}
 
 
-@pytest.mark.parametrize("case", ["docs", "damaged", "noref"])
+@pytest.mark.parametrize("case", ["docs", "damaged", "noref", "docs_bad_store", "damaged_bad_store"])
 def test_locate_does_not_apply_where_the_load_refused_for_another_reason(elsewhere, case):
-    """Ruling 88: Scenes that disagree on their document, a damaged reference, a Scene with no reference. The Open
-    step neither says the store is missing nor draws Locate store; Locate with the right store is refused and says
-    why; nothing is bound: no edit fields, no cache enabled, marks and rows as they were, every Scene property (the
-    asrp_ref included) as before, the File reference panel still says what is wrong, the store untouched."""
+    """Ruling 88: Scenes that disagree on their document, a damaged reference, a Scene with no reference; the first
+    two with the store missing, and again (*_bad_store) with a store at the saved place that does not verify (the
+    amendment of case (a) must not widen to them). The Open step neither says the store is missing or did not verify
+    nor draws Locate store; Locate with the right store is refused and says why; nothing is bound: no edit fields, no
+    cache enabled, marks and rows as they were, every Scene property (the asrp_ref included) as before, the File
+    reference panel still says what is wrong, the store untouched."""
     out = elsewhere["out"][case]
     first = 0 if case == "noref" else 1
     if case != "noref":
@@ -1402,7 +1417,8 @@ def test_locate_does_not_apply_where_the_load_refused_for_another_reason(elsewhe
     assert not offered_in_open_step(panel0), f"{case}: Locate is offered: {offered_in_open_step(panel0)}"
     ok(loc)
     assert not loc["finished"], f"{case}: Locate store accepted the store here"
-    assert any(w in loc["error"].lower() for w in REASON[case]), f"{case}: the refusal does not say why: {loc['error']!r}"
+    reason = REASON[case.removesuffix("_bad_store")]
+    assert any(w in loc["error"].lower() for w in reason), f"{case}: the refusal does not say why: {loc['error']!r}"
     assert loc["memory"]["scenes"] == ok(mem0)["memory"]["scenes"], f"{case}: Scene properties changed"
     assert ok(mem1)["memory"]["scenes"] == ok(mem0)["memory"]["scenes"]
     assert ok(ctl0)["controls"] == NO_FIELDS and ok(ctl1)["controls"] == NO_FIELDS, f"{case}: edit fields appeared"
@@ -1612,3 +1628,258 @@ def test_a_selection_that_could_not_be_shown_is_kept_by_save(result_kept):
         done(result_kept["s"][i][3], "Save")
         ref = file_ref(result_kept["r"][i][real(base["A"])])
         assert ref["selection"] == want, f"after save {i + 1} the selection is {ref['selection']}, saved was {want}"
+
+
+# --- ruling 88 (a) as amended: a store at the saved place that does not verify, a good copy elsewhere ---------------
+
+NOT_VERIFIED_LINE, MISSING_LINE = "The scene store did not verify.", "The scene store is missing."
+
+
+@pytest.fixture(scope="module", params=["blob_byte", "other_id"])
+def unverified(request, archive, tmp_path_factory) -> dict:
+    """A's store copied completely elsewhere (the good copy); then at the saved place either one blob byte changed
+    (same size) or another store (same bytes, another id). Reopen A: look; Locate the damaged folder itself; look;
+    Locate the good copy; look; Save; read by a second process; reopened in a new Blender."""
+    blender_exe()
+    root = tmp_path_factory.mktemp(f"c02_locate_unverified_{request.param}")
+    base = make_base(root / "base", archive)
+    good = root / "elsewhere" / "搬家 store"
+    shutil.copytree(base["store"], good)
+    if request.param == "blob_byte":
+        blob = base["store"] / "blobs" / sha((base["run"] / "tissue.obj").read_bytes())
+        data = bytearray(blob.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        blob.write_bytes(bytes(data))
+    else:
+        (base["store"] / "store.json").write_bytes(canonical({"format": "asrp-store/1", "store_id": str(uuid.uuid4())}))
+    bad_before, good_before = snapshot(base["store"]), snapshot(good)
+    out = run_blender(root / "s", [
+        {"do": "open_file", "filepath": str(base["A"])},  # 0
+        *LOOK,  # 1 2 3 4
+        {"do": "locate", "store": str(base["store"])},  # 5
+        {"do": "controls"}, {"do": "dump"},  # 6 7
+        {"do": "locate", "store": str(good)},  # 8
+        {"do": "controls"}, {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "panel"},  # 9 10 11 12
+        {"do": "save", "how": "save"}])  # 13
+    read = read_files(root / "r", [base["A"]])
+    reopen = run_blender(root / "reopen", [{"do": "open_file", "filepath": str(base["A"])}, {"do": "frame", "frame": 1},
+                                           {"do": "dump"}])
+    return {"case": request.param, "base": base, "good": good, "out": out, "read": read, "reopen": reopen,
+            "bad_before": bad_before, "bad_after": snapshot(base["store"]), "good_before": good_before,
+            "good_after": snapshot(good)}
+
+
+def test_a_store_that_does_not_verify_is_offered_locate_and_a_good_copy_binds(unverified):
+    """Ruling 88 (a) as amended: the store at the saved place does not verify (a blob byte / another store id). On
+    reopen the Scene is not bound (no fields, nothing plays); the Open step draws "The scene store did not verify."
+    (not "is missing") with Locate store and Open asset. Locate to that folder itself is refused and changes nothing.
+    Locate to the good copy binds (fields), restores the saved selection (the final layer plays, the selection and
+    U/R as saved), its hint leads to the copy; after Save a second process reads the hint to the copy and a new Blender
+    plays the layer again. Neither folder's bytes change."""
+    base, out, case = unverified["base"], unverified["out"], unverified["case"]
+    done(out[0], "File > Open of A")
+    assert ok(out[3])["controls"] == NO_FIELDS, f"{case}: the Scene is bound although its store did not verify"
+    assert not tissue(out[4])["enabled"], f"{case}: a cache plays although the store did not verify"
+    items = ok(out[1])["panel"]["panels"]["ASRP_PT_asset"]["items"]
+    labels = [i["text"] for i in items if i["what"] == "label"]
+    ops = {i["idname"]: i["enabled"] for i in items if i["what"] == "op"}
+    assert NOT_VERIFIED_LINE in labels and MISSING_LINE not in labels, f"{case}: the Open step says {labels}"
+    assert ops.get(LOCATE_OP) is True and ops.get("asrp.open_asset") is True, f"{case}: the Open step draws {ops}"
+    mem0 = ok(out[2])["memory"]
+    bad = ok(out[5])
+    assert not bad["finished"], f"{case}: Locate accepted the folder that did not verify"
+    assert bad["memory"]["scenes"] == mem0["scenes"], f"{case}: the refused Locate changed Scene properties"
+    assert ok(out[6])["controls"] == NO_FIELDS and objects_state(out[7]) == objects_state(out[4])
+    good = done(out[8], "Locate store to the good copy")
+    ref = mem_ref(good["memory"])
+    assert (ref["store_id"], ref["revision"]) == (base["U"], base["R"]), ref
+    assert resolve_hint(ref["store_hint"], base["A"]) == real(unverified["good"]), ref["store_hint"]
+    same_selection(ref["selection"], base["refs"]["A"]["selection"], base["A"], base["run"], f"{case} in memory")
+    assert ok(out[9])["controls"] != NO_FIELDS, f"{case}: Locate did not bind the view (no edit fields)"
+    state = tissue(out[11])
+    assert state["enabled"] and state["row2"] == PLAYS, f"{case}: the saved selection was not restored: {state}"
+    assert LOCATE_OP not in [i.get("idname") for i in ok(out[12])["panel"]["panels"]["ASRP_PT_asset"]["items"]]
+    done(out[13], "Save")
+    saved = file_ref(unverified["read"][real(base["A"])])
+    assert resolve_hint(saved["store_hint"], base["A"]) == real(unverified["good"]), saved["store_hint"]
+    done(unverified["reopen"][0], "File > Open of A")
+    again = tissue(unverified["reopen"][2])
+    assert again["enabled"] and again["row2"] == PLAYS, f"{case}: the reopened file does not play: {again}"
+    assert unverified["bad_after"] == unverified["bad_before"], f"{case}: the folder that did not verify was changed"
+    assert unverified["good_after"] == unverified["good_before"], f"{case}: the good copy was changed"
+
+
+# --- ruling 91: a check that could not run is not "did not verify"; any attach ends a kept selection ---------------
+
+
+@pytest.fixture(scope="module")
+def unchecked(archive, tmp_path_factory) -> dict:
+    """A good store at the saved place, but the core cannot be started: the Blender child gets ASRP_PROJECT naming a
+    folder that does not exist. Reopen A: look; Locate the same good store; look. Control: the same file in a child
+    with the real project."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_unchecked")
+    base = make_base(root / "base", archive)
+    store_before = snapshot(base["store"])
+    nowhere = root / "no project here"
+    out = run_blender(root / "s", [{"do": "open_file", "filepath": str(base["A"])}, *LOOK,
+                                   {"do": "locate", "store": str(base["store"])}, {"do": "controls"}, {"do": "panel"}],
+                      env={"ASRP_PROJECT": str(nowhere)})
+    control = run_blender(root / "control", [{"do": "open_file", "filepath": str(base["A"])}, {"do": "controls"},
+                                             {"do": "frame", "frame": 1}, {"do": "dump"}])
+    return {"base": base, "out": out, "control": control, "nowhere_exists": nowhere.exists(),
+            "store_before": store_before, "store_after": snapshot(base["store"])}
+
+
+def test_a_check_that_could_not_run_is_not_offered_locate(unchecked):
+    """Ruling 91: with the core unstartable (no project folder), the Scene is not bound (no edit fields, nothing
+    plays); the Open step says neither "did not verify" nor "is missing" and draws no Locate store; the File reference
+    panel says the scene could not be checked and why (the project); Locate with the same good store is refused as
+    "could not be checked", never as "not the scene store", and changes nothing. The same file with the real project
+    is restored (control)."""
+    out = unchecked["out"]
+    assert not unchecked["nowhere_exists"]
+    done(out[0], "File > Open of A")
+    panel0, mem0, ctl0, dump0, loc, ctl1, panel1 = out[1:8]
+    assert ok(ctl0)["controls"] == NO_FIELDS and not tissue(dump0)["enabled"], "bound although nothing was checked"
+    labels = [i["text"] for i in ok(panel0)["panel"]["panels"]["ASRP_PT_asset"]["items"] if i["what"] == "label"]
+    assert NOT_VERIFIED_LINE not in labels and MISSING_LINE not in labels, f"the Open step says {labels}"
+    assert not offered_in_open_step(panel0), f"Locate is offered: {offered_in_open_step(panel0)}"
+    ref_panel = ok(panel0)["panel"]["panels"].get("ASRP_PT_file_reference", {})
+    told = squash(" ".join(i["text"] for i in ref_panel.get("items", [])))
+    assert ref_panel.get("poll") and "couldnotbechecked" in told and "project" in told, (
+        f"the File reference panel does not say the scene could not be checked and why: {told!r}")
+    ok(loc)
+    assert not loc["finished"], "Locate store ran although the store could not be checked"
+    err = squash(loc["error"])
+    assert "notthescenestore" not in err and "couldnotbechecked" in err, f"the refusal says {loc['error']!r}"
+    assert loc["memory"]["scenes"] == ok(mem0)["memory"]["scenes"], "the refused Locate changed Scene properties"
+    assert ok(ctl1)["controls"] == NO_FIELDS and not offered_in_open_step(panel1)
+    assert unchecked["store_after"] == unchecked["store_before"]
+    control = unchecked["control"]
+    done(control[0], "File > Open of A with the real project")
+    assert ok(control[1])["controls"] != NO_FIELDS, "control: the Scene is not bound with the real project"
+    state = tissue(control[3])
+    assert state["enabled"] and state["row2"] == PLAYS, f"control: the saved layer does not play: {state}"
+
+
+def write_package(folder: Path) -> Path:
+    """An old stand-alone package (asrp-playback/1), written with json and struct only, with the fields
+    tests/c02_guard_support.py:bundle_package writes: the tissue's four rows, two frames, physics only."""
+    folder.mkdir(parents=True)
+    pb = {"format": "asrp-playback/1", "units": "mm", "fps": 24.0, "frame_count": len(PHYSICS), "node_ids": None,
+          "vertices": REST, "faces": FACES, "face_materials": [0] * len(FACES), "materials": ["tissue"],
+          "cache": "playback.pc2", "source": {"feb": "model.feb", "feb_sha256": "0" * 64, "surface": "tissue.obj"}}
+    (folder / "playback.pc2").write_bytes(pc2_bytes(PHYSICS))
+    (folder / "playback.json").write_bytes(json.dumps(pb, indent=1).encode("utf-8"))
+    return folder
+
+
+def hide_saved_result(base: dict, root: Path) -> list:
+    """Move the saved result's run folder and the cache exported from it out of the way (the store stays): at reopen
+    the saved selection cannot be shown (ruling 88's kept selection). Returns the moves, to undo them."""
+    entry = read_files(root / "r0", [base["A"]])[real(base["A"])]
+    [cache] = [c["resolved"] for o in entry["objects"] if o["marks"].get("asrp_object_id") == O_T for c in o["caches"]]
+    export = Path(cache).parent
+    assert real(export).startswith(real(root)) and real(export) != real(base["run"]), f"SET-UP: export folder {export}"
+    moves = [(base["run"].parent, base["run"].parent.with_name("run.away")), (export, export.with_name("export.away"))]
+    for src, dst in moves:
+        os.rename(src, dst)
+    return moves
+
+
+def undo_moves(moves: list) -> None:
+    for src, dst in moves:
+        os.rename(dst, src)
+
+
+PKG_OBJECT, PKG_SURFACE = "bundle.object", "bundle.surface"  # ruling 42: a package's own object and surface ids
+
+
+@pytest.fixture(scope="module")
+def kept_with_package(archive, tmp_path_factory) -> dict:
+    """The kept selection (saved result gone at reopen, store fine). Session 1: a package loaded through Advanced >
+    Load result; Save; read; reopened. Session 2 (on that saved file): the package loaded and attach_result on it
+    (ruling 74); Save; read; reopened."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_package")
+    base = make_base(root / "base", archive)
+    package = write_package(root / "pkg")
+    a = str(base["A"])
+    moves = hide_saved_result(base, root)
+    try:
+        s1 = run_blender(root / "s1", [
+            {"do": "open_file", "filepath": a}, {"do": "frame", "frame": 1}, {"do": "dump"},
+            {"do": "load_playback", "directory": str(package), "version": "physics"}, {"do": "save", "how": "save"}])
+        r1 = read_files(root / "r1", [base["A"]])
+        o1 = run_blender(root / "o1", [{"do": "open_file", "filepath": a}, {"do": "memory"}])
+        s2 = run_blender(root / "s2", [
+            {"do": "open_file", "filepath": a},
+            {"do": "load_playback", "directory": str(package), "version": "physics"},
+            {"do": "attach", "results": str(package), "object_id": PKG_OBJECT, "surface_id": PKG_SURFACE,
+             "layer": "physics"}, {"do": "save", "how": "save"}])
+        r2 = read_files(root / "r2", [base["A"]])
+        o2 = run_blender(root / "o2", [{"do": "open_file", "filepath": a}, {"do": "memory"}])
+    finally:
+        undo_moves(moves)
+    return {"base": base, "s1": s1, "r1": r1, "o1": o1, "s2": s2, "r2": r2, "o2": o2}
+
+
+def test_a_package_does_not_end_the_kept_selection(kept_with_package):
+    """Ruling 91 (corrected), rulings 42 and 59: a package shown on its own preview mesh is not part of the Scene's
+    binding, so neither Advanced > Load result of a package nor attach_result on it ends a kept selection: each Save
+    still writes the original selection, and a new Blender reopening the file holds it."""
+    k = kept_with_package
+    base, old = k["base"], k["base"]["refs"]["A"]["selection"]
+    done(k["s1"][0], "File > Open of A")
+    assert not tissue(k["s1"][2])["enabled"], "SET-UP: the saved result still plays although it is gone"
+    done(k["s1"][3], "Load result of a package (tickets 010, 011)")
+    done(k["s1"][4], "Save")
+    assert file_ref(k["r1"][real(base["A"])])["selection"] == old, "Load result of a package ended the kept selection"
+    assert mem_ref(ok(k["o1"][1])["memory"])["selection"] == old, "the reopened file lost the kept selection"
+    done(k["s2"][1], "Load result of a package")
+    done(k["s2"][2], "attach_result on the package (ruling 74)")
+    done(k["s2"][3], "Save")
+    assert file_ref(k["r2"][real(base["A"])])["selection"] == old, "attach_result on a package ended the kept selection"
+    assert mem_ref(ok(k["o2"][1])["memory"])["selection"] == old, "the reopened file lost the kept selection"
+
+
+FINAL_2 = [REST, [[0.0, -0.0, 3.5], [2.0, 0.0, 4.5], [1.0, 1.0, 7.0], [1.0, 2.0, 6.5]]]  # another run: row 2 at z = 7
+
+
+@pytest.fixture(scope="module")
+def kept_then_run(archive, tmp_path_factory) -> dict:
+    """The kept selection, then another valid run of the same scene (the run copied, its final layer other values,
+    resealed) attached to the tissue; Save; read."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_run2")
+    base = make_base(root / "base", archive)
+    run2 = root / "base" / "run2" / base["run"].name
+    shutil.copytree(base["run"], run2)
+    set_layer(run2, "final", FINAL_2)
+    reseal(run2)
+    a = str(base["A"])
+    moves = hide_saved_result(base, root)
+    try:
+        s1 = run_blender(root / "s1", [
+            {"do": "open_file", "filepath": a},
+            {"do": "attach", "results": str(run2), "object_id": O_T, "surface_id": F_T, "layer": LAYER},
+            {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "save", "how": "save"}])
+        r1 = read_files(root / "r1", [base["A"]])
+    finally:
+        undo_moves(moves)
+    return {"base": base, "run2": run2, "s1": s1, "r1": r1}
+
+
+def test_a_run_attached_to_the_tissue_replaces_the_kept_selection(kept_then_run):
+    """Ruling 91 (corrected): attaching another run's result to the tissue ends the kept selection: Save writes the
+    new run's selection (its results hint leads to that run, its digest differs), not the original."""
+    k = kept_then_run
+    base, old = k["base"], k["base"]["refs"]["A"]["selection"]
+    done(k["s1"][0], "File > Open of A")
+    done(k["s1"][1], "attach_result of another run (ticket 010)")
+    assert tissue(k["s1"][3])["row2"] == [f32(x) for x in FINAL_2[1][2]], "SET-UP: the other run does not play"
+    done(k["s1"][4], "Save")
+    sel = file_ref(k["r1"][real(base["A"])])["selection"]
+    assert isinstance(sel, dict) and sel["results_sha256"] != old["results_sha256"], f"Save wrote {sel}"
+    assert resolve_hint(sel["results_hint"], base["A"]) in {real(k["run2"]), real(k["run2"] / "results.json")}, sel
