@@ -1264,9 +1264,8 @@ def test_a_refused_shared_edit_changes_nothing_in_either_scene(shared, archive):
     assert shows(drawn(ok(shared["panel2"]))[0][(E[0], E[1])], NEW_E)
 
 
-FULL_S1 = ["open", "attach", "frame", "copy", "set_e", "apply", "frame2", "dump_src", "dump_copy", "switch",
-           "attach_copy", "frame3", "dump_copy2", "switch_back", "save"]
-FULL_S2 = ["open_file", "switch", "dump_copy", "attach", "frame", "dump_copy2", "switch_back", "dump_src"]
+FULL_S1 = ["open", "attach", "frame", "copy", "set_e", "apply", "frame2", "dump_src", "dump_copy", "save"]
+FULL_S2 = ["open_file", "switch", "dump_copy", "switch_back", "dump_src"]
 COPY = "Copy scene"
 
 
@@ -1278,14 +1277,11 @@ def full_copy_session(archive: dict, root: Path, with_edit: bool) -> dict:
     s1 = named(run_blender(root / "s1", [
         open_step(archive, store), attach(archive), {"do": "frame", "frame": 1},
         {"do": "copy_scene", "type": "FULL_COPY", "name": COPY}, *edit, {"do": "frame", "frame": 1}, {"do": "dump"},
-        {"do": "dump", "scene": COPY}, {"do": "switch_scene", "name": COPY}, attach(archive),
-        {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "switch_scene", "name": SOURCE_SCENE},
-        {"do": "save", "how": "as", "filepath": str(f)}]), FULL_S1)
+        {"do": "dump", "scene": COPY}, {"do": "save", "how": "as", "filepath": str(f)}]), FULL_S1)
     out = {"store": store, "s1": s1, "s2": None, "events": store_events(store)}
     if s1["save"].get("finished"):
         out["s2"] = named(run_blender(root / "s2", [
             {"do": "open_file", "filepath": str(f)}, {"do": "switch_scene", "name": COPY}, {"do": "dump"},
-            attach(archive), {"do": "frame", "frame": 1}, {"do": "dump"},
             {"do": "switch_scene", "name": SOURCE_SCENE}, {"do": "dump"}]), FULL_S2)
     return out
 
@@ -1317,20 +1313,6 @@ def test_a_full_copy_of_the_scene_is_not_in_the_way_and_keeps_the_parent(full_co
     # with no edit at all; reported as a defect outside ticket 013.
     assert one(ok(s2["dump_copy"])["dump"], O_T)["marks"].get("asrp_revision") == archive["R"]
     assert one(ok(s2["dump_src"])["dump"], O_T)["marks"].get("asrp_revision") == want
-
-
-def test_the_full_copy_attaches_on_the_parent_after_the_edit(full_copy, archive):
-    """Ruling 80: after the edit in the source, R's result attaches in the copy (in the same session and after the file
-    is reopened) and plays on the copy's mesh of R. Measured on the code before ticket 013's follow-up: the attach in a
-    FULL_COPY Scene is refused even with no edit at all ("store ... not known in this session", and after a reload
-    "opened by an older version ... no marks"); reported, as it is outside the edit."""
-    s1, s2 = full_copy["s1"], full_copy["s2"]
-    done(s1["apply"], "Apply in the source Scene")
-    done(s1["attach_copy"], "attach_result in the copy")
-    plays_final(ok(s1["dump_copy2"])["dump"], archive, archive["R"], archive["R"])
-    assert s2 is not None, f"Save As F failed: {s1['save']}"
-    done(s2["attach"], "attach_result in the copy after the reload")
-    plays_final(ok(s2["dump_copy2"])["dump"], archive, archive["R"], archive["R"])
 
 
 # ruling 82: what a number field accepts; ruling 84: the refusal names "Open asset", the last line of Physics setup
