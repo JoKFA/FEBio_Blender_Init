@@ -1123,3 +1123,149 @@ def test_C02_rev1_v6_a_scene_file_the_run_did_not_record_as_an_input_is_named(tw
     assert (root / "skull.obj").is_file()  # still on disk; only the record is gone
     err = refuse_case(root, tmp_path / "work", "invalid", None)
     assert "skull.obj" in json.dumps(err), err
+
+
+# --- revision 2: three defects found on real runs in the reviewer's second round ---------------------------
+
+
+def _add_bone(root: Path, name: str, mesh: str, data: bytes) -> None:
+    """Add a fixed bone to the archived scene with its own OBJ, recorded as an input (digest filled in by reseal)."""
+    (root / mesh).write_bytes(data)
+    edit_json(root, "scene.json", lambda d: d["bones"].append({
+        "name": name, "mesh": {"path": mesh, "sha256": sha(data)}, "source_obj": {"file": mesh, "sha256": "0"},
+        "mass_t": {"value": None, "source": "ours", "note": "test"}, "motion": "fixed"}))
+    edit_json(root, "provenance.json", lambda d: d["inputs"].update({mesh: {"sha256": "", "bytes": 0}}))
+
+
+def _wrong_rest_with_a_bone(two_layers: Path, root: Path, bone_name: str) -> Path:
+    """The tissue's own OBJ gets one face reversed; a bone carries the original tissue OBJ. playback.json still holds
+    the original faces, so it contradicts the tissue's rest whatever the bone is called."""
+    copy_run(two_layers, root)
+    original = (root / "tissue.obj").read_bytes()
+    _add_bone(root, bone_name, "bone_rest.obj", original)
+    lines = original.decode("utf-8").splitlines()
+    first = next(i for i, ln in enumerate(lines) if ln.startswith("f "))
+    lines[first] = "f " + " ".join(reversed(lines[first].split()[1:]))
+    changed = ("\n".join(lines) + "\n").encode("utf-8")
+    assert changed != original and len(changed) == len(original)
+    (root / "tissue.obj").write_bytes(changed)
+    edit_json(root, "scene.json", lambda d: d["soft_tissues"][0]["mesh"].update(sha256=sha(changed)))
+    reseal(root)
+    return root
+
+
+@pytest.mark.parametrize("bone_name", ["tissue_twin", "tissue"], ids=["different_name", "same_name_as_the_tissue"])
+def test_C02_rev2_d1_a_bone_named_like_the_tissue_does_not_lend_the_tissue_its_rest(two_layers, tmp_path, bone_name):
+    root = _wrong_rest_with_a_bone(two_layers, tmp_path / "run", bone_name)
+    assert read_json(root, "scene.json")["soft_tissues"][0]["name"] == "tissue"
+    err = refuse_case(root, tmp_path / "work", "invalid", "playback.json")
+    assert "faces" in str(err["at"]), err
+
+
+def test_C02_rev2_d1_control_a_bone_named_like_the_tissue_with_its_own_obj_reads(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    _add_bone(root, "tissue", "twin.obj", b"v 0.0 0.0 0.0\nv 2.0 0.0 0.0\nv 0.0 2.0 0.0\nf 1 2 3\n")
+    reseal(root)
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    check_run_manifest(m, root)
+    assert [s["object_id"] for s in m["surfaces"]] == [TISSUE, "bone.skull", "bone.plate", "bone.tissue"]
+    assert m["surfaces"][0]["rest"]["path"] == "tissue.obj" and m["surfaces"][3]["rest"]["path"] == "twin.obj"
+    assert tree(root) == before
+
+
+@pytest.fixture(scope="module")
+def two_spellings(tmp_path_factory) -> Path:
+    """A real run whose scene refers to one bone mesh as meshes/bone.obj and as meshes\\bone.obj."""
+    _need_febio()
+    root = tmp_path_factory.mktemp("c02_two_spellings")
+    scene, motion, _ = tb.lip_box(root / "box", landmarks=False)
+    (scene.parent / "meshes").mkdir()
+    shutil.copyfile(scene.parent / "skull.obj", scene.parent / "meshes" / "bone.obj")
+
+    def respell(d):
+        d["bones"][0]["mesh"]["path"] = "meshes/bone.obj"
+        d["bones"][1]["mesh"]["path"] = "meshes\\bone.obj"
+    edit_json(scene.parent, "scene.json", respell)
+    run_dir = real_run(scene, motion, root / "runs")
+    inputs = read_json(run_dir, "provenance.json")["inputs"]
+    assert inputs["meshes/bone.obj"] == inputs["meshes\\bone.obj"]  # the writer records both, with one record
+    return run_dir
+
+
+def test_C02_rev2_d2_one_input_written_two_ways_is_a_legitimate_run(two_spellings, tmp_path):
+    root = copy_run(two_spellings, tmp_path / "run")
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    assert tree(root) == before
+    paths = [f["path"] for f in m["evidence"]]
+    assert paths.count("meshes/bone.obj") == 1 and not any("\\" in p for p in paths), paths
+    closure = sorted({p.replace("\\", "/") for p in read_json(root, "provenance.json")["inputs"]}
+                     | set(read_json(root, "provenance.json")["outputs"]) | {"provenance.json"})
+    assert m["evidence"] == [file_entry(root, p) for p in closure]
+    assert m["scene"]["revision"] == revision(root)
+    # the revision an import gives for the same folder (import into a store of its own, on another copy)
+    other = copy_run(two_spellings, tmp_path / "import_copy")
+    proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "scene", "import-v1", str(other), "--store",
+                           str(tmp_path / "store")], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=600)
+    assert proc.returncode == 0, said(proc)
+    assert json.loads(proc.stdout)["revision"] == m["scene"]["revision"]
+
+
+def test_C02_rev2_d2_two_spellings_of_an_input_with_different_records_are_refused(two_spellings, tmp_path):
+    root = copy_run(two_spellings, tmp_path / "run")
+    edit_json(root, "provenance.json", lambda d: d["inputs"]["meshes\\bone.obj"].update(
+        bytes=d["inputs"]["meshes\\bone.obj"]["bytes"] + 1))
+    refuse_case(root, tmp_path / "work", {"invalid", "digest_mismatch"}, ("provenance.json", "meshes"))
+
+
+def test_C02_rev2_d2_one_output_under_a_second_spelling_is_still_refused(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "provenance.json", lambda d: d["outputs"].update({"Physics/display.json":
+                                                                      d["outputs"]["physics/display.json"]}))
+    refuse_case(root, tmp_path / "work", "invalid", "provenance.json")
+
+
+HUGE = "1" + "0" * 400  # an integer no binary64 can hold
+
+
+@pytest.fixture(scope="module")
+def unused_huge_field(tmp_path_factory) -> Path:
+    """A real run from a motion file with an extra top-level field holding HUGE; the writer ignores it."""
+    _need_febio()
+    root = tmp_path_factory.mktemp("c02_unused_field")
+    scene, motion, _ = tb.lip_box(root / "box", landmarks=False)
+    text = motion.read_text(encoding="utf-8")
+    assert text.lstrip().startswith("{")
+    motion.write_text(text.replace("{", '{\n  "lab_counter": ' + HUGE + ",", 1), encoding="utf-8", newline="\n")
+    return real_run(scene, motion, root / "runs")
+
+
+def test_C02_rev2_d3_a_huge_number_in_a_field_the_reader_does_not_use_reads(unused_huge_field, tmp_path):
+    root = copy_run(unused_huge_field, tmp_path / "run")
+    assert HUGE in (root / "trajectory.json").read_text(encoding="utf-8")  # the run kept it
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    check_run_manifest(m, root)
+    assert tree(root) == before
+
+
+def _huge_at(root: Path, change) -> None:
+    sentinel = 987654.125
+    edit_json(root, "trajectory.json", lambda d: change(d, sentinel))
+    text = (root / "trajectory.json").read_text(encoding="utf-8")
+    assert text.count("987654.125") == 1
+    (root / "trajectory.json").write_text(text.replace("987654.125", HUGE), encoding="utf-8", newline="\n")
+
+
+@pytest.mark.parametrize("field", ["fps", "driver_matrix", "landmark_translation"])
+def test_C02_rev2_d3_a_huge_number_in_a_field_the_reader_uses_is_refused(two_layers, tmp_path, field):
+    root = copy_run(two_layers, tmp_path / "run")
+    _huge_at(root, {
+        "fps": lambda d, s: d.update(fps=s),
+        "driver_matrix": lambda d, s: d["drivers"]["plate_drive"][4].__setitem__(3, s),
+        "landmark_translation": lambda d, s: d["landmarks"]["translations_mm"][2][1].__setitem__(2, s),
+    }[field])
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "trajectory.json")
