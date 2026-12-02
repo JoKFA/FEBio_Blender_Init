@@ -994,7 +994,8 @@ REFUSALS = {
                          lambda s, e, x: (e["expected"], e["actual"]) == x and x[0] in json.dumps(e["at"])),
     "missing_store": (lambda s: bound_args(s["R"], s["motion"], s["tmp"] / "no store", s["U"], s["runs"]), 1,
                       "missing", None, lambda s, e, x: not (s["tmp"] / "no store").exists()),
-    "revision_without_store": (lambda s: ["run", s["R"], s["motion"], "--runs-dir", s["runs"]], 2, "usage", None,
+    # ruling H: no --store and no --expect-store-id, so the old text form (code None), not a JSON object
+    "revision_without_store": (lambda s: ["run", s["R"], s["motion"], "--runs-dir", s["runs"]], 2, None, None,
                                None),
     "expect_id_without_store": (lambda s: ["run", s["R"], s["motion"], "--expect-store-id", s["U"],
                                            "--runs-dir", s["runs"]], 2, "usage", None, None),
@@ -1015,10 +1016,18 @@ def test_C02_a_bad_store_revision_or_option_mix_is_refused_before_anything_runs(
     make, exit_code, code, setup, check = REFUSALS[case]
     found = setup(s) if setup else None
     before = tree(s["store"])
-    err = failed_json(asrp(*make(s), cwd=s["tmp"]), exit_code)
-    assert err["code"] == code, err
-    if check is not None:
-        assert check(s, err, found), err
+    proc = asrp(*make(s), cwd=s["tmp"])
+    if code is None:  # ruling H: a usage error outside the store form keeps the old `ERROR  ...` text on stdout
+        assert proc.returncode == exit_code, said(proc)
+        errors = [ln for ln in proc.stdout.splitlines() if ln.startswith("ERROR")]
+        assert errors, f"no ERROR line on stdout:\n{said(proc)}"
+        assert any("--store" in ln for ln in errors), f"the ERROR line must say --store is needed:\n{said(proc)}"
+        assert json_objects(proc.stderr) == [], f"a run without --store printed a JSON error object:\n{said(proc)}"
+    else:
+        err = failed_json(proc, exit_code)
+        assert err["code"] == code, err
+        if check is not None:
+            assert check(s, err, found), err
     no_run_folder(s["runs"])
     assert tree(s["store"]) == before  # a damaged blob stays as it is; nothing is repaired or added
 
