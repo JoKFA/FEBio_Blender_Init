@@ -659,6 +659,10 @@ def on_load_post(*_args) -> None:
         compare.sync(bpy.context)  # a file saved with the colours or Ziva's lips on: the handler is armed again
     except (RuntimeError, ValueError, OSError):
         pass
+    try:
+        asset.follow_lips(bpy.context.scene)  # the highlight is verified again against the file just loaded (ruling 73)
+    except (RuntimeError, ValueError, OSError):
+        pass
     if SESSION.state == "running":
         show_entry(bpy.context.scene, -1)  # the opened file's saved shown result is not this run's
         ensure_timer()
@@ -1429,7 +1433,7 @@ class ASRP_PT_compare(bpy.types.Panel):
             wrapped(context, layout, f"The comparison failed: {s.error}", "ERROR", alert=True)
         for line in compare.summary_lines(scene):
             wrapped(context, layout, line)
-        for line in compare.overlay_notes(scene):  # what the shown layer has no counterpart for, and so what is hidden
+        for line in compare.overlay_notes(scene) + compare.heat_notes(scene):  # what has no counterpart, and so what is hidden
             wrapped(context, layout, line, "INFO")
         if compare.ready(scene):
             wrapped(context, layout, compare.REPORT_NOTE)

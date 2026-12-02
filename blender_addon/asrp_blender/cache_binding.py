@@ -48,6 +48,11 @@ class AttachRefused(ValueError):
     """The attach was refused before anything changed (or was undone whole); the message says why, in English."""
 
 
+class SurfaceMismatch(AttachRefused):
+    """A well-formed scene view that says the object is another surface (other id, rest shape or row count) than the one asked
+    for. A view that is not shaped as this add-on reads it is a plain AttachRefused, never this."""
+
+
 # --- the small exact tools ----------------------------------------------------------------------------------------------
 
 
@@ -268,9 +273,9 @@ def view_surface(view: dict, object_id: str, surface_id: str, reference: str, ro
         ok = (surface is not None and surface["id"] == surface_id and surface["reference_sha256"] == reference
               and surface["vertex_count"] == rows)
     except (KeyError, TypeError):
-        ok = False
+        raise AttachRefused(f"The scene view of {which} is not shaped as this add-on reads it") from None
     if not ok:
-        raise AttachRefused(f"{object_id} is not the same surface in {which}: another surface, rest shape or row count")
+        raise SurfaceMismatch(f"{object_id} is not the same surface in {which}: another surface, rest shape or row count")
     return surface
 
 
@@ -322,14 +327,14 @@ def checked_tracks(want: dict, scene, binding: dict, open_view: dict, result_vie
             raise AttachRefused(f"A rigid track of the results is not shaped as this add-on reads it ({exc})") from None
         entry = (binding.get("objects") or {}).get(oid)
         if entry is None or entry["surface_id"] != sid or not scene_view.instances(scene, oid):
-            notes.append(f"{oid} is not in this scene: its motion is not shown")
+            notes.append(f"{oid}: not animated, not in scene")
             continue
         obj = scene_view.verified_instance(scene, oid, binding)
         surface = view_surface(open_view, oid, sid, entry["reference_sha256"], entry["vertex_count"], "the open revision")
         try:
             view_surface(result_view, oid, sid, entry["reference_sha256"], entry["vertex_count"], "the result's revision")
-        except AttachRefused:  # the result was made with another bone of this name: its transforms are not this bone's
-            notes.append(f"{oid} is another surface in the result's revision: its motion is not shown")
+        except SurfaceMismatch:  # the result was made with another bone of this name: its transforms are not this bone's
+            notes.append(f"{oid}: not animated, other surface")  # a malformed view is not caught here: it stays a refusal
             continue
         vertices, faces = scene_view.checked_surface(surface)
         check_mesh(obj, obj.name, [("the open scene", vertices)], [("the open scene", faces)])
@@ -523,17 +528,38 @@ def restore(scene, plan: Plan, before: dict) -> None:
     asset.follow_lips(scene)
 
 
+def modifier_settings(cache_path, first: int) -> dict:
+    """Every setting `install_modifier` gives the cache modifier; `verified_modifier` reads the same table, so what is installed
+    and what is checked cannot drift apart. The modifier starts at the first absolute frame; the file's own start is 0."""
+    return {"cache_format": "PC2", "filepath": str(cache_path), "deform_mode": "OVERWRITE", "time_mode": "FRAME",
+            "play_mode": "SCENE", "frame_start": float(first), "frame_scale": 1.0, "forward_axis": "POS_Y", "up_axis": "POS_Z",
+            "show_viewport": True, "show_render": True}
+
+
+def verified_modifier(obj, cache_path, first: int):
+    """The one Mesh Cache modifier of `obj` when it is exactly what `install_modifier` makes: the only one of its type (any
+    name), first in the stack, with every setting of `modifier_settings`; else None."""
+    import bpy
+
+    mods = [m for m in obj.modifiers if m.type == "MESH_CACHE"]
+    if len(mods) != 1 or obj.modifiers[0] is not mods[0]:
+        return None
+    for key, want in modifier_settings(cache_path, first).items():
+        have = getattr(mods[0], key)
+        if key == "filepath":
+            have, want = (os.path.normcase(os.path.abspath(bpy.path.abspath(x))) for x in (have, want))
+        if have != want:
+            return None
+    return mods[0]
+
+
 def install_modifier(obj, plan: Plan) -> None:
     old = cache_modifiers(obj)
     for extra in old[1:]:
         obj.modifiers.remove(extra)
     mod = old[0] if old else obj.modifiers.new(MODIFIER_NAME, "MESH_CACHE")
-    mod.cache_format = "PC2"
-    mod.filepath = str(plan.cache_path)
-    mod.deform_mode, mod.time_mode, mod.play_mode = "OVERWRITE", "FRAME", "SCENE"
-    mod.frame_start, mod.frame_scale = float(plan.first), 1.0  # the first absolute frame; the file's own start is 0
-    mod.forward_axis, mod.up_axis = "POS_Y", "POS_Z"
-    mod.show_viewport = mod.show_render = True
+    for key, value in modifier_settings(plan.cache_path, plan.first).items():
+        setattr(mod, key, value)
     obj.modifiers.move(list(obj.modifiers).index(mod), 0)  # first: nothing upstream may change the order of the rows
 
 
@@ -568,8 +594,24 @@ def commit(context, plan: Plan) -> None:
         raise AttachRefused(f"The attach failed and was undone ({type(exc).__name__}: {exc})") from exc
 
 
+_NOTES: dict = {}  # scene.session_uid -> the notes of the last attach there (one short line each), replaced by the next attach
+
+
+def last_notes(scene) -> list:
+    """What the last attach left out and why (a bone that is not animated), one line each, for the Results panel."""
+    return list(_NOTES.get(scene.session_uid, ()))
+
+
 def attach(context, results: str, object_id: str, surface_id: str, layer: str, read: tuple | None = None,
            preview: dict | None = None) -> Plan:
+    """`_attach`, then the notes of that attach kept where the Results panel draws them, whichever entry called."""
+    plan = _attach(context, results, object_id, surface_id, layer, read, preview)
+    _NOTES[context.scene.session_uid] = list(plan.notes)
+    return plan
+
+
+def _attach(context, results: str, object_id: str, surface_id: str, layer: str, read: tuple | None = None,
+            preview: dict | None = None) -> Plan:
     """Check, then install one layer of `results` on the one instance of `object_id` in this Blender Scene. The results of an old
     stand-alone package take the same checks but never a mesh of the scene: they play on the package's own preview mesh
     (`bundle_preview.py`), which is only made when `preview` (what the caller knows of the package: {"name", "key", "materials",

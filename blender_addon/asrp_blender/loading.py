@@ -12,8 +12,6 @@ import json
 import os
 from pathlib import Path
 
-import bpy
-
 from . import asset, attach_panel, cache_binding, scene_view
 from .cache_binding import AttachRefused
 
@@ -66,7 +64,8 @@ def pick(manifest: dict, layer: str | None) -> tuple[str, str, str]:
     if not surfaces:
         raise AttachRefused("These results have no layer that can be shown" + (f" ({', '.join(why)})" if why else ""))
     if len(surfaces) > 1:
-        raise AttachRefused(f"These results hold {len(surfaces)} surfaces with a layer to show; choose one with Attach result")
+        raise AttachRefused(f"These results hold {len(surfaces)} surfaces with a layer to show; "
+                            "only results with one such surface can be loaded here")
     oid, sid = surfaces[0]
     have = [s["layer"] for s in streams]
     return oid, sid, layer or ("final" if "final" in have else "physics")
@@ -182,12 +181,11 @@ def verified_playing(scene, object_id: str, fast: bool = False):
         sel = json.loads(obj.data.get(cache_binding.MARK_ATTACH) or "null")
         if not isinstance(sel, dict) or sel["object_id"] != object_id:
             return None  # nothing was attached to this instance
-        mods = cache_binding.cache_modifiers(obj)
         folder = cache_binding.export_folder(Path(os.path.abspath(asset.runs_folder())), sel["results_sha256"], object_id,
                                              sel["surface_id"], sel["layer"])
         path = folder / cache_binding.CACHE_NAME
-        if len(mods) != 1 or not mods[0].show_viewport or (os.path.normcase(os.path.abspath(bpy.path.abspath(mods[0].filepath)))
-                                                           != os.path.normcase(str(path))):
+        mod = cache_binding.verified_modifier(obj, path, sel["first"])  # the one cache modifier, whatever its name, as installed
+        if mod is None:
             return None
         receipt = cache_binding.strict_loads((folder / cache_binding.RECEIPT_NAME).read_bytes(), cache_binding.RECEIPT_NAME)
         if cache_binding.sha256(cache_binding.canonical(receipt)) != sel["receipt_sha256"]:
@@ -202,4 +200,4 @@ def verified_playing(scene, object_id: str, fast: bool = False):
             return None
     except (ValueError, TypeError, KeyError, OSError, RuntimeError, ReferenceError, AttributeError):
         return None  # fail closed: whatever could not be proven is not followed
-    return obj, mods[0], sel
+    return obj, mod, sel

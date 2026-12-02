@@ -50,6 +50,8 @@ def draw_attached(context, layout, scene, sel) -> None:
         _wrapped(context, layout, f"Made on revision {sel['revision'][:8]}", small=True)
     if sel["order_scope"] != "archived_reference":
         _wrapped(context, layout, f"Row order: {sel['order_scope']}", "INFO", small=True)
+    for note in cache_binding.last_notes(scene):  # a bone the last attach left at rest, one line each
+        _wrapped(context, layout, note, "INFO", small=True)
 
 
 class ASRP_OT_attach_result(bpy.types.Operator):

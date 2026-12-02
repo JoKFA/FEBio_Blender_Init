@@ -254,7 +254,7 @@ def case_old_button(source, tmp, box, runs):
             press()
             raise AssertionError("loading a run with no scene open was not refused")
         except RuntimeError as exc:
-            assert "Open asset" in str(exc), exc
+            assert "No scene is open. Press Open asset first." in str(exc), exc  # the refusal of "no scene is open", not any other
     assert len(sc.asrp_results) == count and visible() == on_screen_before, visible()
     # what the Advanced Run delivers into the list (add_run_folder): the final version is on screen, a second call adds nothing
     asrp_blender.add_run_folder(bpy.context, copy)
@@ -1245,6 +1245,7 @@ def case_three_steps():
         case = dict(file=file, motion=motion, run_dir=run_dir, layer=layer, frames=frames, movers=movers, still=still, ident=ident)
         summary = verify_three_step(case)
         assert result_run(sc)[1] == layer
+        check_load_result(sc, case)
         report = asrp_blender.read_report(run_dir)
         rows = asrp_blender.check_rows(report)
         print(f"three steps, steps 2 and 3 with {file}: run {run_dir.name}, state {SESSION.state}, passed {SESSION.passed}, layer shown "
@@ -1352,6 +1353,28 @@ def check_material(sc):
     line = "Material: 12 kPa, 0.4 (measured in Ziva)"
     need(sc.asrp_asset_material == line, "material", f"the stored material line is {sc.asrp_asset_material!r}, expected {line!r}")
     need(line in " ".join(labels_of(asset_log())), "material", "the Asset section does not show the material line")
+
+
+def check_load_result(sc, case):
+    """Load result and Load run folder on the real asset (T-44: the attach check). What the old button's checks proved is proven in
+    the form the new path gives it: the result is on screen (the lips, which an attach never hides), it is the one the panel names
+    (the folder and layer selected, and the Results panel's pressed layer button: the old `asrp_shown` index), and the user's
+    selection is not moved (the old check wanted the loaded object active; an attach plays on the asset's own object)."""
+    run_dir, layer = Path(case["run_dir"]), case["layer"]
+    lips, active = asset_now()["lips"], bpy.context.view_layer.objects.active
+    default = "final" if (run_dir / "playback_final.pc2").is_file() else "physics"
+    for press, want in ((lambda: bpy.ops.asrp.load_run_folder(directory=str(run_dir)), default),
+                        (lambda: bpy.ops.asrp.load_playback(directory=str(run_dir), version=layer), layer)):
+        assert press() == {"FINISHED"}
+        assert lips.name in visible(), f"the lips are not on screen after loading the {want} layer: {visible()}"
+        folder, shown = asrp_blender.loading.selected_run(sc)
+        assert (Path(folder), shown) == (run_dir, want), (folder, shown, want)
+        pressed = [r[2] for r in draw_panel(asrp_blender.ASRP_PT_results) if r[0] == "op" and r[1] == "asrp.attach_result" and r[3]]
+        assert pressed == [asrp_blender.asset.LAYER_WORDS[want]], pressed
+        assert bpy.context.view_layer.objects.active == active, "loading a result moved the user's active object"
+        verify_three_step({**case, "layer": want})
+    print(f"load result on the real asset: Load run folder showed the {default} layer, Load result the {layer} layer of {run_dir.name}; "
+          f"lips on screen, panel button pressed, lips equal the cache")
 
 
 def check_run_section(run_dir, frames):

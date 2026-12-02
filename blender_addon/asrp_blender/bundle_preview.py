@@ -33,17 +33,17 @@ def verified_preview(obj, want: dict) -> None:
              scene_view.MARK_REFERENCE: want["reference_sha256"], previews.MARK_BUNDLE: want["subject_id"]}
     wrong = [k for k, v in marks.items() if mesh.get(k) != v]
     if wrong:
-        raise AttachRefused(f"{obj.name} is marked for another package or surface ({', '.join(wrong)}). Load the package again.")
+        raise AttachRefused(f"{obj.name} is marked for another package or surface ({', '.join(wrong)}). Press Load result in Advanced again.")
     if obj.mode != "OBJECT":
         raise AttachRefused(f"{obj.name} is in {obj.mode.lower()} mode: its points are not final. Leave it first.")
     n = len(mesh.vertices)
     attr = mesh.attributes.get(scene_view.ROW_ATTR)
     if attr is None or attr.domain != "POINT" or attr.data_type != "INT":
-        raise AttachRefused(f"{obj.name} has no marked rows. Load the package again.")
+        raise AttachRefused(f"{obj.name} has no marked rows. Press Load result in Advanced again.")
     rows = [0] * n
     attr.data.foreach_get("value", rows)
     if rows != list(range(n)):
-        raise AttachRefused(f"The row numbers of {obj.name} are not the package's rows. Load the package again.")
+        raise AttachRefused(f"The row numbers of {obj.name} are not the package's rows. Press Load result in Advanced again.")
 
 
 def build(context, plan) -> object:
@@ -125,6 +125,8 @@ def commit(context, plan) -> None:
     try:
         if created:
             obj = plan.obj = build(context, plan)
+            cache_binding.check_mesh(obj, obj.name, [("the package", plan.receipt["vertices_mm"])],  # as for an existing preview
+                                     [("the package", plan.receipt["faces"])])
         cache_binding.install_modifier(obj, plan)
         obj.data[scene_view.MARK_SCOPE] = plan.want["order_scope"]
         cache_binding.read_cache(plan.cache_path, plan.receipt, plan.want)  # the file the modifier now reads, read again

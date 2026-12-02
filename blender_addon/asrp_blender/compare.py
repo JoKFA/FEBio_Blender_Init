@@ -202,7 +202,9 @@ def sync_ziva(context) -> None:
             other.select_set(True)
         context.view_layer.objects.active = active
         scene.asrp_ziva_object = obj
-    asset.set_cache(obj, package, manifest, playback_cache(manifest, layer_name(scene)))  # the layer on display, checked above
+    sel = loading.selection(scene)
+    asset.set_cache(obj, package, manifest, playback_cache(manifest, layer_name(scene)),  # the layer on display, checked above
+                    first=float(sel["first"]) if sel is not None else 0.0)  # starting where our lips start
     obj.hide_viewport = obj.hide_render = False
 
 
@@ -215,9 +217,9 @@ def _entry():
 # --- the difference colours -------------------------------------------------------------------------------------------------
 
 
-def heat_values(scene):
-    """(values, vertices, frames) of the layer on display, from heatmap_<layer>.f32 as written (raw float32, frame-major); None when
-    the comparison has no such layer, or its frames and vertices are not those of the selected result."""
+def heat_source(scene):
+    """(file, vertices, frames, size) of the layer on display's heat file as heatmap.json names it; None when the comparison has no
+    such layer, or its frames are not those of the selected result. `size` is the file's size on disk, not yet checked."""
     out, sel = out_folder(scene), loading.selection(scene)
     if out is None or sel is None:
         return None
@@ -225,19 +227,50 @@ def heat_values(scene):
         header = json.loads((out / "heatmap.json").read_text(encoding="utf-8"))
         info = header["layers"][layer_name(scene)]
         path = out / info["file"]
-        key = (str(path), path.stat().st_mtime)
+        size = path.stat().st_size
         vertices, frames = int(header["vertex_count"]), int(header["frames"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if frames != sel["count"]:
+    if frames != sel["count"] or vertices < 0:
         return None  # not a comparison of this result's frames
+    return path, vertices, frames, size
+
+
+def heat_values(scene):
+    """(values, vertices, frames) of the layer on display, from heatmap_<layer>.f32 as written (raw float32, frame-major); None when
+    the comparison has no such layer, its frames and vertices are not those of the selected result, or the file is not exactly
+    the size its frames need (cut off, or too long): there is then no heat map."""
+    source = heat_source(scene)
+    if source is None:
+        return None
+    path, vertices, frames, size = source
+    if size != 4 * vertices * frames:
+        return None
+    try:
+        key = (str(path), path.stat().st_mtime)
+    except OSError:
+        return None
     if key not in _HEAT:
         values = array.array("f")
-        with open(path, "rb") as f:
-            values.fromfile(f, vertices * frames)
+        try:
+            with open(path, "rb") as f:
+                values.fromfile(f, vertices * frames)
+        except (OSError, EOFError):  # the file changed between the size check and the read
+            return None
         _HEAT.clear()
         _HEAT[key] = (values, vertices, frames)
     return _HEAT[key]
+
+
+def heat_notes(scene) -> list[str]:
+    """The line of the Compare panel when the difference colours are switched on and there is no heat map to show for a file that
+    is the wrong size."""
+    if not scene.asrp_show_heat or not ready(scene):
+        return []
+    source = heat_source(scene)
+    if source is None or source[3] == 4 * source[1] * source[2]:
+        return []
+    return ["The difference file is cut off or damaged. There are no colours. Compare again."]
 
 
 def heat_colour(mm: float) -> tuple:

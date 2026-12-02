@@ -801,7 +801,7 @@ def clear_result(scene) -> None:
     sync_landmarks(scene)
 
 
-def set_cache(obj, folder: Path, manifest: dict, cache_file: str) -> None:
+def set_cache(obj, folder: Path, manifest: dict, cache_file: str, first: float = 0.0) -> None:
     """Put the point cache `cache_file` of a playback package on an object it made itself: the results the Advanced Run loads as new
     objects, and Ziva's lips. Nothing of the open scene gets a cache here (that is `cache_binding.attach`'s). It is checked first
     (`check_point_cache`); a cache that is cut off or does not fit its manifest is refused and the object is left as it was."""
@@ -818,7 +818,7 @@ def set_cache(obj, folder: Path, manifest: dict, cache_file: str) -> None:
     cache.deform_mode = "OVERWRITE"
     cache.time_mode = "FRAME"
     cache.play_mode = "SCENE"
-    cache.frame_start = 0.0  # scene frame 0 = solver frame 0
+    cache.frame_start = float(first)  # `first` = the scene frame of the package's first frame (0: scene frame 0 = solver frame 0)
     cache.frame_scale = 1.0
     cache.forward_axis = "POS_Y"  # solver and Blender are both Z-up
     cache.up_axis = "POS_Z"
