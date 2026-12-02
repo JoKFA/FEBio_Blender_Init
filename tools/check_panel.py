@@ -826,6 +826,7 @@ def case_file_load_mid_run(box, runs, tmp):
     import hashlib
 
     sc = bpy.context.scene
+    sc.asrp_scene_path = sc.asrp_trajectory_path = sc.asrp_runs_dir = ""  # left by the typed-path cases before; "3 Run" uses none
     SESSION.reset()
     for index in reversed(range(len(sc.asrp_results))):
         asrp_blender.remove_entry(sc, index)

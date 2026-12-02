@@ -120,11 +120,8 @@ HOLD: dict = {"armed": None}
 HELD: set = set()  # hold folders a run command was actually started under; waiting on any other ends at once
 
 
-def _asrp_index(argv: list) -> int | None:
-    for i, a in enumerate(argv):
-        if Path(a).name.lower() in ("asrp", "asrp.exe") or a == "asrp_core.cli":
-            return i
-    return None
+sys.path.insert(0, str(REPO / "tests"))
+from c02_job_hold import command_index  # noqa: E402  the one rule for where the core's command word is
 
 
 def _arg_after(argv: list, flag: str):
@@ -134,8 +131,8 @@ def _arg_after(argv: list, flag: str):
 class Watched(_REAL_POPEN):
     def __init__(self, args, *a, **k):
         argv = [os.fspath(x) for x in args] if isinstance(args, (list, tuple)) else [os.fspath(args)]
-        i = _asrp_index(argv)
-        rec = {"argv": argv, "run": i is not None and i + 1 < len(argv) and argv[i + 1] == "run", "held": None}
+        c = command_index(argv)
+        rec = {"argv": argv, "run": c is not None and argv[c] == "run", "held": None}
         if rec["run"]:
             job = _arg_after(argv, "--job")
             if job and job != "-" and Path(job).is_file():
