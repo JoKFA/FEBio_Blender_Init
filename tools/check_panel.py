@@ -239,23 +239,32 @@ def case_complete(box, runs, tmp):
 
 
 def case_old_button(source, tmp, box, runs):
-    """The old Load result button goes through the same list: Load run folder on the same folder adds the version that is
-    missing, and a new run hides that object (not made visible by make_visible(): the button's own result is on screen)."""
+    """Load result and Load run folder refuse a run when no scene is open (T-44, the attach check); a result the Advanced Run put in the list:
+    adding the same folder again is refused,
+    and a new run hides that object (not made visible by make_visible(): it is on screen already)."""
     sc = bpy.context.scene
     count = len(sc.asrp_results)
     copy = tmp / "legacy"
+    on_screen_before = visible()
     shutil.copytree(source, copy)
-    assert bpy.ops.asrp.load_playback(directory=str(copy)) == {"FINISHED"}
-    assert len(sc.asrp_results) == count + 1 and sc.asrp_results[count].obj is not None
-    assert visible() == [sc.asrp_results[count].obj.name] and sc.asrp_shown == count, visible()
-    assert bpy.context.view_layer.objects.active == sc.asrp_results[count].obj
-    assert bpy.ops.asrp.load_run_folder(directory=str(copy)) == {"FINISHED"}  # adds the final version only
+    # T-44: Load result and Load run folder go through the attach check. With no scene opened there is no instance of the run's object
+    # to play it on, so a complete run is refused by both buttons, in words that name Open asset, and the list does not change.
+    for press in (lambda: bpy.ops.asrp.load_playback(directory=str(copy)), lambda: bpy.ops.asrp.load_run_folder(directory=str(copy))):
+        try:
+            press()
+            raise AssertionError("loading a run with no scene open was not refused")
+        except RuntimeError as exc:
+            assert "No scene is open. Press Open asset first." in str(exc), exc  # the refusal of "no scene is open", not any other
+    assert len(sc.asrp_results) == count and visible() == on_screen_before, visible()
+    # what the Advanced Run delivers into the list (add_run_folder): the final version is on screen, a second call adds nothing
+    asrp_blender.add_run_folder(bpy.context, copy)
+    assert len(sc.asrp_results) == count + 2 and sc.asrp_results[count].obj is not None
     assert [e.version for e in sc.asrp_results][count:] == ["physics", "final"], [e.version for e in sc.asrp_results]
     assert visible() == [sc.asrp_results[count + 1].obj.name], visible()
     try:
-        bpy.ops.asrp.load_run_folder(directory=str(copy))
+        asrp_blender.add_run_folder(bpy.context, copy)
         raise AssertionError("loading a folder that is completely in the list again was not refused")
-    except RuntimeError as exc:
+    except ValueError as exc:
         assert "already in the list" in str(exc), exc
     assert len(sc.asrp_results) == count + 2
     on_screen = visible()
@@ -533,7 +542,7 @@ def case_layout(run1, tmp):
     count = len(sc.asrp_results)
     second = tmp / "second_run"
     shutil.copytree(run1, second)
-    assert bpy.ops.asrp.load_run_folder(directory=str(second)) == {"FINISHED"}
+    asrp_blender.add_run_folder(bpy.context, second)  # T-44: Load run folder attaches to the open scene; the Advanced Run's list is this function's
     assert len(sc.asrp_results) == count + 2
 
     # the "Run other files" panel (the typed-path run; the three steps have no path field): the label above the field, the field without text
@@ -956,9 +965,15 @@ def bystander(name, size, at):
     return obj
 
 
+def result_run(sc):
+    """(run folder, layer) of the result on the asset: the attached one (T-44; the old asrp_asset_run / asrp_asset_layer stay empty)."""
+    run = asrp_blender.loading.selected_run(sc)
+    return (str(run[0]), run[1] or "") if run is not None else ("", "")
+
+
 def asset_now():
     sc = bpy.context.scene
-    return {i.role: i.obj for i in sc.asrp_asset_objects}
+    return {asrp_blender.scene_view.legacy_key(i.role): i.obj for i in sc.asrp_asset_objects}  # T-44: the registry is keyed by object id; the checks say "lips"
 
 
 def motion_transform(motion, role, frame):
@@ -1111,7 +1126,7 @@ def three_steps_run(file, rest_check=False):
     sc.frame_start, sc.frame_end = 5, 9
     sc.frame_current = 20
     if SESSION.state == "complete":  # a person would wait a moment too: a click within a second of the end of a run is refused
-        time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - SESSION.ended_at)))
+        time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - max(SESSION.ended_at, asrp_blender.LOADED_AT[0]))))
     plays = len(asrp_blender.asset.PLAY_REQUESTS)
     views = views_state()
     assert views, "no 3D view with a view matrix: the check that a run leaves the views alone would prove nothing"
@@ -1182,7 +1197,7 @@ def case_three_steps():
     meshes = mesh_objects()
     assert sorted(objs) == sorted(ROLES) and len(meshes) == 5 and all(o.type == "MESH" and len(o.data.vertices) > 1000 for o in meshes), \
         (sorted(objs), [o.name for o in meshes])
-    assert {o[asrp_blender.asset.ROLE_KEY] for o in meshes} == set(ROLES)
+    assert {asrp_blender.scene_view.legacy_key(o[asrp_blender.asset.ROLE_KEY]) for o in meshes} == set(ROLES)
     ident = snapshot(objs)
     box, cube_box = asrp_blender.asset.asset_box(objs.values()), asrp_blender.asset.world_box(cube)
     extent = [round(box[1][i] - box[0][i], 3) for i in range(3)]
@@ -1229,7 +1244,8 @@ def case_three_steps():
         frames = [mid, 36 if motion["frames"] > 36 else motion["frames"] - 2, motion["frames"] - 1]
         case = dict(file=file, motion=motion, run_dir=run_dir, layer=layer, frames=frames, movers=movers, still=still, ident=ident)
         summary = verify_three_step(case)
-        assert sc.asrp_asset_layer == layer
+        assert result_run(sc)[1] == layer
+        check_load_result(sc, case)
         report = asrp_blender.read_report(run_dir)
         rows = asrp_blender.check_rows(report)
         print(f"three steps, steps 2 and 3 with {file}: run {run_dir.name}, state {SESSION.state}, passed {SESSION.passed}, layer shown "
@@ -1339,6 +1355,28 @@ def check_material(sc):
     need(line in " ".join(labels_of(asset_log())), "material", "the Asset section does not show the material line")
 
 
+def check_load_result(sc, case):
+    """Load result and Load run folder on the real asset (T-44: the attach check). What the old button's checks proved is proven in
+    the form the new path gives it: the result is on screen (the lips, which an attach never hides), it is the one the panel names
+    (the folder and layer selected, and the Results panel's pressed layer button: the old `asrp_shown` index), and the user's
+    selection is not moved (the old check wanted the loaded object active; an attach plays on the asset's own object)."""
+    run_dir, layer = Path(case["run_dir"]), case["layer"]
+    lips, active = asset_now()["lips"], bpy.context.view_layer.objects.active
+    default = "final" if (run_dir / "playback_final.pc2").is_file() else "physics"
+    for press, want in ((lambda: bpy.ops.asrp.load_run_folder(directory=str(run_dir)), default),
+                        (lambda: bpy.ops.asrp.load_playback(directory=str(run_dir), version=layer), layer)):
+        assert press() == {"FINISHED"}
+        assert lips.name in visible(), f"the lips are not on screen after loading the {want} layer: {visible()}"
+        folder, shown = asrp_blender.loading.selected_run(sc)
+        assert (Path(folder), shown) == (run_dir, want), (folder, shown, want)
+        pressed = [r[2] for r in draw_panel(asrp_blender.ASRP_PT_results) if r[0] == "op" and r[1] == "asrp.attach_result" and r[3]]
+        assert pressed == [asrp_blender.asset.LAYER_WORDS[want]], pressed
+        assert bpy.context.view_layer.objects.active == active, "loading a result moved the user's active object"
+        verify_three_step({**case, "layer": want})
+    print(f"load result on the real asset: Load run folder showed the {default} layer, Load result the {layer} layer of {run_dir.name}; "
+          f"lips on screen, panel button pressed, lips equal the cache")
+
+
 def check_run_section(run_dir, frames):
     """After a run the Run section has Play / Pause, the frame line and the run folder with Open folder. A Blender without a
     window may or may not accept the play request, so both states are drawn with a stand-in context, and the real one must agree."""
@@ -1425,9 +1463,9 @@ def check_panels_on_result(file, layer, report, rows):
     """The Results panel offers the layers of this run; the Checks panel reads this run's report: five rows, the surface
     lines of the layer on screen (last frame and worst frame), and the note when all five pass."""
     results = draw_panel(asrp_blender.ASRP_PT_results)
-    layers = [r[2] for r in results if r[0] == "op" and r[1] == "asrp.set_layer"]
+    layers = [r[2] for r in results if r[0] == "op" and r[1] == "asrp.attach_result"]  # T-44: the layer buttons of an attached result
     assert layers == (["Physics only", "Final shape"] if layer == "final" else ["Physics only"]), layers
-    pressed = [r[2] for r in results if r[0] == "op" and r[1] == "asrp.set_layer" and r[3]]
+    pressed = [r[2] for r in results if r[0] == "op" and r[1] == "asrp.attach_result" and r[3]]
     assert pressed == [asrp_blender.asset.LAYER_WORDS[layer]], pressed
     texts = " ".join(r[1] for r in draw_panel(asrp_blender.ASRP_PT_checks) if r[0] == "label")
     for label in ("(a) Motion completed", "(b) Hard attachments", "(b2) Spring anchors", "(c) Gravity sag",
@@ -1580,7 +1618,7 @@ def check_compare_section(sc, case):
     assert bpy.ops.asrp.compare() == {"FINISHED"}
     drive_compare()
     need(cmp.SESSION.state == "done", "compare", f"the comparison ended {cmp.SESSION.state}: {cmp.SESSION.error} {list(cmp.SESSION.lines)[-4:]}")
-    out = Path(sc.asrp_asset_run) / "compare"
+    out = Path(result_run(sc)[0]) / "compare"
     report = json.loads((out / "compare_report.json").read_text(encoding="utf-8"))
     need((out / "heatmap.json").is_file() and (out / "ziva_playback" / "playback.json").is_file(), "compare", "the comparison wrote no heat map or Ziva package")
     last = report["frames"]["last"]
@@ -1951,7 +1989,7 @@ def check_landmarks_units_report(sc):
 
 def check_landmarks_hidden_with_result(sc):
     lm = sc.asrp_asset_landmarks
-    need(sc.asrp_asset_run and lm.hide_viewport and lm.hide_render, "landmarks", "the landmark dots are still shown while a result is on the asset")
+    need(result_run(sc)[0] and lm.hide_viewport and lm.hide_render, "landmarks", "the landmark dots are still shown while a result is on the asset")
     text = " ".join(labels_of(asset_log()))
     need("Landmarks show the rest positions; hidden while a result plays." in text, "landmarks", f"the panel does not say why the dots are hidden: {text}")
     sc.asrp_show_landmarks = True
@@ -2039,7 +2077,7 @@ def check_highlight(case):
     spaces = list(asrp_blender.asset.view3d_spaces(bpy.context))
     shading = [(k, sp.shading.type, sp.shading.color_type) for k, sp in spaces]
     need(spaces, "highlight", "no 3D view in this Blender: the shading part of the check would prove nothing")
-    run, layer, frame = sc.asrp_asset_run, sc.asrp_asset_layer, sc.frame_current
+    run, layer, frame = *result_run(sc), sc.frame_current
     mods = [(o.name, [m.name for m in o.modifiers]) for o in objs.values()]
     names = {o.name for o in bpy.data.objects}
     # a part: selected and active, nothing else
@@ -2065,7 +2103,7 @@ def check_highlight(case):
     # the lips' own display and the result are as they were
     need([a.name for a in lips.data.color_attributes] == attrs, "highlight", "the highlight added a colour attribute to the lips")
     need([(k, sp.shading.type, sp.shading.color_type) for k, sp in asrp_blender.asset.view3d_spaces(bpy.context)] == shading, "highlight", "the highlight changed the shading of a 3D view")
-    need((sc.asrp_asset_run, sc.asrp_asset_layer) == (run, layer) and sc.frame_current == frame, "highlight", "the highlight changed the result's state")
+    need(result_run(sc) == (run, layer) and sc.frame_current == frame, "highlight", "the highlight changed the result's state")
     need(mods == [(o.name, [m.name for m in o.modifiers]) for o in objs.values()], "highlight", "the highlight changed the modifiers of the asset")
     verify_three_step(case)
     # a target that is not an id of the open scene (the bare name of the attachment, an id nobody has) is refused and the highlight stays
@@ -2175,8 +2213,8 @@ def reopen_checks(sc, state, tmp):
     need([m.title for m in sc.asrp_motions] == list(TITLES.values()), "reopen", "the motion list did not survive")
     setup = " ".join(labels_of(draw_panel(asrp_blender.ASRP_PT_setup))).replace(" ", "")
     need(all(x.replace(" ", "") in setup for x in expected_setup(scene_data(sc), "coarse")["attachments"]), "reopen", "the Physics setup did not survive")
-    need((sc.frame_start, sc.frame_end) == (0, state["frame_end"]) and sc.asrp_asset_layer == "final" and sc.asrp_asset_run == state["run_dir"], "reopen",
-         f"timeline {sc.frame_start}..{sc.frame_end}, layer {sc.asrp_asset_layer!r}")
+    need((sc.frame_start, sc.frame_end) == (0, state["frame_end"]) and result_run(sc) == (state["run_dir"], "final"), "reopen",
+         f"timeline {sc.frame_start}..{sc.frame_end}, result {result_run(sc)!r}")
     # the result plays: the same function the three-step check uses
     case = case_from_state(sc, "neutral_to_AA.json", state, "final")
     verify_three_step(case)
@@ -2191,7 +2229,7 @@ def reopen_checks(sc, state, tmp):
     case2 = case_from_state(sc, "jaw_open_12deg.json", {"run_dir": str(run_dir)}, "physics")
     case2["ident"] = case["ident"]
     verify_three_step(case2)
-    need(sc.asrp_asset_run == str(run_dir) and sc.asrp_asset_run != state["run_dir"], "reopen", "the second run did not replace the result")
+    need(result_run(sc)[0] == str(run_dir) and result_run(sc)[0] != state["run_dir"], "reopen", "the second run did not replace the result")
     time.sleep(asrp_blender.RUN_AGAIN_S + 0.3)  # after that second a Run is accepted again
     assert bpy.ops.asrp.run_motion() == {"FINISHED"} and SESSION.state == "running"
     drive()
@@ -2249,7 +2287,7 @@ def missing_checks(sc, tmp):
         pass  # a refusal is fine; a traceback in the panel is not (draw above did not raise)
     # Open asset again repairs it
     assert bpy.ops.asrp.open_asset() == {"FINISHED"}
-    need(not asrp_blender.asset.files_problem(sc) and len(asset_now()) == 5 and not sc.asrp_asset_run, "missing", "Open asset did not repair the scene")
+    need(not asrp_blender.asset.files_problem(sc) and len(asset_now()) == 5 and not result_run(sc)[0], "missing", "Open asset did not repair the scene")
     # an asset opened a second time has the plain names again (seen by hand: "ASRP jaw.001"), and the status of the run
     # on the asset before it is gone (seen by hand: "Complete" under a fresh asset with no result)
     names = sorted(o.name for o in bpy.data.objects if o.name.startswith(asrp_blender.asset.ASSET_PREFIX))
