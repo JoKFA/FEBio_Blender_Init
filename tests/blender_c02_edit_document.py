@@ -1,0 +1,519 @@
+"""Run INSIDE Blender, headless (tests/test_c02_edit_document.py starts it): T-44 ticket 013 on the add-on itself, the
+Physics setup's "Edit parameters".
+
+    blender --background --factory-startup --python-exit-code 1 --python tests/blender_c02_edit_document.py -- <steps.json>
+
+steps.json: {"result": <path>, "steps": [...]}. The steps run in order in one Blender session; each records what it
+observed and the next step goes on whatever happened (an exception is recorded, never hidden). Steps:
+
+    {"do": "open", "store", "revision", "store_id"}   bpy.ops.asrp.open_scene(store=, revision=, store_id=) (ticket 009)
+    {"do": "attach", "results", "object_id", "surface_id", "layer"}
+                                                      bpy.ops.asrp.attach_result(...)                      (ticket 010)
+    {"do": "frame", "frame"}                          scene.frame_set(frame)
+    {"do": "save", "how", "filepath"?}                Blender's own save: "as", "save" or "copy" (Save Copy), as in
+                                                      tests/blender_c02_blend_save.py (ticket 012)
+    {"do": "sha", "path"} / {"do": "copy_file", "src", "dst"}   a file's sha256 / a byte copy of it (and its sha256)
+    {"do": "swap_dirs", "a", "b"}                     exchange the names of two folders (a store and another one)
+    {"do": "open_file", "filepath"}                   bpy.ops.wm.open_mainfile(filepath=, load_ui=False)
+    {"do": "dirty"}                                   bpy.data.is_dirty
+    {"do": "dump"}                                    every object of the current scene, with the evaluated mesh
+    {"do": "panel"}                                   draw every ASRP panel with a recording layout (texts, operators,
+                                                      properties, the edit controls found, the panels' options)
+    {"do": "set", "owner_id", "field", "value"}       set the Physics setup's edit control of that parameter
+    {"do": "set", "entity_id", "label"}               set the Physics setup's label control of that entity
+    {"do": "apply", "fault"?, "interfere"?, ...}      bpy.ops.asrp.apply_edits(), watched (below)
+
+THE EDIT CONTROLS (the entry point the test file states): drawing ASRP_PT_setup, and the panels whose bl_parent_id
+leads to it, with a recording layout, every `layout.prop(data, name)` whose `data` has string attributes `owner_id` and
+`field` is the control of that view parameter, and every one whose `data` has a string attribute `entity_id` is the
+label control of that entity. "set" finds the control there and writes the value the way the property is typed (a
+float to a FLOAT property, the text a researcher would type to a STRING one: repr of the number, or the label), as
+typing into the drawn field does. Nothing else of the add-on's storage is assumed.
+
+"apply" records, for every command line the add-on starts through subprocess.Popen, the argv and, for `asrp scene
+edit`, the patch it hands over: the bytes of the --patch file as they are when the process starts, or for "--patch -"
+the input given to communicate(). Faults and interference act at that boundary, once per apply:
+
+    fault "fail_exit"        the `scene edit` command is replaced by a process that writes one JSON error object
+                             {code:"io",...} to stderr and exits 1 (the core is not run; nothing is published)
+    fault "wrong_response"   the real `scene edit` runs and publishes; its stdout object's store_id is replaced by
+                             another UUIDv4 before the add-on reads it
+    interfere "document"     after the real `scene edit` has exited 0 and before the add-on has its stdout: every
+                             Blender Scene's asrp_document_id is replaced by a new UUIDv4 (what Save As does in memory,
+                             ticket 012; ruling 54 puts the id on the bound Scenes in memory)
+    interfere "binding"      at the same moment: bpy.ops.asrp.open_scene(store=, revision=<"revision">, store_id=) in
+                             the same Blender Scene (the binding is re-opened at another revision)
+    interfere "sibling"      at the same moment: the edit control of (<"owner_id">, <"field">) is set to <"value"> and
+                             bpy.ops.asrp.apply_edits() runs (a second edit of this file, from the same parent, lands
+                             first)
+
+Background Blender runs an operator to its end on the main thread, so no host change can happen between a commit
+starting and its response except at this boundary; the boundary is reached deterministically (no sleep).
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import traceback
+import types
+import uuid
+from pathlib import Path
+
+import bpy
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "blender_addon"))
+import asrp_blender  # noqa: E402
+
+spec = json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text(encoding="utf-8"))
+asrp_blender.register()
+
+DOC = "asrp_document_id"
+NOT_A_CONTROL = {"owner_id", "field", "entity_id", "unit", "source", "note", "editable", "kind"}
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def plain(value):
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, bpy.types.ID):
+        return f"<ID {type(value).__name__} {value.name}>"
+    if hasattr(value, "to_dict"):
+        return {k: plain(v) for k, v in value.to_dict().items()}
+    if isinstance(value, dict):
+        return {str(k): plain(v) for k, v in value.items()}
+    if hasattr(value, "to_list"):
+        return [plain(v) for v in value.to_list()]
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    return repr(value)
+
+
+def marks(idblock) -> dict:
+    return {k: plain(idblock[k]) for k in idblock.keys() if k.startswith("asrp_")}
+
+
+def f32_hex(values) -> str:
+    return struct.pack(f"<{len(values)}f", *values).hex()
+
+
+# --- the panels, drawn with a recording layout -------------------------------------------------------------------
+
+
+class Rec:
+    def __init__(self, log, parent=None):
+        self.log, self.parent = log, parent
+        self.enabled, self.alert, self.alignment, self.active, self.scale_y = True, False, "EXPAND", True, 1.0
+        self.use_property_split = self.use_property_decorate = False
+
+    def label(self, text="", **kw):
+        self.log.append({"what": "label", "text": str(text)})
+
+    def operator(self, idname, text="", **kw):
+        op = types.SimpleNamespace()
+        self.log.append({"what": "op", "idname": idname, "text": str(text or ""), "props": op})
+        return op
+
+    def prop(self, data, name="", **kw):
+        self.log.append({"what": "prop", "data": data, "name": name, "text": str(kw.get("text") or "")})
+
+    def row(self, **kw):
+        return Rec(self.log, self)
+
+    split = column = box = row
+
+    def __getattr__(self, name):  # separator, template_*, ...: draws no row
+        def make(*args, **kw):
+            return Rec(self.log, self)
+        return make
+
+
+def draw(cls) -> list:
+    log = []
+    me = types.SimpleNamespace(layout=Rec(log), bl_label=getattr(cls, "bl_label", ""))
+    for name, fn in vars(cls).items():
+        if callable(fn) and name not in ("draw", "poll", "draw_header"):
+            setattr(me, name, types.MethodType(fn, me))
+    cls.draw(me, bpy.context)
+    return log
+
+
+def panel_classes() -> dict:
+    return {n: getattr(asrp_blender, n) for n in sorted(dir(asrp_blender)) if n.startswith("ASRP_PT_")}
+
+
+def under_setup(name: str, classes: dict) -> bool:
+    """ASRP_PT_setup itself, or a panel whose bl_parent_id chain leads to it."""
+    seen = set()
+    while name and name not in seen:
+        if name == "ASRP_PT_setup":
+            return True
+        seen.add(name)
+        cls = classes.get(name)
+        name = getattr(cls, "bl_parent_id", "") if cls is not None else ""
+    return False
+
+
+def _str_attr(data, key):
+    try:
+        value = getattr(data, key)
+    except Exception:  # noqa: BLE001
+        return None
+    return value if isinstance(value, str) else None
+
+
+def controls() -> dict:
+    """The edit controls drawn in Physics setup (and its child panels): {"params": {(owner, field): [(data, name)]},
+    "labels": {entity_id: [(data, name)]}}."""
+    classes = panel_classes()
+    params, labels = {}, {}
+    for name, cls in classes.items():
+        if not under_setup(name, classes):
+            continue
+        for r in draw(cls):
+            if r["what"] != "prop" or r["name"] in NOT_A_CONTROL or r["data"] is None:
+                continue
+            owner, field, ent = (_str_attr(r["data"], k) for k in ("owner_id", "field", "entity_id"))
+            if owner is not None and field is not None:
+                params.setdefault((owner, field), []).append((r["data"], r["name"]))
+            elif ent is not None:
+                labels.setdefault(ent, []).append((r["data"], r["name"]))
+    return {"params": params, "labels": labels}
+
+
+def _value_of(data, name):
+    try:
+        return plain(getattr(data, name))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def panel() -> dict:
+    classes = panel_classes()
+    out = {"texts": [], "ops": [], "props": [], "errors": {}, "panels": {}}
+    for name, cls in classes.items():
+        out["panels"][name] = {"options": sorted(getattr(cls, "bl_options", set()) or ()),
+                               "parent": getattr(cls, "bl_parent_id", ""), "under_setup": under_setup(name, classes)}
+        try:
+            log = draw(cls)
+        except Exception:  # noqa: BLE001
+            out["errors"][name] = traceback.format_exc(limit=4)
+            continue
+        for r in log:
+            if r["what"] in ("label", "op", "prop") and r["text"]:
+                out["texts"].append({"panel": name, "text": r["text"]})
+            if r["what"] == "op":
+                out["ops"].append({"panel": name, "idname": r["idname"], "text": r["text"]})
+            if r["what"] == "prop":
+                d = r["data"]
+                out["props"].append({"panel": name, "name": r["name"], "text": r["text"],
+                                     "owner_id": _str_attr(d, "owner_id"), "field": _str_attr(d, "field"),
+                                     "entity_id": _str_attr(d, "entity_id"), "value": _value_of(d, r["name"])})
+    try:
+        found = controls()
+        out["controls"] = {"params": [[o, f, len(v)] for (o, f), v in sorted(found["params"].items())],
+                           "labels": [[e, len(v)] for e, v in sorted(found["labels"].items())]}
+    except Exception:  # noqa: BLE001
+        out["errors"]["controls"] = traceback.format_exc(limit=4)
+    return out
+
+
+def write_control(data, name, value) -> None:
+    prop = data.bl_rna.properties[name]
+    if prop.type == "FLOAT":
+        setattr(data, name, float(value))
+    elif prop.type == "INT":
+        setattr(data, name, int(value))
+    elif prop.type == "STRING":
+        setattr(data, name, value if isinstance(value, str) else repr(value))
+    else:
+        raise TypeError(f"the control {name} is a {prop.type} property")
+
+
+def set_control(step: dict) -> dict:
+    found = controls()
+    if "entity_id" in step:
+        hits = found["labels"].get(step["entity_id"], [])
+        value, what = step["label"], f"label control of {step['entity_id']}"
+    else:
+        hits = found["params"].get((step["owner_id"], step["field"]), [])
+        value, what = step["value"], f"edit control of {step['owner_id']} {step['field']}"
+    if len(hits) != 1:
+        raise RuntimeError(f"Physics setup draws {len(hits)} {what}, not one")
+    data, name = hits[0]
+    write_control(data, name, value)
+    return {"set": what, "now": _value_of(data, name)}
+
+
+# --- watching what the add-on starts -----------------------------------------------------------------------------
+
+_REAL_POPEN = subprocess.Popen
+SPAWNED: list = []
+WATCH = {"fault": None, "interfere": None, "step": None, "armed": False, "events": []}
+
+
+def _is_edit(args: list) -> bool:
+    return "scene" in args and "edit" in args and args.index("edit") == args.index("scene") + 1
+
+
+def _arg_after(args: list, flag: str):
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
+
+
+def _interfere() -> None:
+    kind, step = WATCH["interfere"], WATCH["step"]
+    record = {"interfere": kind}
+    if kind == "document":
+        new = str(uuid.uuid4())
+        changed = []
+        for s in bpy.data.scenes:
+            if DOC in s.keys():
+                s[DOC] = new
+                changed.append(s.name)
+            elif hasattr(type(s), DOC) or DOC in s.bl_rna.properties:
+                if getattr(s, DOC, ""):
+                    setattr(s, DOC, new)
+                    changed.append(s.name)
+        record.update(new=new, scenes=changed)
+    elif kind == "binding":
+        state = bpy.ops.asrp.open_scene(store=step["store"], revision=step["revision"], store_id=step["store_id"])
+        record["state"] = sorted(state)
+    elif kind == "sibling":
+        record["set"] = set_control(step)
+        state = bpy.ops.asrp.apply_edits()
+        record["state"] = sorted(state)
+    else:
+        raise ValueError(f"unknown interference {kind!r}")
+    WATCH["events"].append(record)
+
+
+class _WatchedPopen(_REAL_POPEN):
+    def __init__(self, args, *a, **k):
+        listed = [args] if isinstance(args, str) else [os.fsdecode(os.fspath(x)) for x in args]
+        self._asrp = {"argv": listed, "edit": _is_edit(listed), "patch": None, "patch_from": None}
+        SPAWNED.append(self._asrp)
+        self._asrp_done = False
+        if self._asrp["edit"]:
+            p = _arg_after(listed, "--patch")
+            if p and p != "-":
+                self._asrp["patch_from"] = "file"
+                self._asrp["patch"] = Path(p).read_bytes().decode("utf-8", "replace") if Path(p).is_file() else None
+            elif p == "-":
+                self._asrp["patch_from"] = "stdin"
+            if WATCH["armed"] and WATCH["fault"] == "fail_exit":
+                WATCH["armed"] = False
+                WATCH["events"].append({"fault": "fail_exit"})
+                code = ("import json, sys; sys.stderr.write(json.dumps({'code': 'io', 'message': 'test fault: the "
+                        "store could not be written', 'at': None, 'expected': None, 'actual': None}) + '\\n'); "
+                        "sys.exit(1)")
+                args = [sys.executable, "-I", "-c", code]
+        super().__init__(args, *a, **k)
+
+    def _after(self, stdout):
+        if self._asrp_done or not self._asrp["edit"] or not WATCH["armed"] or self.returncode != 0:
+            return stdout
+        self._asrp_done = True
+        WATCH["armed"] = False
+        if WATCH["interfere"]:
+            _interfere()
+        if WATCH["fault"] == "wrong_response" and stdout is not None:
+            text = stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
+            obj = json.loads(text)
+            obj["store_id"] = str(uuid.uuid4())
+            WATCH["events"].append({"fault": "wrong_response", "store_id": obj["store_id"]})
+            new = json.dumps(obj) + "\n"
+            return new.encode("utf-8") if isinstance(stdout, bytes) else new
+        return stdout
+
+    def communicate(self, input=None, *a, **k):  # noqa: A002
+        if self._asrp["edit"] and self._asrp["patch_from"] == "stdin" and input is not None:
+            self._asrp["patch"] = input.decode("utf-8", "replace") if isinstance(input, bytes) else input
+        self._asrp_in_communicate = True
+        try:
+            out, err = super().communicate(input, *a, **k)
+        finally:
+            self._asrp_in_communicate = False
+        return self._after(out), err
+
+    def wait(self, *a, **k):
+        code = super().wait(*a, **k)
+        if not getattr(self, "_asrp_in_communicate", False):
+            self._after(None)
+        return code
+
+
+def press(call) -> dict:
+    try:
+        state = call()
+        return {"finished": "FINISHED" in state, "state": sorted(state), "error": ""}
+    except Exception as exc:  # noqa: BLE001  recorded, the test shows it
+        return {"finished": False, "state": [], "error": f"{type(exc).__name__}: {exc}"}
+
+
+def apply(step: dict) -> dict:
+    SPAWNED.clear()
+    WATCH.update(fault=step.get("fault"), interfere=step.get("interfere"), step=step,
+                 armed=bool(step.get("fault") or step.get("interfere")), events=[])
+    subprocess.Popen = _WatchedPopen
+    try:
+        out = press(lambda: bpy.ops.asrp.apply_edits())
+    finally:
+        subprocess.Popen = _REAL_POPEN
+        WATCH["armed"] = False
+    out["spawned"] = [dict(x) for x in SPAWNED]
+    out["edits"] = [x for x in out["spawned"] if x["edit"]]
+    out["events"] = list(WATCH["events"])
+    out["dirty"] = bpy.data.is_dirty
+    return out
+
+
+# --- reading Blender's own data ----------------------------------------------------------------------------------
+
+
+def file_state(path: str) -> dict:
+    p = Path(bpy.path.abspath(path)) if path else None
+    if p is None or not p.is_file():
+        return {"path": str(p) if p else "", "exists": False}
+    data = p.read_bytes()
+    receipt = p.parent / "playback.json"
+    out = {"path": os.path.normcase(os.path.realpath(p)), "exists": True, "sha256": sha(data), "receipt": None}
+    if receipt.is_file():
+        try:
+            out["receipt"] = json.loads(receipt.read_bytes().decode("utf-8"))
+        except ValueError:
+            out["receipt"] = "<not json>"
+    return out
+
+
+def modifiers(obj) -> list:
+    out = []
+    for m in obj.modifiers:
+        item = {"name": m.name, "type": m.type, "show_viewport": m.show_viewport, "show_render": m.show_render}
+        if m.type == "MESH_CACHE":
+            item["filepath"] = m.filepath
+            item["file"] = file_state(m.filepath)
+        out.append(item)
+    return out
+
+
+def dump() -> dict:
+    scene = bpy.context.scene
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    objects = []
+    for obj in scene.objects:
+        item = {"name": obj.name, "type": obj.type, "modifiers": modifiers(obj), "object_marks": marks(obj)}
+        if obj.type == "MESH":
+            me = obj.data
+            n = len(me.vertices)
+            co = [0.0] * (3 * n)
+            me.vertices.foreach_get("co", co)
+            item.update({"mesh_name": me.name, "marks": marks(me), "co_f32_hex": f32_hex(co),
+                         "polygons": [list(p.vertices) for p in me.polygons], "rows": None})
+            attr = me.attributes.get("asrp_source_row")
+            if attr is not None and attr.domain == "POINT" and attr.data_type == "INT":
+                rows = [0] * n
+                attr.data.foreach_get("value", rows)
+                item["rows"] = rows
+            ev = obj.evaluated_get(dg)
+            em = ev.to_mesh()
+            try:
+                eco = [0.0] * (3 * len(em.vertices))
+                em.vertices.foreach_get("co", eco)
+                item["eval_local_f32_hex"] = f32_hex(eco)
+            finally:
+                ev.to_mesh_clear()
+        objects.append(item)
+    return {"scene": scene.name, "frame": scene.frame_current, "objects": objects}
+
+
+def scene_props(s) -> dict:
+    out = {k: plain(s[k]) for k in s.keys() if k.startswith("asrp")}
+    for p in s.bl_rna.properties:
+        if p.identifier.startswith("asrp") and p.identifier not in out:
+            try:
+                value = getattr(s, p.identifier)
+            except Exception:  # noqa: BLE001
+                continue
+            out[p.identifier] = value if isinstance(value, (str, int, float, bool)) else repr(value)
+    return out
+
+
+def memory() -> dict:
+    return {"filepath": bpy.data.filepath, "scenes": {s.name: scene_props(s) for s in bpy.data.scenes}}
+
+
+def save(step: dict) -> dict:
+    how = step["how"]
+    if how == "as":
+        out = press(lambda: bpy.ops.wm.save_as_mainfile(filepath=step["filepath"]))
+    elif how == "save":
+        out = press(lambda: bpy.ops.wm.save_mainfile())
+    elif how == "copy":
+        out = press(lambda: bpy.ops.wm.save_as_mainfile(filepath=step["filepath"], copy=True))
+    else:
+        raise ValueError(f"unknown save {how!r}")
+    out["dirty"] = bpy.data.is_dirty
+    return out
+
+
+def run(step: dict) -> dict:
+    do = step["do"]
+    if do == "open":
+        return press(lambda: bpy.ops.asrp.open_scene(store=step["store"], revision=step["revision"],
+                                                     store_id=step["store_id"]))
+    if do == "attach":
+        return press(lambda: bpy.ops.asrp.attach_result(results=step["results"], object_id=step["object_id"],
+                                                        surface_id=step["surface_id"], layer=step["layer"]))
+    if do == "frame":
+        bpy.context.scene.frame_set(int(step["frame"]))
+        return {"frame": bpy.context.scene.frame_current}
+    if do == "save":
+        return save(step)
+    if do == "sha":
+        p = Path(step["path"])
+        return {"exists": p.is_file(), "sha256": sha(p.read_bytes()) if p.is_file() else None}
+    if do == "copy_file":
+        shutil.copyfile(step["src"], step["dst"])
+        return {"sha256": sha(Path(step["dst"]).read_bytes())}
+    if do == "swap_dirs":
+        a, b = Path(step["a"]), Path(step["b"])
+        tmp = a.with_name(a.name + ".swap")
+        a.rename(tmp)
+        b.rename(a)
+        tmp.rename(b)
+        return {"swapped": [str(a), str(b)]}
+    if do == "open_file":
+        return press(lambda: bpy.ops.wm.open_mainfile(filepath=step["filepath"], load_ui=False))
+    if do == "dirty":
+        return {"dirty": bpy.data.is_dirty}
+    if do == "dump":
+        return {"dump": dump()}
+    if do == "memory":
+        return {"memory": memory()}
+    if do == "panel":
+        return panel()
+    if do == "set":
+        return set_control(step)
+    if do == "apply":
+        return apply(step)
+    raise ValueError(f"unknown step {do!r}")
+
+
+results = []
+for step in spec["steps"]:
+    try:
+        out = run(step)
+    except Exception:  # noqa: BLE001  recorded, the test shows it
+        out = {"exception": traceback.format_exc(limit=6)}
+    out["do"] = step["do"]
+    results.append(out)
+
+Path(spec["result"]).write_text(json.dumps({"steps": results}, ensure_ascii=False), encoding="utf-8")
