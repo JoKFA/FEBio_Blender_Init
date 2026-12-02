@@ -1023,6 +1023,162 @@ def test_C02_a_bad_store_revision_or_option_mix_is_refused_before_anything_runs(
     assert tree(s["store"]) == before  # a damaged blob stays as it is; nothing is repaired or added
 
 
+# --- revision of ticket 007 (REVISION_006r3_007r1, rulings G to I) --------------------------------------------------
+# G: a plain run (no --store) keeps the old way of failing to start: an `ERROR  <message>` line and `run NOT STARTED`
+# on stdout, exit 1, no JSON object; the file named relative to the scene's folder. The store form of the same four
+# inputs keeps the JSON error object (spec section 2). Both forms are side by side below, one case name per input.
+
+
+def _flip_last_digit(path: Path) -> None:
+    data = bytearray(path.read_bytes())
+    data[-2] = ord("9") if data[-2] != ord("9") else ord("8")  # same length, another digest
+    path.write_bytes(bytes(data))
+
+
+def _plain_missing_scene(folder: Path) -> tuple[Path, str]:
+    return folder / "nope.json", "nope.json"
+
+
+def _plain_missing_dependency(folder: Path) -> tuple[Path, str]:
+    (folder / "jaw.obj").unlink()
+    return folder / "scene.json", "jaw.obj"
+
+
+def _plain_dependency_digest(folder: Path) -> tuple[Path, str]:
+    _flip_last_digit(folder / "jaw.obj")
+    assert sha((folder / "jaw.obj").read_bytes()) != sha((S1 / "jaw.obj").read_bytes())
+    return folder / "scene.json", "jaw.obj"
+
+
+def _plain_scene_not_json(folder: Path) -> tuple[Path, str]:
+    (folder / "scene.json").write_bytes(b"{oops")
+    return folder / "scene.json", "scene.json"
+
+
+PLAIN_NOT_STARTED = {
+    "scene_missing": _plain_missing_scene,
+    "dependency_missing": _plain_missing_dependency,
+    "dependency_digest_differs": _plain_dependency_digest,
+    "scene_not_json": _plain_scene_not_json,
+}
+
+
+def json_objects(text: str) -> list:
+    """Every line of text that parses as a JSON object."""
+    out = []
+    for line in text.splitlines():
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            out.append(value)
+    return out
+
+
+@pytest.mark.parametrize("case", sorted(PLAIN_NOT_STARTED))
+def test_C02_rev_g_a_plain_run_that_cannot_start_says_error_and_not_started(s1_store, case):
+    s = s1_store
+    folder = s["tmp"] / "scene folder"
+    shutil.copytree(S1, folder)
+    scene, name = PLAIN_NOT_STARTED[case](folder)
+    proc = asrp("run", scene, s["motion"], "--threads", "1", "--runs-dir", s["runs"], cwd=s["tmp"])
+    assert proc.returncode == 1, said(proc)
+    lines = proc.stdout.splitlines()
+    errors = [ln for ln in lines if ln.startswith("ERROR")]
+    assert errors, f"no ERROR line on stdout:\n{said(proc)}"
+    assert "run NOT STARTED" in lines, said(proc)
+    assert json_objects(proc.stderr) == [], f"a plain run printed a JSON error object:\n{said(proc)}"
+    assert any(name in ln for ln in errors), f"the ERROR line must name {name}:\n{said(proc)}"
+    offending = folder / name
+    text = proc.stdout + proc.stderr
+    for form in {str(offending), offending.as_posix(), str(offending.resolve()), offending.resolve().as_posix()}:
+        assert form.lower() not in text.lower(), f"an absolute path of {name} is printed:\n{said(proc)}"
+    no_run_folder(s["runs"])
+
+
+def _store_unknown_revision(s) -> tuple[str, set]:
+    return "b" * 64, {"missing"}
+
+
+def _store_blob_missing(s) -> tuple[str, set]:
+    (s["store"] / "blobs" / sha((S1 / "jaw.obj").read_bytes())).unlink()
+    return s["R"], {"missing"}
+
+
+def _store_blob_damaged(s) -> tuple[str, set]:
+    _flip_last_digit(s["store"] / "blobs" / sha((S1 / "jaw.obj").read_bytes()))
+    return s["R"], {"digest_mismatch"}
+
+
+def _store_manifest_not_json(s) -> tuple[str, set]:
+    (s["store"] / "scenes" / s["R"] / "scene.json").write_bytes(b"{oops")
+    return s["R"], {"digest_mismatch", "invalid"}
+
+
+STORE_NOT_STARTED = {  # the same four inputs, in the store form where one exists
+    "scene_missing": _store_unknown_revision,
+    "dependency_missing": _store_blob_missing,
+    "dependency_digest_differs": _store_blob_damaged,
+    "scene_not_json": _store_manifest_not_json,
+}
+
+
+@pytest.mark.parametrize("case", sorted(STORE_NOT_STARTED))
+def test_C02_rev_g_the_same_inputs_through_a_store_keep_the_json_error(s1_store, case):
+    s = s1_store
+    r, codes = STORE_NOT_STARTED[case](s)
+    proc = asrp(*bound_args(r, s["motion"], s["store"], s["U"], s["runs"]), cwd=s["tmp"])
+    err = failed_json(proc)
+    assert err["code"] in codes, err
+    assert "run NOT STARTED" not in proc.stdout
+    no_run_folder(s["runs"])
+
+
+def test_C02_rev_h_a_plain_run_without_a_trajectory_keeps_the_old_error_line(s1_store):
+    s = s1_store
+    # the old `ERROR  Give ...` line on stdout, exit 2, no JSON object
+    proc = asrp("run", S1 / "scene.json", "--runs-dir", s["runs"], cwd=s["tmp"])
+    assert proc.returncode == 2, said(proc)
+    assert any(ln.startswith("ERROR") for ln in proc.stdout.splitlines()), said(proc)
+    assert json_objects(proc.stderr) == [] and json_objects(proc.stdout) == [], said(proc)
+    no_run_folder(s["runs"])
+
+
+def test_C02_rev_h_a_plain_run_with_an_unknown_option_keeps_the_old_text(s1_store):
+    s = s1_store
+    # the old text (an ERROR line, or the old argument parser's usage error), exit 2, no JSON object
+    proc = asrp("run", S1 / "scene.json", s["motion"], "--bogus", "--runs-dir", s["runs"], cwd=s["tmp"])
+    assert proc.returncode == 2, said(proc)
+    assert json_objects(proc.stderr) == [] and json_objects(proc.stdout) == [], said(proc)
+    assert "--bogus" in proc.stdout + proc.stderr, said(proc)
+    assert (any(ln.startswith("ERROR") for ln in proc.stdout.splitlines())
+            or "error: unrecognized arguments" in proc.stderr), said(proc)
+    no_run_folder(s["runs"])
+
+
+def test_C02_rev_h_with_store_a_usage_error_is_one_json_object(s1_store):
+    s = s1_store
+    for args in (["run", s["R"], "--store", s["store"], "--runs-dir", s["runs"]],
+                 ["run", s["R"], s["motion"], "--bogus", "--store", s["store"], "--runs-dir", s["runs"]]):
+        err = failed_json(asrp(*args, cwd=s["tmp"]), 2)
+        assert err["code"] == "usage", err
+    no_run_folder(s["runs"])
+
+
+def test_C02_rev_i_a_trajectory_error_in_a_run_from_a_revision_names_the_trajectory(s1_store):
+    s = s1_store
+    motion = s["tmp"] / "motion" / "zero_fps.json"
+    data = json.loads(s["motion"].read_bytes())
+    data["fps"] = 0
+    motion.write_text(json.dumps(data), encoding="utf-8", newline="\n")
+    err = failed_json(asrp(*bound_args(s["R"], motion, s["store"], s["U"], s["runs"]), cwd=s["tmp"]))
+    assert err["code"] == "invalid", err
+    assert "zero_fps.json" in json.dumps(err["at"]), err
+    assert s["R"] not in json.dumps(err["at"]), err
+    no_run_folder(s["runs"])
+
+
 # --- --feb keeps its old meaning -----------------------------------------------------------------------------------
 
 
