@@ -66,6 +66,8 @@ def read_member(root: Path, name: str) -> bytes:
     except RevisionError as exc:
         details = exc.details
         raise RevisionError(details["code"], details["message"], name, details["expected"], details["actual"]) from exc
+    except OSError as exc:  # e.g. held open exclusively by another process; strerror carries no path
+        raise RevisionError("io", f"Cannot read the file: {exc.strerror or type(exc).__name__}", name) from exc
 
 
 def read_json_member(root: Path, name: str) -> object:
@@ -91,15 +93,15 @@ def inspect(target: Path) -> ResultsRead:
         if marker != {"format": REQUIRED_FORMAT}:
             raise RevisionError("invalid", "Unreadable results-required marker", REQUIRED_NAME,
                                 REQUIRED_FORMAT, marker.get("format") if isinstance(marker, dict) else None)
-        raise RevisionError("missing", "The results manifest of this run has not been published", RESULTS_NAME)
+        raise RevisionError("missing", "The run requires results.json, which has not been published (absent)",
+                            REQUIRED_NAME)
     if any(os.path.lexists(root / record) for record in RUN_RECORDS):
         return _read_run_folder(root)
     if os.path.lexists(root / PLAYBACK_NAME):
         from asrp_core import results_bundle
 
         return results_bundle.read_bundle(root)
-    raise RevisionError("missing", "No results manifest, run records or playback package in this folder",
-                        PLAYBACK_NAME)
+    raise RevisionError("missing", "No results manifest, run records or playback package in this folder", target)
 
 
 def _read_results_file(root: Path, name: str) -> ResultsRead:
