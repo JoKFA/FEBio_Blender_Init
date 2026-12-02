@@ -21,6 +21,7 @@ from c02_support import (
     S1_INVENTORY,
     blob,
     canonical,
+    copy_s1,
     is_uuid4,
     manifest,
     sha,
@@ -356,6 +357,60 @@ def test_scene_patch_format(bound_source):
     assert set(store.rglob("*.json")) == before
 
 
+def test_scene_view_distinguishes_literal_dot(s1_store, tmp_path):
+    work, store, sample = s1_store
+    view = success(cli(work, "scene", "inspect", sample["revision"], "--store", store,
+                       "--expect-store-id", sample["store_id"]))
+    # The original rows pinned in test_scene_view_format, without its synthetic pin and blend.
+    assert [(row["owner_id"], row["field"]) for row in view["parameters"]] == [
+        ("attachment.tissue_on_jaw", "stiffness"),
+        ("attachment.tissue_on_skull", "stiffness"),
+        ("bone.jaw", "mass_t"),
+        ("bone.skull", "mass_t"),
+        ("scene", "solver.damping"),
+        ("scene", "solver.fps"),
+        ("scene", "solver.gravity_mm_per_s2"),
+        ("scene", "solver.motion_between_frames"),
+        ("scene", "solver.numerical_damping_rhoi"),
+        ("scene", "solver.substeps_per_frame"),
+        ("scene", "units.mm_per_scene_unit"),
+        ("scene", "units.physics_length_scale"),
+        (TISSUE, "material.E_mpa"),
+        (TISSUE, "material.density_t_per_mm3"),
+        (TISSUE, "material.nu"),
+    ]
+
+    source = copy_s1(tmp_path / "source")
+    tree = strict_loads((source / "scene.json").read_bytes())
+    tissue = tree["soft_tissues"][0]
+    field = "material.E_mpa"
+    unknown = dict(value=0.07, source="ours", note="Unknown parameter")
+    tissue[field] = unknown
+    write(source, "scene.json", canonical(tree))
+    store = tmp_path / "store"
+    imported = success(cli(tmp_path, "scene", "import-v1", source, "--store", store))
+    base = imported["revision"]
+    store_args = ("--store", store, "--expect-store-id", imported["store_id"])
+
+    def material_rows(revision):
+        view = success(cli(tmp_path, "scene", "inspect", revision, *store_args))
+        return [(row["field"], row["value"], row["editable"]) for row in view["parameters"]
+                if row["owner_id"] == TISSUE and row["field"] not in ("material.density_t_per_mm3", "material.nu")]
+
+    before = material_rows(base)
+    patch = dict(format="asrp-scene-patch/1", ops=[dict(op="set_material", id=TISSUE, field="E_mpa", value=0.03)])
+    edited = success(cli(tmp_path, "scene", "edit", base, *store_args, "--patch", "-", stdin=canonical(patch)))
+    child = edited["revision"]
+    child_manifest = strict_loads((store / "scenes" / child / "scene.json").read_bytes())
+    child_scene = (store / "blobs" / child_manifest["scene"]["sha256"]).read_bytes()
+    tissue["material"]["E_mpa"] = dict(value=0.03, source="ours")
+    assert canonical(strict_loads(child_scene)) == canonical(tree)
+    escaped = r"material\.E_mpa"
+    after = material_rows(child)
+    assert before == [(field, 0.02, True), (escaped, unknown["value"], False)]
+    assert after == [(field, 0.03, True), (escaped, unknown["value"], False)]
+
+
 def archive_instead_of_solving(seed):
     def finish(scene, motion, runs, _exe, _name, _show, _cancel, _timeout, _threads, on_start, *, revision_inputs):
         for path, name in [(scene, "scene.json"), (motion, "trajectory.json"),
@@ -486,6 +541,36 @@ def test_results_manifest_format(run_case):
     for target, expected in [(c.run / "results.json", c.published), (c.seed, c.old)]:
         reply = success(cli(c.work, "results", "inspect", target, "--expect-sha256", sha(canonical(expected))))
         assert canonical(reply) == canonical(expected)
+
+
+def test_archived_display_format_independent_of_writer(run_case, tmp_path, monkeypatch):
+    from asrp_core import results, simulate
+    from asrp_core.revision_store import RevisionError
+
+    expected = canonical(run_case.old)
+    # Use the same reader as the CLI in process so monkeypatch can change the writer's constant.
+    baseline = results.inspect(run_case.seed)
+    assert (canonical(baseline.manifest), baseline.sha256) == (expected, sha(expected))
+
+    wrong_archive = tmp_path / "wrong"
+    shutil.copytree(run_case.seed, wrong_archive)
+    path = "physics/display.json"
+    later_format = "asrp-display/3"
+    header = strict_loads((wrong_archive / path).read_bytes())
+    wrong_header = canonical(header | {"format": later_format})
+    write(wrong_archive, path, wrong_header)
+    prov = strict_loads((wrong_archive / "provenance.json").read_bytes())
+    prov["outputs"][path] = dict(bytes=len(wrong_header), sha256=sha(wrong_header))
+    write(wrong_archive, "provenance.json", canonical(prov))
+
+    monkeypatch.setattr(simulate, "DISPLAY_FORMAT", later_format)
+    archived = results.inspect(run_case.seed)
+    assert (canonical(archived.manifest), archived.sha256) == (expected, sha(expected))
+    with pytest.raises(RevisionError) as refused:
+        results.inspect(wrong_archive)
+    details = refused.value.details
+    assert (details["code"], details["at"], details["expected"], details["actual"]) == (
+        "unsupported_format", f"{path}#/format", "asrp-display/2", later_format)
 
 
 def test_bundle_manifest_format(tmp_path):

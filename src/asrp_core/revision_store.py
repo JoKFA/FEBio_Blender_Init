@@ -78,21 +78,10 @@ def _finite_float(text):
     return value
 
 
-def _finite_int(text):
-    value = int(text)
-    try:
-        finite = math.isfinite(float(value))
-    except OverflowError:
-        finite = False
-    if not finite:
-        raise ValueError("JSON integer is not a finite float")
-    return value
-
-
 def strict_json(data: bytes, at):
     try:
         value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object,
-                           parse_int=_finite_int, parse_float=_finite_float, parse_constant=_finite_float)
+                           parse_float=_finite_float, parse_constant=_finite_float)
         # A UTF-8 decoder cannot see surrogate code points escaped inside JSON strings.
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, RecursionError) as exc:

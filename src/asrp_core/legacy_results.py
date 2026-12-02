@@ -59,6 +59,7 @@ PLAYBACK, PHYSICS_CACHE = simulate.PLAYBACK_FILES
 GENERATED = "generated"
 COMPLETE = "complete"
 REPORT_FORMAT = "asrp-run-report/1"
+DISPLAY_FORMAT = "asrp-display/2"
 # layer -> (header, array, cache, producer), as simulate._write_results and playback.write_surface_bundle write them
 LAYERS = {
     "physics": (simulate.DISPLAY, simulate.DISPLAY_ARRAY, PHYSICS_CACHE, "v1.embed"),
@@ -181,9 +182,9 @@ def display_header_first(path: str) -> tuple[bool, str]:
 def check_display_format(path: str, data: bytes) -> None:
     if path in DISPLAY_HEADERS:
         header = _object(strict_json(data, path), path)
-        if header.get("format") != simulate.DISPLAY_FORMAT:
+        if header.get("format") != DISPLAY_FORMAT:
             raise RevisionError("unsupported_format", "Unknown display header format", f"{path}#/format",
-                                simulate.DISPLAY_FORMAT, header.get("format"))
+                                DISPLAY_FORMAT, header.get("format"))
 
 
 def _report(data: bytes, run_id: str) -> tuple[bool, bool, int | None]:
