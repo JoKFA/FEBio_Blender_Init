@@ -46,6 +46,14 @@ def short_name(field: str) -> str:
     return field.rsplit(".", 1)[-1].split("_")[0]
 
 
+SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
+
+
+def plain_unit(unit: str) -> str:
+    """A unit as the panel draws it: superscript digits and the superscript minus written plainly ("s-1", "mm3")."""
+    return unit.translate(SUPERSCRIPTS)
+
+
 def number_text(value) -> str:
     return repr(float(value))
 
@@ -63,7 +71,7 @@ def read(view: dict) -> dict:
         unit = p.get("unit")
         text = number_text(value)
         params.append({"owner_id": p["owner_id"], "field": p["field"], "text": text, "base": text,
-                       "title": short_name(p["field"]) + (f" ({unit})" if unit and unit != "1" else ""),
+                       "title": short_name(p["field"]) + (f" ({plain_unit(str(unit))})" if unit and unit != "1" else ""),
                        "owner_name": names.get(p["owner_id"], p["owner_id"]),
                        "source": str(p.get("source") or ""), "note": str(p.get("note") or "")})
     labels = [{"entity_id": o["id"], "text": o["display_name"], "base": o["display_name"]}

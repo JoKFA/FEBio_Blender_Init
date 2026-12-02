@@ -517,6 +517,11 @@ def bind_view(scene, view: dict, store, read: dict | None = None) -> None:
     scene.asrp_asset_material, scene.asrp_asset_units = read["material"], read["units"]
     scene.asrp_asset_setup = json.dumps(read["rows"])
     edit_fields.make(scene, read["fields"])
+    set_open_store(scene, store)
+
+
+def set_open_store(scene, store) -> None:
+    """Remember (in memory only) the store folder of a Scene whose view is bound."""
     _OPEN_STORES[scene.session_uid] = os.path.abspath(store)
 
 

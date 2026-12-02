@@ -215,6 +215,12 @@ def _read_record(root: Path, path: Path, store_id: str) -> dict:
     _check_request(request, path)
     if request["job_id"] != path.stem or request["store_id"] != store_id or record["status"] not in STATES:
         raise RevisionError("invalid", "Job record identity or status differs from its mailbox", path)
+    if record["run_hint"] is not None and not isinstance(record["run_hint"], str):
+        raise RevisionError("invalid", "run_hint must be a string or null", path)
+    if record["results_sha256"] is not None and not _is_digest(record["results_sha256"]):
+        raise RevisionError("invalid", "results_sha256 must be a lowercase SHA-256 digest or null", path)
+    if record["diagnostic"] is not None and not isinstance(record["diagnostic"], str):
+        raise RevisionError("invalid", "diagnostic must be a string or null", path)
     return record
 
 

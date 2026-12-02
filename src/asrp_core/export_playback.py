@@ -130,7 +130,7 @@ def _pc2(root: Path, stream: dict, points: int, frames: int) -> bytes:
         rounded = array.astype("<f4")
     if not np.isfinite(rounded).all():
         raise _invalid("A value is beyond the float32 range and would become infinite", ref["path"])
-    return playback.PC2_HEAD.pack(playback.PC2_MAGIC, 1, points, 0.0, 1.0, frames) + rounded.tobytes()
+    return playback.pack_pc2(rounded)
 
 
 def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256: str | None) -> tuple[bytes, bytes]:
