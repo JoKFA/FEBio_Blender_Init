@@ -3,7 +3,7 @@
 `inspect` takes what the user gave (a results.json, or a folder) and decides which reader owns it. Nothing here
 writes: no store, no results.json, no cache. This module also holds the small helpers every reader shares (safe
 member names, files read under the root, the File entry); readers for complete run folders and for results.json
-files plug into `_read_results_file` and `_read_run_folder` below.
+files plug into `read_results_file` and `_read_run_folder` below.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ REQUIRED_NAME = "results-required.json"
 REQUIRED_FORMAT = "asrp-results-required/1"
 BINDING_NAME = "scene-binding.json"
 BINDING_FORMAT = "asrp-run-binding/1"
+JOB_BINDING_NAME = "job-binding.json"
+JOB_BINDING_FORMAT = "asrp-run-job/1"
 PLAYBACK_NAME = "playback.json"
 RUN_RECORDS = ("provenance.json", "run_report.json")
 MANIFEST_FIELDS = {"format", "subject", "scene", "coordinates", "producer", "evidence", "status", "timeline",
@@ -91,14 +93,14 @@ def inspect(target: Path) -> ResultsRead:
         if not os.path.lexists(target):
             raise RevisionError("missing", "Nothing to read at this path", target)
         # Keep the root at the supplied name's parent even when the file is a link.
-        return _read_results_file(target.parent.resolve(), target.name)
+        return read_results_file(target.parent.resolve(), target.name)
     if not target.exists():
         raise RevisionError("missing", "Nothing to read at this path", target)
     if target.is_file():
         raise RevisionError("unsupported_format", "Give a results.json or a results folder", target)
     root = target.resolve()
     if os.path.lexists(root / RESULTS_NAME):
-        return _read_results_file(root, RESULTS_NAME)
+        return read_results_file(root)
     if os.path.lexists(root / REQUIRED_NAME):
         check_required_marker(root)
         raise RevisionError("missing", "The run requires results.json, which has not been published (absent)",
@@ -112,10 +114,8 @@ def inspect(target: Path) -> ResultsRead:
     raise RevisionError("missing", "No results manifest, run records or playback package in this folder", target)
 
 
-def _read_results_file(root: Path, name: str) -> ResultsRead:
-    """Verify the published bytes, then derive the manifest again from the same evidence bytes."""
-    from asrp_core import legacy_results
-
+def read_results_manifest(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
+    """Read the canonical manifest and its digest without opening any referenced file."""
     raw = read_member(root, name)
     value = strict_json(raw, name)
     if not isinstance(value, dict) or not isinstance(value.get("format"), str):
@@ -127,7 +127,15 @@ def _read_results_file(root: Path, name: str) -> ResultsRead:
         raise RevisionError("invalid", f"Results file lacks {', '.join(absent)}", name)
     if set(value) != MANIFEST_FIELDS or raw != canonical(value):
         raise RevisionError("invalid", "Expected the canonical results object with exactly its declared fields", name)
+    return ResultsRead(value, sha256(raw))
 
+
+def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
+    """Verify the published bytes, then derive the manifest again from the same evidence bytes."""
+    from asrp_core import legacy_results
+
+    read = read_results_manifest(root, name)
+    value = read.manifest
     marked = os.path.lexists(root / REQUIRED_NAME)
     if marked:
         check_required_marker(root)
@@ -136,13 +144,14 @@ def _read_results_file(root: Path, name: str) -> ResultsRead:
     for key, expected in actual.items():
         if canonical(value[key]) != canonical(expected):
             raise RevisionError("invalid", "The results field differs from the verified run", f"{name}#/{key}")
-    return ResultsRead(value, sha256(raw))
+    return read
 
 
 def _check_file_references(root: Path, manifest: dict, name: str) -> dict[str, bytes]:
     """Check each File against disk. Shared references reuse the bytes supplied to the run reader."""
-    files: dict[str, bytes] = {}
-    digests: dict[str, str] = {}
+    from asrp_core.legacy_results import check_display_format, display_header_first
+
+    by_path: dict[str, list[dict]] = {}
     for section, fields in (("evidence", ()), ("surfaces", ("rest",)), ("streams", ("header", "array"))):
         rows = manifest[section]
         if not isinstance(rows, list):
@@ -156,15 +165,20 @@ def _check_file_references(root: Path, manifest: dict, name: str) -> dict[str, b
             ]
             for ref, location in refs:
                 path = _file_path(ref, location, name)
-                if path not in files:
-                    files[path] = read_member(root, path)
-                    digests[path] = sha256(files[path])
-                if ref["sha256"] != digests[path]:
-                    raise RevisionError("digest_mismatch", "The file differs from its results reference",
-                                        path, ref["sha256"], digests[path])
-                if ref["bytes"] != len(files[path]):
-                    raise RevisionError("invalid", "The file length differs from its results reference",
-                                        path, ref["bytes"], len(files[path]))
+                by_path.setdefault(path, []).append(ref)
+    files: dict[str, bytes] = {}
+    for path in sorted(by_path, key=display_header_first):
+        data = read_member(root, path)
+        digest = sha256(data)
+        for ref in by_path[path]:
+            if ref["sha256"] != digest:
+                raise RevisionError("digest_mismatch", "The file differs from its results reference",
+                                    path, ref["sha256"], digest)
+            if ref["bytes"] != len(data):
+                raise RevisionError("invalid", "The file length differs from its results reference",
+                                    path, ref["bytes"], len(data))
+        check_display_format(path, data)
+        files[path] = data
     return files
 
 

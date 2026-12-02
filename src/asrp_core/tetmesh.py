@@ -830,13 +830,37 @@ def save(path: Path, mesh: TetMesh, meta: dict) -> str:
 REQUIRED_FIELDS = ("units", "up_axis", "mm_per_scene_unit", "source", "content_sha256", "nodes", "tets")
 
 
-def load(path: Path, surface: Path | None = None) -> tuple[TetMesh, dict]:
+class ContentMismatch(ValueError):
+    def __init__(self, path, expected, actual: str):
+        self.expected, self.actual = expected, actual
+        recorded = expected[:12] if isinstance(expected, str) else repr(expected)
+        super().__init__(
+            f"{path} has been changed since it was written (content hash {actual[:12]}, recorded "
+            f"{recorded}). Restore it from git or regenerate it with tools/build_tetmesh.py"
+        )
+
+
+@dataclass(frozen=True)
+class TetMeshDocument:
+    """A tet member already read from an archive, for use with the scene check's reference resolver."""
+
+    name: str
+    data: dict
+
+    def is_file(self) -> bool:
+        return True
+
+    def __str__(self) -> str:
+        return self.name
+
+
+def load(path: Path | TetMeshDocument, surface: Path | None = None) -> tuple[TetMesh, dict]:
     """Read a saved mesh and check it is the one that was written. Returns (mesh, meta).
 
     With `surface` (the OBJ the mesh was made from) it also runs `check_source`, so one call tells
     the caller that both the mesh and its source are as they were.
     """
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = path.data.copy() if isinstance(path, TetMeshDocument) else json.loads(Path(path).read_text(encoding="utf-8"))
     # A list or null is valid JSON too; without this, .get() below raises AttributeError and
     # `asrp check` dies with a traceback instead of reporting the file.
     if not isinstance(data, dict):
@@ -864,11 +888,7 @@ def load(path: Path, surface: Path | None = None) -> tuple[TetMesh, dict]:
     tets = np.array(data.pop("tets"), dtype=np.int64).reshape(-1, 4)
     digest = content_sha256(nodes, tets)
     if digest != data["content_sha256"]:
-        raise ValueError(
-            f"{path} has been changed since it was written (content hash {digest[:12]}, recorded "
-            f"{data['content_sha256'][:12]}). Restore it from git or regenerate it with "
-            "tools/build_tetmesh.py"
-        )
+        raise ContentMismatch(path, data["content_sha256"], digest)
     if surface is not None:
         check_source(data, surface)
     return TetMesh(nodes, tets), data
