@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
@@ -170,7 +171,12 @@ def _existing(out: Path, receipt: bytes, cache: bytes) -> dict:
     if names != sorted([RECEIPT_NAME, CACHE_NAME]):
         raise RevisionError("conflict", "The output folder exists and does not hold exactly one export", out,
                             sorted([RECEIPT_NAME, CACHE_NAME]), names)
-    have_receipt, have_cache = (out / RECEIPT_NAME).read_bytes(), (out / CACHE_NAME).read_bytes()
+    for name in (RECEIPT_NAME, CACHE_NAME):  # lstat: a link or reparse point is not a file of this export
+        info = os.lstat(out / name)
+        if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+            raise RevisionError("conflict", "A name in the output folder is not a regular file", out / name)
+    have_receipt = revision_store.read_regular(out, out / RECEIPT_NAME)
+    have_cache = revision_store.read_regular(out, out / CACHE_NAME)
     if have_receipt == receipt and have_cache == cache:
         return _result(receipt)
     # A damaged folder disagrees with itself, and the error names the file whose bytes are not the expected ones.

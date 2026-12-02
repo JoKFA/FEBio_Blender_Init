@@ -129,8 +129,6 @@ def read_pc2(data: bytes, name: str) -> np.ndarray:
     return values
 
 
-_read_pc2 = read_pc2  # the name the export command of ticket 008 was written against; remove once 008 is merged
-
 
 def read_bundle(root: Path) -> results.ResultsRead:
     at = results.PLAYBACK_NAME
