@@ -1,0 +1,16 @@
+{
+  "format": "asrp-scene-patch/1",
+  "ops": [
+    {
+      "op": "set_material",
+      "id": "tissue.tissue",
+      "field": "E_mpa",
+      "value": 0.03
+    },
+    {
+      "op": "rename",
+      "id": "bone.jaw",
+      "display_name": "Lower jaw"
+    }
+  ]
+}
