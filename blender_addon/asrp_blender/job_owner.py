@@ -305,13 +305,14 @@ def child_ended(session) -> bool:
     the values sealed at its start, and delivered only when the listing says it is complete and the Blender Scene still has that
     document, binding and revision. True when a result was put on the Scene."""
     job = session.job
-    scene = next((s for s in bpy.data.scenes if owns(s, job)), None)
-    if scene is None:  # the file is not open: its own load takes the result later
-        return False
+    scene = next((s for s in bpy.data.scenes if owns(s, job)), None)  # None: the file or document moved on; its own load takes it later
     try:
         records, bad = list_jobs(job.store, job.store_id, job.document_id, job.binding_id, job.owner_arg)
     except Exception as exc:  # noqa: BLE001
-        say(scene, unlisted=explain(exc))
+        if scene is not None:
+            say(scene, unlisted=explain(exc))
+        return False
+    if scene is None:
         return False
     unsay(scene, "unlisted")
     if bad:
