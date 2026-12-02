@@ -54,7 +54,8 @@ ABSENT = object()
 
 _PROBLEMS: dict = {}  # scene.session_uid -> why this Scene's saved reference was not restored (memory only, never saved)
 _REFUSED: dict = {}  # scene.session_uid -> "missing" | "unverified": this load refused the Scene because of its store (Locate, case a)
-_KEEP_SELECTION: set = set()  # scene.session_uid of a Scene whose saved selection could not be shown: a save writes it again
+_KEEP_SELECTION: dict = {}  # scene.session_uid -> its attach record (`asrp_attached`) right after the load that could not show the saved
+# selection: a save writes that selection again only while the record is still that (any attach ends it)
 
 
 # --- paths --------------------------------------------------------------------------------------------------------------
@@ -169,7 +170,8 @@ def make_ref(scene, target_folder, source_folder, binding_id: str):
     if live is not None:
         binding, store = live
         selection = live_selection(scene, target_folder, scene.frame_current)
-        if selection is None and old is not None and scene.session_uid in _KEEP_SELECTION and old["revision"] == binding["revision"]:
+        if selection is None and old is not None and scene.session_uid in _KEEP_SELECTION and _KEEP_SELECTION[scene.session_uid] == scene.asrp_attached \
+                and old["revision"] == binding["revision"]:
             selection = carried_selection(old, source_folder, target_folder)  # shown nowhere now, but still the file's own
         return {"format": REF_FORMAT, "binding_id": binding_id, "store_id": binding["store_id"], "revision": binding["revision"],
                 "store_hint": relative_hint(target_folder, store), "session_id": None, "state_id": None, "selection": selection}
@@ -468,7 +470,7 @@ def save_post_fail(target=None, *_args) -> None:
 def on_open(scene) -> None:
     """A scene was opened in `scene` (Open scene or Open asset): it joins its file's document, with a binding of its own."""
     _PROBLEMS.pop(scene.session_uid, None)
-    _KEEP_SELECTION.discard(scene.session_uid)
+    _KEEP_SELECTION.pop(scene.session_uid, None)
     _REFUSED.pop(scene.session_uid, None)
     live = live_binding(scene)
     if live is None:
@@ -512,8 +514,11 @@ def restore_scene(scene, ref: dict, folder: str) -> None:
     try:
         view, read = verify_store(store, ref)
     except READ_ERRORS as exc:
-        _REFUSED[scene.session_uid] = "unverified"  # another store, a damaged or absent revision or blob: a good copy may be elsewhere
-        problem(scene, f"The scene of this file could not be verified in its store: {explain(exc)} Press Locate store to choose a good copy.")
+        if store_fault(exc):  # another store, a damaged or absent revision or blob: a good copy may be elsewhere
+            _REFUSED[scene.session_uid] = "unverified"
+            problem(scene, f"The scene of this file did not verify in its store: {sentence(explain(exc))} Press Locate store to choose a good copy.")
+        else:
+            problem(scene, f"The scene of this file could not be checked: {sentence(explain(exc))} Open the file again once that is fixed.")
         return
     asset.bind_view(scene, view, store, read)  # the rows, the store the attach reads from, and the edit fields
     restore_selection(scene, ref, folder)
@@ -526,17 +531,40 @@ def verify_store(store: str, ref: dict) -> tuple[dict, dict]:
     return view, asset.read_view(view)
 
 
+# The core's error codes that are a fault of the store itself (revision_store.py, scene_cli.py): another store id (store_mismatch), a
+# missing revision or blob (missing), a damaged one (digest_mismatch) or an invalid one (invalid). Not "io" (an input/output error),
+# "conflict" (a concurrent change), a timeout, or anything the add-on itself raised: those say the check could not be made.
+STORE_FAULTS = frozenset(("store_mismatch", "missing", "digest_mismatch", "invalid"))
+
+
+def store_fault(exc: BaseException) -> bool:
+    return isinstance(exc, scene_view.CoreError) and exc.code in STORE_FAULTS
+
+
+def sentence(text: str) -> str:
+    text = text.strip()
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
 READ_ERRORS = (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired)
 
 
 def restore_selection(scene, ref: dict, folder: str) -> None:
+    """The saved selection of a Scene whose store was verified and bound (see `attach_saved`). When it could not be shown, the
+    attach record as it is now is remembered: the selection is kept only while that record stays."""
+    attach_saved(scene, ref, folder)
+    if scene.session_uid in _KEEP_SELECTION:
+        _KEEP_SELECTION[scene.session_uid] = scene.asrp_attached
+
+
+def attach_saved(scene, ref: dict, folder: str) -> None:
     """The saved selection of a Scene whose store was verified and bound: find its results, check them and attach. What cannot be
     proven leaves the cache off and says why; the saved selection is then kept for the next save, not replaced."""
-    _KEEP_SELECTION.discard(scene.session_uid)
+    _KEEP_SELECTION.pop(scene.session_uid, None)
     sel = ref["selection"]
     if sel is None:
         return
-    _KEEP_SELECTION.add(scene.session_uid)
+    _KEEP_SELECTION[scene.session_uid] = None
     results = resolve_hint(sel["results_hint"], folder)
     if results is None or not os.path.exists(results):
         problem(scene, "The results this file was showing are not where they were saved. The cache stays off.")
@@ -553,7 +581,7 @@ def restore_selection(scene, ref: dict, folder: str) -> None:
     except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
         problem(scene, f"The saved result was not shown again: {explain(exc)}")
         return
-    _KEEP_SELECTION.discard(scene.session_uid)
+    _KEEP_SELECTION.pop(scene.session_uid, None)
 
 
 def on_load() -> None:
@@ -571,6 +599,9 @@ def on_load() -> None:
         restore_all(os.path.dirname(real(bpy.data.filepath)))
     finally:
         settle_blank_records(os.path.dirname(real(bpy.data.filepath)))
+        for scene in bpy.data.scenes:  # the attach record the load leaves is the one a kept selection is compared with
+            if scene.session_uid in _KEEP_SELECTION:
+                _KEEP_SELECTION[scene.session_uid] = scene.asrp_attached
 
 
 def settle_blank_records(folder: str) -> None:
@@ -657,7 +688,7 @@ def restore_all(folder: str) -> None:
 
 
 def needs_locate(scene) -> bool:
-    """Locate case (a): this load refused the Scene only because its store has no saved place or is not there."""
+    """Locate case (a): this load refused the Scene because of its store: no saved place, not there, or a store fault (ruling 91)."""
     return scene.session_uid in _REFUSED and parse_ref(scene) is not None and live_binding(scene) is None
 
 
@@ -726,12 +757,14 @@ def locate_store(scene, chosen: str) -> str:
     try:
         view, read = verify_store(candidate, want)
     except READ_ERRORS as exc:
-        raise ValueError(f"This folder is not the scene store of this file: {explain(exc)}") from exc
+        if store_fault(exc):
+            raise ValueError(f"This folder is not the scene store of this file: {explain(exc)}") from exc
+        raise ValueError(f"This folder could not be checked: {sentence(explain(exc))} Try again once that is fixed.") from exc
     reach("hint_pending", candidate)  # test machinery: the candidate verified, nothing of the Scene has changed yet
     folder = os.path.dirname(real(bpy.data.filepath)) if bpy.data.filepath else None
     located = {**ref, "store_hint": relative_hint(folder, candidate) if folder else None}
     if bound:
-        asset._OPEN_STORES[scene.session_uid] = os.path.abspath(candidate)
+        asset.set_open_store(scene, candidate)
         scene[PROP_REF] = dumps_ref(located)
     else:
         asset.bind_view(scene, view, candidate, read)
