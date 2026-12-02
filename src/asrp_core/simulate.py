@@ -124,6 +124,10 @@ def generator_settings(model: generate.Model | None = None) -> list[tuple]:
 class SceneRunError(Exception):
     """The scene could not be run; nothing was started. The message says what to do."""
 
+    def __init__(self, message: str, at: str | None = None):
+        super().__init__(message)
+        self.at = at
+
 
 @dataclass
 class SceneRun:
@@ -388,7 +392,18 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
     t0 = time.perf_counter()
     try:
         model = generate.build(scene_path, trajectory_path)
-    except (generate.GenerateError, ValueError, TypeError, OverflowError) as e:
+    except generate.GenerateError as e:
+        message = str(e)
+        # Match the diagnostics that generate.build and scene._check_trajectory emit for motion.
+        motion_error = (": trajectory: " in message or "; trajectory: " in message
+                        or message.startswith(("the trajectory needs ", "driver ", "a driver turns ")))
+        raise SceneRunError(message, trajectory_path.name if motion_error else None) from e
+    except (ValueError, TypeError, OverflowError, RecursionError) as e:
+        # Some trajectory decoding errors escape the legacy checker without its trajectory: prefix.
+        try:
+            trajectory.read(trajectory_path)
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            raise SceneRunError(str(e), trajectory_path.name) from e
         raise SceneRunError(str(e)) from e
     generated_s = time.perf_counter() - t0
     with tempfile.TemporaryDirectory() as tmp:
