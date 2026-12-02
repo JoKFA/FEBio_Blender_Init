@@ -39,11 +39,13 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -266,19 +268,37 @@ def jobs_list(store: Path, u: str, document: str, binding: str, owner, cwd: Path
                 "--binding", binding, "--owner-file", "-" if owner is None else owner, cwd=cwd, timeout=600)
 
 
-def listed(proc) -> list[dict]:
-    """A successful `jobs list`: exit 0, one JSON object {jobs:[record...]} and a LF, records sorted by job_id."""
+def _answer_object(proc) -> dict:
+    """A successful `jobs list`: exit 0, one JSON object {jobs:[record...], unreadable:[...]} and a LF, records
+    sorted by job_id (ruling 68 adds `unreadable`; no other key)."""
     assert proc.returncode == 0, said(proc)
     assert proc.stdout.endswith("\n") and proc.stdout.count("\n") == 1, said(proc)
     out = strict_loads(proc.stdout.encode("utf-8"))
-    assert isinstance(out, dict) and set(out) == {"jobs"} and isinstance(out["jobs"], list), out
+    assert isinstance(out, dict) and set(out) in ({"jobs"}, {"jobs", "unreadable"}), out
+    assert isinstance(out["jobs"], list), out
     for rec in out["jobs"]:
         assert isinstance(rec, dict) and set(rec) == JOB_KEYS, rec
         assert rec["format"] == "asrp-job/1" and rec["status"] in STATES, rec
         assert set(rec["request"]) == REQUEST_KEYS, rec
     ids = [rec["request"]["job_id"] for rec in out["jobs"]]
     assert ids == sorted(ids), f"jobs not sorted by job_id: {ids}"
+    return out
+
+
+def listed(proc) -> list[dict]:
+    """The records of a successful `jobs list` over a store whose records are all readable."""
+    out = _answer_object(proc)
+    assert out.get("unreadable", []) == [], out
     return out["jobs"]
+
+
+def answer(proc) -> tuple[list[dict], list[str]]:
+    """Ruling 68: (jobs, unreadable); `unreadable` is always present, a sorted list of job ids."""
+    out = _answer_object(proc)
+    assert "unreadable" in out, f"no unreadable key: {out}"
+    bad = out["unreadable"]
+    assert isinstance(bad, list) and all(isinstance(i, str) for i in bad) and bad == sorted(bad), out
+    return out["jobs"], bad
 
 
 def failed_json(proc, exit_code: int = 1) -> dict:
@@ -1024,3 +1044,155 @@ def test_C02_a_job_without_run_hint_stays_unconfirmed_even_beside_a_run_that_cla
     assert [x["request"]["job_id"] for x in shown] == [w["ids"]["j6"], j8]
     rec = by_id(shown)[j8]
     assert rec == at["record"], rec  # no run folder is scanned to guess the owner
+
+
+# --- rulings 68-70 (after the review of ticket 015) --------------------------------------------------------------
+
+
+def test_C02_jobs_list_on_a_healthy_store_answers_an_empty_unreadable_list(mailbox):
+    m = mailbox
+    got, bad = answer(jobs_list(m["store"], m["U"], m["dA"], m["bA"], m["a"], m["tmp"]))
+    assert bad == []
+    assert got == [m["recs"]["a_0"], m["recs"]["a_8"], m["recs"]["a_f"]]
+
+
+def _newer_format(w):
+    def make(p: Path):
+        p.write_bytes(canonical({"format": "asrp-job/2", "request": w["req"]["j1"] | {"job_id": p.stem},
+                                 "status": "starting", "run_hint": None, "results_sha256": None, "diagnostic": None}))
+    return make
+
+
+# each makes S/jobs/<uuid4>.json unreadable; ids chosen so that the order they are added in is not their sorted order
+UNREADABLE = {
+    "not_json": ("c", lambda w: lambda p: p.write_bytes(b'{"format": "asrp-job/1", "request": ')),
+    "folder": ("2", lambda w: lambda p: p.mkdir()),
+    "newer_format": ("9", _newer_format),
+}
+
+
+@pytest.mark.parametrize("case", [*sorted(UNREADABLE), "all_three"])
+def test_C02_one_unreadable_job_record_does_not_fail_the_listing_for_everyone(jobs, tmp_path, case):
+    """Ruling 68: a record that is not JSON, a folder in a record's place and a record of a newer format are each
+    named in `unreadable` (ids from the file names, sorted); A's own jobs are listed as before."""
+    w = jobs
+    w.need("j1")
+    w.need("j4")
+    w.need("j5")
+    store = _copy_world(w, tmp_path)
+    # expected: A's records as they lie on disk (j1 complete with its own run's digest, j4 failed, j5 cancelled)
+    expected = [read_record(store, w["ids"][n]) for n in ("j4", "j5", "j1")]
+    check_complete(expected[2], w["req"]["j1"], store, w["U"], w["R"])
+    assert listed(lst(w, "A", store=store, cwd=tmp_path)) == expected  # the copy before any damage
+    names = list(UNREADABLE) if case == "all_three" else [case]  # added c..., 2..., 9...
+    steps = [(uuid4_starting(UNREADABLE[n][0]), UNREADABLE[n][1](w)) for n in names]
+    added = []
+    for job_id, make in steps:
+        make(job_record_path(store, job_id))
+        added.append(job_id)
+        before = tree(store)
+        got, bad = answer(lst(w, "A", store=store, cwd=tmp_path))
+        assert got == expected, (job_id, got)
+        assert bad == sorted(added), (bad, sorted(added))
+        assert tree(store) == before
+
+
+def _not_this_jobs_sibling(w, store, run1):
+    """(a) j1's record names j2's run and j2's digest (both real, complete, same revision and motion)."""
+    hint2 = read_record(store, w["ids"]["j2"])["run_hint"]
+    digest2 = sha((resolve_hint(store, hint2) / RESULTS).read_bytes())
+    assert digest2 == read_record(store, w["ids"]["j2"])["results_sha256"]
+    _rewrite_record(store, w["ids"]["j1"], lambda rec: rec.update(run_hint=hint2, results_sha256=digest2))
+    return w["docs"]["A"], digest2
+
+
+def _not_this_jobs_document(w, store, run1):
+    """(b) the stored request's document_id edited; the record is asked for by that other document."""
+    other = str(uuid.uuid4())
+    _rewrite_record(store, w["ids"]["j1"], lambda rec: rec["request"].update(document_id=other))
+    return other, None
+
+
+def _not_this_jobs_results(w, store, run1):
+    """(c) the results.json at the run_hint replaced by different valid bytes (same content, other spelling)."""
+    data = (run1 / RESULTS).read_bytes()
+    new = (json.dumps(strict_loads(data), indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+    assert new != data and strict_loads(new) == strict_loads(data)
+    (run1 / RESULTS).write_bytes(new)
+    return w["docs"]["A"], None
+
+
+NOT_THIS_JOBS = {
+    "untouched": None,  # positive control
+    "sibling_run_and_digest": _not_this_jobs_sibling,
+    "document_id_edited": _not_this_jobs_document,
+    "results_json_replaced": _not_this_jobs_results,
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_THIS_JOBS))
+def test_C02_a_record_that_says_complete_is_shown_complete_only_when_it_is_this_jobs(jobs, tmp_path, case):
+    """Ruling 69 (with ruling 32): otherwise the stored state with results_sha256 null, never another digest."""
+    w = jobs
+    w.need("j1")
+    w.need("j2")
+    store = _copy_world(w, tmp_path)
+    j1 = w["ids"]["j1"]
+    run1 = resolve_hint(store, read_record(store, j1)["run_hint"])
+    assert tmp_path.resolve() in run1.parents
+    own_digest = sha((run1 / RESULTS).read_bytes())
+    change = NOT_THIS_JOBS[case]
+    document, foreign = (w["docs"]["A"], None) if change is None else change(w, store, run1)
+    disk = read_record(store, j1)
+    assert disk["status"] == "complete" and disk["results_sha256"] is not None, disk
+    before = tree(store)
+    got = by_id(listed(jobs_list(store, w["U"], document, w["binds"]["A"], w["who"]["j1"][1], tmp_path)))
+    rec = got[j1]
+    if change is None:
+        check_complete(rec, w["req"]["j1"], store, w["U"], w["R"])
+        assert rec["results_sha256"] == own_digest == disk["results_sha256"]
+    else:
+        assert rec["results_sha256"] is None, rec
+        assert foreign is None or rec["results_sha256"] != foreign
+        assert rec == disk | {"results_sha256": None}, (rec, disk)
+    assert tree(store) == before
+
+
+UNC_HINTS = {"forward": "//server/share/run", "backslash": "\\\\server\\share\\run"}
+
+
+@pytest.mark.parametrize("status", ["complete", "running"])
+@pytest.mark.parametrize("form", sorted(UNC_HINTS))
+def test_C02_a_network_run_hint_is_not_followed(mailbox, form, status):
+    """Ruling 70: a UNC run_hint is refused: shown in its stored state, results_sha256 null, and quickly (a network
+    lookup would be noticed by the time bound)."""
+    m = mailbox
+    motion = m["tmp"] / "trajectory.json"
+    req = make_request(uuid4_starting("9"), m["dA"], m["bA"], m["a"], m["U"], m["R"], motion)
+    stored = write_record(m["store"], req, status, run_hint=UNC_HINTS[form],
+                          results_sha256=sha(b"not this job's results") if status == "complete" else None)
+    t0 = time.monotonic()
+    proc = jobs_list(m["store"], m["U"], m["dA"], m["bA"], m["a"], m["tmp"])
+    took = time.monotonic() - t0
+    rec = by_id(listed(proc))[req["job_id"]]
+    assert rec == stored | {"results_sha256": None}, rec
+    assert took < 10, f"jobs list took {took:.1f} s: the network path was looked up"
+
+
+def test_C02_the_diagnostic_of_a_job_that_failed_before_its_run_folder_names_no_absolute_path(start):
+    """Ruling 70: the diagnostic is English (ASCII here), non-empty, with no absolute path of this machine."""
+    s = start
+    runs_file = s["tmp"] / "runs is a file"
+    runs_file.write_bytes(b"")
+    path = write_request(s["tmp"] / "请求 request.json", s["request"])
+    proc = asrp(*job_args(s["R"], s["motion"], s["store"], s["U"], path, runs_file), cwd=s["tmp"])
+    assert proc.returncode != 0, said(proc)
+    rec = read_record(s["store"], s["request"]["job_id"])
+    assert rec is not None and rec["status"] == "failed", (rec, said(proc))
+    diag = rec["diagnostic"]
+    assert isinstance(diag, str) and diag.strip(), rec
+    assert diag.isascii(), diag
+    root = str(s["tmp"].resolve())
+    for spelling in {root, root.replace("\\", "/"), str(s["tmp"]), str(s["tmp"]).replace("\\", "/")}:
+        assert spelling.lower() not in diag.lower(), diag
+    assert not re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]", diag), diag
