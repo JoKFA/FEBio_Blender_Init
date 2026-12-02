@@ -8,18 +8,16 @@ them. Each file is read once and its bytes are used for both the digest and the 
 from __future__ import annotations
 
 import math
-import struct
 from pathlib import Path
 
 import numpy as np
 
-from asrp_core import results
+from asrp_core import playback, results
+from asrp_core.playback import PC2_HEAD, PC2_MAGIC
 from asrp_core.revision_store import RevisionError, canonical, sha256, strict_json
 from asrp_core.scene_view import reference_sha256
 
-PLAYBACK_FORMAT = "asrp-playback/1"
-PC2_HEAD = struct.Struct("<12siiffi")
-PC2_MAGIC = b"POINTCACHE2\0"
+PLAYBACK_FORMAT = playback.FORMAT
 OBJECT_ID = "bundle.object"
 SURFACE_ID = "bundle.surface"
 PRODUCER = "legacy.pc2"
@@ -29,7 +27,7 @@ BUNDLE_ONLY_NOTE = "Bundle only — original scene point order unverified"
 RESERVED = {results.PLAYBACK_NAME, results.RESULTS_NAME, results.REQUIRED_NAME, *results.RUN_RECORDS}
 
 
-def _number(value) -> bool:
+def finite_number(value) -> bool:
     """A JSON number that is a finite float; a huge integer that no float can hold is not one."""
     if not isinstance(value, int | float) or isinstance(value, bool):
         return False
@@ -39,22 +37,38 @@ def _number(value) -> bool:
         return False
 
 
-def _index(value) -> bool:
+def is_index(value) -> bool:
+    """A JSON integer, not a boolean."""
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _check_rest(pb: dict) -> None:
+def playback_object(raw: bytes, at: str) -> dict:
+    """The format dispatch of a playback.json, shared by every reader: an object of format asrp-playback/1 that is
+    not an external reference package (a top-level `topology`, ruling 16)."""
+    pb = strict_json(raw, at)
+    if not isinstance(pb, dict) or not isinstance(pb.get("format"), str):
+        raise RevisionError("invalid", "playback.json is an object with a format", at)
+    if pb["format"] != PLAYBACK_FORMAT:
+        raise RevisionError("unsupported_format", "Unknown playback format", at, PLAYBACK_FORMAT, pb["format"])
+    if "topology" in pb:
+        raise RevisionError("unsupported_format", "An external reference package is not an ASRP result", at)
+    return pb
+
+
+def check_rest(pb: dict) -> None:
+    """playback.json's rest surface: non-empty rows of three finite numbers, faces of at least three distinct rows
+    inside the vertices."""
     at = results.PLAYBACK_NAME
     vertices, faces = pb.get("vertices"), pb.get("faces")
     if not isinstance(vertices, list) or not vertices:
         raise RevisionError("invalid", "vertices must be a non-empty list", f"{at}#/vertices")
     for row, vertex in enumerate(vertices):
-        if not isinstance(vertex, list) or len(vertex) != 3 or not all(_number(c) for c in vertex):
+        if not isinstance(vertex, list) or len(vertex) != 3 or not all(finite_number(c) for c in vertex):
             raise RevisionError("invalid", "Each vertex is three finite numbers", f"{at}#/vertices/{row}")
     if not isinstance(faces, list) or not faces:
         raise RevisionError("invalid", "faces must be a non-empty list", f"{at}#/faces")
     for row, face in enumerate(faces):
-        if (not isinstance(face, list) or len(face) < 3 or not all(_index(i) for i in face)
+        if (not isinstance(face, list) or len(face) < 3 or not all(is_index(i) for i in face)
                 or len(set(face)) != len(face)):
             raise RevisionError("invalid", "Each face lists at least three distinct vertex indices",
                                 f"{at}#/faces/{row}")
@@ -88,8 +102,9 @@ def _declared_caches(pb: dict) -> dict[str, str]:
     return layers
 
 
-def _read_pc2(data: bytes, name: str) -> np.ndarray:
-    """A PC2 file strictly: magic, version 1, positive counts, start 0, rate 1, exact length, finite values."""
+def read_pc2(data: bytes, name: str) -> np.ndarray:
+    """The one strict, read-only PC2 check: magic, version 1, positive counts, start 0, rate 1, exact length, finite
+    values. Returns the float32 values (samples, points, 3)."""
     if len(data) < PC2_HEAD.size:
         raise RevisionError("invalid", "Shorter than a PC2 header", name, actual=len(data))
     magic, version, points, start, rate, samples = PC2_HEAD.unpack_from(data)
@@ -101,8 +116,10 @@ def _read_pc2(data: bytes, name: str) -> np.ndarray:
         raise RevisionError("invalid", "A PC2 file holds at least one point and one sample", name,
                             actual={"points": points, "samples": samples})
     if not start == 0.0 or not rate == 1.0:
+        # a NaN or infinite header value is reported as text: a JSON error object cannot hold it as a number
+        found = {key: value if math.isfinite(value) else repr(value) for key, value in (("start", start), ("rate", rate))}
         raise RevisionError("invalid", "A cache starts at 0.0 with sample rate 1.0", name, {"start": 0.0, "rate": 1.0},
-                            {"start": start, "rate": rate})
+                            found)
     length = PC2_HEAD.size + 12 * points * samples
     if len(data) != length:
         raise RevisionError("invalid", "The length does not fit the header", name, length, len(data))
@@ -112,33 +129,28 @@ def _read_pc2(data: bytes, name: str) -> np.ndarray:
     return values
 
 
+
 def read_bundle(root: Path) -> results.ResultsRead:
     at = results.PLAYBACK_NAME
     raw = results.read_member(root, at)
-    pb = strict_json(raw, at)
-    if not isinstance(pb, dict) or not isinstance(pb.get("format"), str):
-        raise RevisionError("invalid", "playback.json is an object with a format", at)
-    if pb["format"] != PLAYBACK_FORMAT:
-        raise RevisionError("unsupported_format", "Unknown playback format", at, PLAYBACK_FORMAT, pb["format"])
-    if "topology" in pb:
-        raise RevisionError("unsupported_format", "An external reference package is not an ASRP result", at)
+    pb = playback_object(raw, at)
     if pb.get("units") != "mm":
         raise RevisionError("invalid", "Units must be mm", f"{at}#/units", "mm", pb.get("units"))
     fps = pb.get("fps")
-    if not _number(fps) or fps <= 0:
+    if not finite_number(fps) or fps <= 0:
         raise RevisionError("invalid", "fps must be a positive finite number", f"{at}#/fps", actual=fps)
-    _check_rest(pb)
+    check_rest(pb)
     layers = _declared_caches(pb)
 
     refs = {at: results.file_ref(at, PLAYBACK_FORMAT, raw)}
     arrays: dict[str, np.ndarray] = {}
     for layer, name in layers.items():
         data = results.read_member(root, name)
-        arrays[layer] = _read_pc2(data, name)
+        arrays[layer] = read_pc2(data, name)
         refs[name] = results.file_ref(name, "pc2/1", data)
 
     frames, points = arrays["physics"].shape[:2]
-    if not _index(pb.get("frame_count")) or pb["frame_count"] != frames:
+    if not is_index(pb.get("frame_count")) or pb["frame_count"] != frames:
         # expected is what the bytes give, actual is what playback.json claims
         raise RevisionError("invalid", "frame_count differs from the frames in the cache", f"{at}#/frame_count",
                             frames, pb.get("frame_count"))
