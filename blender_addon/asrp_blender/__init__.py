@@ -11,7 +11,7 @@ from pathlib import Path
 import bpy
 from bpy.app.handlers import persistent
 
-from . import asset, attach_panel, bundle_preview, compare, loading, scene_view, session
+from . import asset, attach_panel, blend_ref, bundle_preview, compare, loading, scene_view, session
 from .attach_panel import ASRP_OT_attach_result, ASRP_PT_results_source
 from .session import (
     ENDED,
@@ -653,16 +653,12 @@ def on_load_post(*_args) -> None:
     the new file; the finished run's results are added to the scene that is current then."""
     asset._SAVED_SHADING.clear()  # the highlight of the file that was open is not this file's
     asset._SAVED_ACTIVE.clear()
+    blend_ref.on_load()  # the references saved in the file are verified and their results attached again, before anything follows them
     if compare.SESSION.state in ("done", "failed"):
         compare.SESSION.reset()
-    try:
-        compare.sync(bpy.context)  # a file saved with the colours or Ziva's lips on: the handler is armed again
-    except (RuntimeError, ValueError, OSError):
-        pass
-    try:
-        asset.follow_lips(bpy.context.scene)  # the highlight is verified again against the file just loaded (ruling 73)
-    except (RuntimeError, ValueError, OSError):
-        pass
+    # every Blender Scene, not only the current one: its Advanced results, Ziva's lips and the colours (a file saved with them on
+    # arms the handler again) and the highlight points (ruling 73) are verified against the file just loaded; each stays off unless it passes
+    blend_ref.verify_overlays()
     if SESSION.state == "running":
         show_entry(bpy.context.scene, -1)  # the opened file's saved shown result is not this run's
         ensure_timer()
@@ -761,6 +757,7 @@ class ASRP_OT_open_asset(bpy.types.Operator):
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         SESSION.reset()  # the asset is new: "Complete" of a run on the asset before it is not this asset's status
+        blend_ref.on_open(context.scene)
         hidden = context.scene.asrp_asset_hidden
         self.report({"INFO"}, f"Opened {len(made)} objects: {', '.join(scene_view.legacy_key(o) for o in made)}" + (f"; hid {hidden}" if hidden else ""))
         return {"FINISHED"}
@@ -788,6 +785,7 @@ class ASRP_OT_open_scene(bpy.types.Operator):
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         SESSION.reset()  # the scene is new: the status of a run on the one before it is not this scene's
+        blend_ref.on_open(context.scene)
         hidden = context.scene.asrp_asset_hidden
         self.report({"INFO"}, f"Opened {len(made)} objects: {', '.join(scene_view.legacy_key(o) for o in made)}" + (f"; hid {hidden}" if hidden else ""))
         return {"FINISHED"}
@@ -1584,6 +1582,7 @@ def register():
     session.preference_project = preference_project
     if on_load_post not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(on_load_post)
+    blend_ref.register()  # the save handlers and the File reference panel
     _exit_handler = register_exit_handler(SESSION)
 
 
@@ -1600,6 +1599,7 @@ def unregister():
     compare.unregister_handlers()
     if on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(on_load_post)
+    blend_ref.unregister()
     # Blender's exit calls unregister() for an installed add-on before Python shuts down, so the run is stopped here:
     # cancel file, wait at most EXIT_WAIT_S for the core to stop FEBio, then kill the tree. atexit is only the fallback.
     SESSION.close(wait=EXIT_WAIT_S)
