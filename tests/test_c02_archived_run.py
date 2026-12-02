@@ -141,7 +141,10 @@ def file_format(rel: str, data: bytes) -> str:
     d = json.loads(data)
     if isinstance(d, dict):
         if d.get("format") == "asrp-tetmesh":
-            return f"asrp-tetmesh/{d['format_version']}"
+            version = d["format_version"]  # compared by value, as the writer does: 1.0 is version 1 (ruling A)
+            if isinstance(version, float) and version.is_integer():
+                version = int(version)
+            return f"asrp-tetmesh/{version}"
         for key in ("format", "format_version"):
             if isinstance(d.get(key), str):
                 return d[key]
@@ -1269,3 +1272,193 @@ def test_C02_rev2_d3_a_huge_number_in_a_field_the_reader_uses_is_refused(two_lay
     }[field])
     reseal(root)
     refuse_case(root, tmp_path / "work", "invalid", "trajectory.json")
+
+
+# --- revision 3 of ticket 006 (REVISION_006r3_007r1, rulings A to F) ----------------------------------------------
+# Built as before: a real run folder, one thing changed, resealed where needed, then the real command.
+
+
+def _replace_once(path: Path, old: str, new: str) -> None:
+    """Change one spelling in a text file in place, keeping every other byte (the tet file's own layout)."""
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, (path.name, old)
+    path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+
+
+@pytest.fixture(scope="module")
+def tet_version_one_point_zero(tmp_path_factory) -> tuple[subprocess.CompletedProcess, Path | None]:
+    """The real command on a scene whose tet file writes format_version 1.0. The tet loader compares by value
+    (tetmesh.load: 1.0 == 1), so the writer runs it; ruling A asks the reader to accept the run it made."""
+    _need_febio()
+    root = tmp_path_factory.mktemp("c02_tet_1_0")
+    scene, motion, _ = tb.lip_box(root / "box", landmarks=False)
+    _replace_once(scene.parent / "tissue_tet.json", '"format_version": 1,', '"format_version": 1.0,')
+    proc, run_dir = tb.asrp_run(scene, motion, root / "runs")
+    return proc, (historical(run_dir) if run_dir is not None else None)
+
+
+def test_C02_rev3_a_a_tet_file_of_format_version_1_0_reads_as_version_1(tet_version_one_point_zero, tmp_path):
+    proc, run_dir = tet_version_one_point_zero
+    assert run_dir is not None and proc.returncode == 0, \
+        f"ruling A: format_version 1.0 is version 1, the run must start and complete:\n{said(proc)}"
+    root = copy_run(run_dir, tmp_path / "run")
+    assert read_json(root, "tissue_tet.json")["format_version"] == 1.0  # the run kept the bytes it was given
+    assert '"format_version": 1.0,' in (root / "tissue_tet.json").read_text(encoding="utf-8")
+    assert read_json(root, "provenance.json")["status"] == "complete"
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    check_run_manifest(m, root)
+    tet = [f for f in m["evidence"] if f["path"] == "tissue_tet.json"]
+    assert tet == [{"path": "tissue_tet.json", "format": "asrp-tetmesh/1", "bytes": len(before["tissue_tet.json"]),
+                    "sha256": sha(before["tissue_tet.json"])}], tet
+    assert tree(root) == before
+
+
+def _check_passed(name: str, value):
+    def change(d):
+        d["checks"][name]["passed"] = value
+    return change
+
+
+def _check_without_passed(d):
+    del d["checks"]["b2"]["passed"]  # b2: a name `at` cannot hold by accident
+
+
+def _check_a_and_total_false(d):
+    d["checks"]["a"]["passed"] = False
+    d["passed"] = False  # the writer's rule gives false, so only ruling B can find it
+
+
+RULING_B = {
+    # name: (change to run_report.json, a text `at` must hold besides run_report.json)
+    "passed_is_the_integer_1": (_check_passed("b", 1), None),
+    "a_check_without_passed": (_check_without_passed, "b2"),
+    "check_a_false_and_total_false": (_check_a_and_total_false, None),
+}
+
+
+@pytest.mark.parametrize("case", list(RULING_B))
+def test_C02_rev3_b_the_reports_checks_are_read_strictly(two_layers, tmp_path, case):
+    change, also = RULING_B[case]
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "run_report.json", change)
+    reseal(root)
+    err = refuse_case(root, tmp_path / "work", "invalid", "run_report.json")
+    if also is not None:
+        assert also in str(err["at"]), err
+
+
+def test_C02_rev3_b_control_another_check_false_with_the_total_false_reads(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+
+    def change(d):
+        d["checks"]["b"]["passed"] = False
+        d["passed"] = False
+    edit_json(root, "run_report.json", change)
+    reseal(root)
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    check_run_manifest(m, root)
+    assert m["status"]["plausibility_passed"] is False
+    assert tree(root) == before
+
+
+@pytest.fixture(scope="module")
+def landmarks_not_moved(tmp_path_factory) -> tuple[Path, dict]:
+    """A real run of the box whose scene has landmarks but whose motion has no landmarks section: the writer reports
+    the layer not applied. Returned with the landmarks section the motion had before it was taken out."""
+    _need_febio()
+    root = tmp_path_factory.mktemp("c02_landmarks_not_moved")
+    scene, motion, _ = tb.lip_box(root / "box")
+    section = read_json(motion.parent, motion.name)["landmarks"]
+    edit_json(motion.parent, motion.name, lambda d: d.pop("landmarks"))
+    run_dir = real_run(scene, motion, root / "runs")
+    assert read_json(run_dir, "scene.json")["landmarks"] is not None
+    assert read_json(run_dir, "run_report.json")["landmark_layer"]["applied"] is False
+    return run_dir, section
+
+
+def test_C02_rev3_c_landmark_motion_beside_a_layer_reported_not_applied_is_refused(landmarks_not_moved, tmp_path):
+    run_dir, section = landmarks_not_moved
+    control = copy_run(run_dir, tmp_path / "control")  # as the writer left it, the run reads
+    check_run_manifest(succeeded(inspect(control, cwd=tmp_path / "work")), control)
+    root = copy_run(run_dir, tmp_path / "run")
+    assert any(any(any(x) for x in frame) for frame in section["translations_mm"])  # it moves the landmarks
+    edit_json(root, "trajectory.json", lambda d: d.update(landmarks=section))
+    reseal(root)
+    err = refuse_case(root, tmp_path / "work", "invalid", ("trajectory.json", "run_report.json"))
+    text = json.dumps(err).lower()
+    assert "trajectory" in text and "report" in text, f"the error must name both sides of the contradiction: {err}"
+
+
+def test_C02_rev3_d_playback_json_without_node_ids_is_refused(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "playback.json", lambda d: d.pop("node_ids"))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "playback.json")
+
+
+def test_C02_rev3_d_a_settled_shape_marked_available_without_a_frame_is_refused(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "run_report.json", lambda d: d["settled_shape"].update(available=True, frame=None))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "run_report.json")
+
+
+def test_C02_rev3_d_a_header_of_another_version_is_reported_before_its_recorded_array_is_missed(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "physics/display.json", lambda d: d.update(format="asrp-display/3"))
+    reseal(root)
+    (root / "physics/display.npy").unlink()  # still recorded in provenance.json
+    assert "physics/display.npy" in read_json(root, "provenance.json")["outputs"]
+    refuse_case(root, tmp_path / "work", "unsupported_format", "physics/display.json")
+
+
+def _scene_check(root: Path, work: Path) -> subprocess.CompletedProcess:
+    """Today's loader on a copy of the archived scene (`asrp check`), to show the field changed is one it checks."""
+    copy = copy_run(root, work / "checked")
+    work.mkdir(parents=True, exist_ok=True)
+    return subprocess.run([sys.executable, "-m", "asrp_core.cli", "check", str(copy / "scene.json")], cwd=work,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+
+
+RULING_E = {
+    # name: (the tet file's spelling changed, what today's loader says about it)
+    "source_sha256": (lambda tet: ('"sha256": "' + tet["source"]["sha256"] + '"', '"sha256": "' + "0" * 64 + '"'),
+                      "another surface"),
+    "mm_per_scene_unit": (lambda tet: ('"mm_per_scene_unit": 1.0,', '"mm_per_scene_unit": 2.0,'),
+                          "mm_per_scene_unit"),
+}
+
+
+@pytest.mark.parametrize("case", list(RULING_E))
+def test_C02_rev3_e_a_tet_file_that_does_not_belong_to_its_scene_is_refused(two_layers, tmp_path, case):
+    # The scene declares the tet file by path and content digest only; the content digest covers nodes and tets, so
+    # it stays true. The changed bytes are resealed in provenance.json; nothing but the scene-against-tet check can
+    # find them.
+    spelling, says = RULING_E[case]
+    control = _scene_check(two_layers, tmp_path / "control")
+    assert control.returncode == 0, said(control)
+    root = copy_run(two_layers, tmp_path / "run")
+    old, new = spelling(read_json(root, "tissue_tet.json"))
+    _replace_once(root / "tissue_tet.json", old, new)
+    reseal(root)
+    loader = _scene_check(root, tmp_path / "loader")
+    assert loader.returncode != 0 and says in loader.stdout, said(loader)  # the loader refuses this scene
+    refuse_case(root, tmp_path / "work", {"invalid", "digest_mismatch"}, ("tissue_tet.json", "scene.json"))
+
+
+def _row_of_three(s):
+    s["weights"][0] = [[0, 0.5, 0.5]]
+
+
+def _row_not_a_list(s):
+    s["weights"][0] = 0.5
+
+
+@pytest.mark.parametrize("change", [_row_of_three, _row_not_a_list], ids=["pair_of_three", "row_not_a_list"])
+def test_C02_rev3_f_a_malformed_sparse_weights_row_is_invalid_at_the_weights_file(two_layers, tmp_path, change):
+    root = copy_run(two_layers, tmp_path / "run")
+    set_skin(root, _skin(root, change))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "skin_mm.json")

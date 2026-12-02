@@ -6,7 +6,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
-from asrp_core import legacy_results, results, revision_store, v1_revision
+from asrp_core import legacy_results, results, revision_store, run, v1_revision
 from asrp_core.revision_store import RevisionError, canonical, sha256, verify_digest
 
 
@@ -28,16 +28,31 @@ def _revision_source(store: Path, revision: str, expected_store_id: str | None) 
 
 def _file_source(source: Path) -> v1_revision.V1Revision:
     root = source.parent.resolve()
-    declaration = revision_store.resolved_under(root, source.name)
+
+    def resolve(name):
+        try:
+            return revision_store.resolved_under(root, name)
+        except RevisionError as exc:
+            raise RevisionError(exc.details["code"], run.scrub_paths(str(exc), root), name) from exc
+
+    declaration = resolve(source.name)
+
+    def read_file(name, target):
+        try:
+            return revision_store.read_regular(root, target)
+        except RevisionError as exc:
+            raise RevisionError(exc.details["code"], str(exc), name) from exc
+        except OSError as exc:
+            raise RevisionError("io", f"Cannot read file: {exc.strerror or type(exc).__name__}", name) from exc
 
     def read_files(names):
-        targets = {name: revision_store.resolved_under(root, name) for name in names}
+        targets = {name: resolve(name) for name in names}
         for name, target in targets.items():
             if revision_store.same_path(target, declaration):
                 raise RevisionError("invalid", "A dependency aliases the scene declaration", name)
-        return {name: revision_store.read_regular(root, target) for name, target in targets.items()}
+        return {name: read_file(name, target) for name, target in targets.items()}
 
-    return v1_revision.assemble_v1(revision_store.read_regular(root, declaration), read_files, source)
+    return v1_revision.assemble_v1(read_file(source.name, declaration), read_files, source.name)
 
 
 @contextmanager
@@ -54,7 +69,12 @@ def scene_source(scene: str, motion: Path, store: Path | None, expected_store_id
             scene_path = scene_path.rename(scene_path.with_name(Path(scene).name))
         motion_path = root / "motion" / motion.name
         motion_path.parent.mkdir()
-        shutil.copyfile(motion, motion_path)
+        try:
+            shutil.copyfile(motion, motion_path)
+        except OSError as exc:
+            code = "missing" if isinstance(exc, FileNotFoundError) else "io"
+            raise RevisionError(code, f"Cannot copy trajectory: {exc.strerror or type(exc).__name__}", motion.name) \
+                from exc
         yield scene_path, motion_path, tuple(frozen.files), binding
 
 
@@ -63,15 +83,18 @@ class RunArchive:
 
     def __init__(self, binding: dict | None):
         self.binding = canonical(binding) if binding is not None else None
-        self.barrier = revision_store._TestBarrier()
+        self.barrier = revision_store.TestBarrier()
 
     def start(self, root: Path) -> None:
-        try:
-            revision_store.write_new(root / results.REQUIRED_NAME, canonical({"format": results.REQUIRED_FORMAT}))
-            if self.binding is not None:
-                revision_store.write_new(root / results.BINDING_NAME, self.binding)
-        except OSError as exc:
-            raise RevisionError("io", f"Cannot write run metadata: {exc}", exc.filename or root) from exc
+        members = {results.REQUIRED_NAME: canonical({"format": results.REQUIRED_FORMAT})}
+        if self.binding is not None:
+            members[results.BINDING_NAME] = self.binding
+        for name, data in members.items():
+            try:
+                revision_store.write_new(root / name, data)
+            except OSError as exc:
+                raise RevisionError("io", f"Cannot write run metadata: {exc.strerror or type(exc).__name__}", name) \
+                    from exc
         self.barrier.reach("run_started", root.resolve())
 
     def publish(self, root: Path) -> results.ResultsRead:
@@ -88,15 +111,23 @@ class RunArchive:
 
         read = legacy_results.read_run_folder(root, allow_binding=True, sealed_files=sealed)
         data = canonical(read.manifest)
-        stage = Path(mkdtemp(prefix=".results-", dir=root))
+        name = results.RESULTS_NAME
+        stage = None
         try:
-            candidate = stage / results.RESULTS_NAME
+            stage = Path(mkdtemp(prefix=".results-", dir=root))
+            candidate = stage / name
             revision_store.write_new(candidate, data)
-            target = root / results.RESULTS_NAME
-            if not revision_store.install_new(candidate, target):
-                existing = results.read_member(root, results.RESULTS_NAME)
-                revision_store._verify_bytes(existing, data, target)
+            if not revision_store.install_new(candidate, root / name):
+                existing = results.read_member(root, name)
+                revision_store.verify_bytes(existing, data, name)
+        except OSError as exc:
+            raise RevisionError("io", f"Cannot publish results: {exc.strerror or type(exc).__name__}", name) from exc
+        except RevisionError as exc:
+            details = exc.details
+            message = run.scrub_paths(str(exc), root)
+            raise RevisionError(details["code"], message, name, details["expected"], details["actual"]) from exc
         finally:
-            with suppress(OSError):
-                shutil.rmtree(stage)
+            if stage is not None:
+                with suppress(OSError):
+                    shutil.rmtree(stage)
         return read

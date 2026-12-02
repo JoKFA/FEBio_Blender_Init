@@ -221,17 +221,23 @@ def cmd_run(args: argparse.Namespace) -> int:
     def show(p: run.Progress) -> None:
         print(f"progress   frame {p.done} / {p.total if p.total is not None else '?'}", flush=True)
 
+    def usage(message: str) -> int:
+        if args.store is not None or args.expect_store_id is not None:
+            return error_exit(RevisionError("usage", message))
+        print(f"ERROR  {message}")
+        return 2
+
     if (args.feb is not None
             and any(value is not None for value in (args.scene, args.trajectory, args.store, args.expect_store_id))):
-        return error_exit(RevisionError("usage", "--feb is exclusive with scene, trajectory and store arguments"))
+        return usage("--feb is exclusive with scene, trajectory and store arguments")
     if args.store is None and (args.expect_store_id is not None
                                or (args.scene and HEX64.fullmatch(args.scene))):
-        return error_exit(RevisionError("usage", "A scene revision or --expect-store-id requires --store"))
+        return usage("A scene revision or --expect-store-id requires --store")
     if not math.isfinite(args.timeout):
-        return error_exit(RevisionError("usage", "--timeout must be finite"))
+        return usage("--timeout must be finite")
     if args.feb is None:
         if not (args.scene and args.trajectory):
-            return error_exit(RevisionError("usage", "Give a scene and trajectory, or --feb <existing .feb>"))
+            return usage("Give a scene and trajectory, or --feb <existing .feb>")
         return run_scene(args, show)
 
     try:
@@ -261,16 +267,24 @@ def surface_text(h: dict) -> str:
 def run_scene(args: argparse.Namespace, show) -> int:
     from pathlib import Path
 
-    from asrp_core import run, run_revision, simulate
+    from asrp_core import results, run, run_revision, simulate
     from asrp_core.cli_common import error_exit
     from asrp_core.doctor import febio_exe
     from asrp_core.revision_store import RevisionError
 
-    bound = args.store is not None
-    store = Path(args.store) if bound else None
+    store = Path(args.store) if args.store is not None else None
+    scene_path = Path(args.scene)
+    motion = Path(args.trajectory)
+
+    def not_started(message: str) -> int:
+        text = run.scrub_paths(message, scene_path.parent.resolve())
+        print(f"ERROR  {' '.join(text.splitlines())}")
+        print("run NOT STARTED")
+        return 1
+
     try:
         with run_revision.scene_source(
-            args.scene, Path(args.trajectory), store, args.expect_store_id
+            args.scene, motion, store, args.expect_store_id
         ) as (scene_path, motion, revision_inputs, binding):
             archive = run_revision.RunArchive(binding)
 
@@ -282,15 +296,22 @@ def run_scene(args: argparse.Namespace, show) -> int:
                                         args.name, show, None, args.timeout, args.threads, on_start,
                                         revision_inputs=revision_inputs)
     except RevisionError as exc:
-        return error_exit(exc)
-    except (simulate.SceneRunError, run.RunError, OSError, ValueError, RuntimeError, ArithmeticError, TypeError,
+        if store is not None:
+            return error_exit(exc)
+        at = exc.details["at"] or Path(args.scene).name
+        return not_started(f"{at}: {exc}")
+    except simulate.SceneRunError as exc:
+        folder = motion.parent if exc.at else scene_path.parent
+        message = run.scrub_paths(str(exc), folder.resolve())
+        if store is not None:
+            return error_exit(RevisionError("invalid", message, exc.at or args.scene))
+        return not_started(message)
+    except (run.RunError, OSError, ValueError, RuntimeError, ArithmeticError, TypeError,
             LookupError) as e:
-        if bound:
+        if store is not None:
             code = "missing" if isinstance(e, FileNotFoundError) else "io" if isinstance(e, OSError) else "invalid"
             return error_exit(RevisionError(code, str(e), getattr(e, "filename", None) or args.scene))
-        print(f"ERROR  {e}")
-        print("run NOT STARTED")
-        return 1
+        return not_started(str(e))
     if result.status == "complete":
         try:
             archive.publish(result.run_dir)
@@ -299,9 +320,12 @@ def run_scene(args: argparse.Namespace, show) -> int:
             return error_exit(RevisionError(details["code"], f"Results packaging failed: {exc}", details["at"],
                                             details["expected"], details["actual"]))
         except OSError as exc:
-            return error_exit(RevisionError("io", f"Results packaging failed: {exc}", exc.filename or result.run_dir))
+            message = run.scrub_paths(str(exc), result.run_dir)
+            at = run.scrub_paths(exc.filename, result.run_dir) if exc.filename else results.RESULTS_NAME
+            return error_exit(RevisionError("io", f"Results packaging failed: {message}", at))
         except (ValueError, RuntimeError, ArithmeticError, TypeError, LookupError) as exc:
-            return error_exit(RevisionError("invalid", f"Results packaging failed: {exc}", result.run_dir))
+            message = run.scrub_paths(str(exc), result.run_dir)
+            return error_exit(RevisionError("invalid", f"Results packaging failed: {message}", results.RESULTS_NAME))
     r = result.report
     g = r["generator"]
     print(f"run folder {result.run_dir}")
@@ -382,7 +406,11 @@ def main(argv: list[str] | None = None) -> int:
 
     argv = sys.argv[1:] if argv is None else argv
     group = argv[:1]
-    parser_class = JsonArgumentParser if group in (["scene"], ["results"], ["run"]) else argparse.ArgumentParser
+    option_end = argv.index("--") if "--" in argv else len(argv)
+    store_run = group == ["run"] and any(
+        arg.split("=", 1)[0] in ("--store", "--expect-store-id") for arg in argv[1:option_end]
+    )
+    parser_class = JsonArgumentParser if group in (["scene"], ["results"]) or store_run else argparse.ArgumentParser
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
