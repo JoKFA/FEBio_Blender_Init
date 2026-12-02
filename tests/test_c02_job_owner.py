@@ -27,8 +27,8 @@ so another choice is a one-line change request):
   it. No new object is made for it. A claim does not write the .blend; the Scene's asrp_ref selection names the
   result in the file after Blender's Save (ruling 89), read by ticket 012's reader without the add-on.
 - Ruling 71: the add-on starts `asrp jobs list` when a file is loaded and when its own child ends, never while a run
-  merely ticks, and passes the request's owner_file byte for byte. Ruling 75: a refused delivery keeps the layer that
-  was shown before the Run (assumed: "before" = before the Run started). Ruling 76: of a never-saved document only the
+  merely ticks, and passes the request's owner_file byte for byte. Rulings 75 and 90: a Run's start hides the shown
+  result; a refused delivery leaves the Scene as it was just before the attempt. Ruling 76: of a never-saved document only the
   real first save carries its id and owner; a Save Copy, before or after the first save, never does.
 - Every Blender child gets ASRP_RUNS_DIR in the test's temporary folder.
 - Explicit opening of an old result: `bpy.ops.asrp.attach_result(results=<run folder>, object_id=, surface_id=,
@@ -583,19 +583,19 @@ def copy_of(base: Box, name: str, source: str = "A") -> Path:
     return path
 
 
-def hold(tmp: Path, name: str) -> dict:
-    return {"dir": str(tmp / f"hold_{name}"), "stage": STAGE}
+def hold(tmp: Path, name: str, stage: str = STAGE) -> dict:
+    return {"dir": str(tmp / f"hold_{name}"), "stage": stage}
 
 
 def runner(base: Box, tmp: Path, name: str, h: dict) -> dict:
     return {"do": "run", "trajectory": str(base["motion"]), "runs_dir": str(tmp / f"runs_{name}"), "hold": h}
 
 
-def held_line(step: dict, what: str) -> dict:
+def held_line(step: dict, what: str, stage: str = STAGE) -> dict:
     ok(step)
-    assert not step["timed_out"], f"{what}: the held run never reached {STAGE}"
-    assert step["line"] is not None, f"{what}: the run ended without reaching {STAGE}: {step['exit']}"
-    assert step["line"].get("stage") == STAGE and step["line"].get("path"), step["line"]
+    assert not step["timed_out"], f"{what}: the held run never reached {stage}"
+    assert step["line"] is not None, f"{what}: the run ended without reaching {stage}: {step['exit']}"
+    assert step["line"].get("stage") == stage and step["line"].get("path"), step["line"]
     return step["line"]
 
 
@@ -1146,29 +1146,31 @@ def test_C02_job_owner_a_document_edited_to_another_revision_gets_no_automatic_c
     assert any(t in shown for t in PROVENANCE_TEXTS) and base["R"][:7] in shown, shown
 
 
-# --- a delivery the attach check refuses (ruling 75) ------------------------------------------------------------------
+# --- a Run's start hides the shown result; a delivery the attach check refuses (rulings 75, 90) ------------------------
 
 
 @pytest.fixture(scope="module")
 def refused(base, tmp_path_factory):
-    """A11 is a byte copy of B (a layer shown at frame 30). Its job completes while another file is open; then one byte
-    of the run's physics/display.npy is flipped (same size), which the job list does not hash again (ruling 69) but the
-    attach check of spec 6 does. Back in A11 the delivery must be refused."""
+    """A11 is a byte copy of B (a layer shown at frame 30) and stays open for the whole job. The job is held at
+    `results_committed` (ruling 33: results.json installed, record not yet complete); one byte of the run's
+    physics/display.npy is flipped (same size), which the job list does not hash again (ruling 69) but the attach check
+    of spec 6 does; then the job ends and the add-on attempts the delivery in A11, which must refuse it. An explicit
+    attach while a run goes is refused today ("A run is in progress"), so the state compared is the one just before the
+    attempt (ruling 90)."""
     tmp, w = tmp_path_factory.mktemp("refused"), Box()
 
     def run():
         base.need("prep_b")
         a11 = base["files"] / "A11 shows a layer.blend"
         shutil.copyfile(base["B"], a11)
-        elsewhere = copy_of(base, "A11 elsewhere.blend")
-        h = hold(tmp, "refused")
+        h = hold(tmp, "refused", "results_committed")
         s = run_blender(tmp / "p", [
-            ("open", {"do": "open_file", "filepath": str(a11)}), ("dump0", {"do": "dump"}),
-            ("run", runner(base, tmp, "refused", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
-            ("away", {"do": "open_file", "filepath": str(elsewhere)}),
-            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("open", {"do": "open_file", "filepath": str(a11)}),
+            ("run", runner(base, tmp, "refused", h)), ("started_mem", {"do": "memory"}),
+            ("held", {"do": "wait_hold", "dir": h["dir"]}),
             ("flip", {"do": "flip", "from_hold": h["dir"], "rel": "physics/display.npy"}),
-            ("back", {"do": "open_file", "filepath": str(a11)}), ("back_settle", {"do": "settle"}),
+            ("before_mem", {"do": "memory"}), ("before_dump", {"do": "dump"}), ("before_panel", {"do": "panel"}),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
             ("mem", {"do": "memory"}), ("dump", {"do": "dump"}), ("panel", {"do": "panel"})])
         return {"a11": a11, "s": s}
 
@@ -1176,20 +1178,37 @@ def refused(base, tmp_path_factory):
     return w
 
 
-def test_C02_job_owner_a_refused_delivery_keeps_the_result_shown_before(base, refused):
+def test_C02_job_owner_the_runs_start_hides_the_result_that_was_shown(base, refused):
+    """Kept behaviour (ruling 90; `start_run` today): when the Run starts, the result the Scene showed is no longer shown."""
     c = refused.need("run")
     s = c["s"]
     opened = ok(s["open"])["memory"]
     assert len(caches(opened)) == 1 and caches(opened)[0]["show_viewport"], "A11 shows no layer: this proves nothing"
+    started_job(s["run"], "Run in A11")
+    shown = [m for m in caches(ok(s["started_mem"])["memory"]) if m["show_viewport"]]
+    assert not shown, f"the Run started and the old result is still shown: {shown}"
+
+
+def test_C02_job_owner_a_refused_delivery_keeps_the_scene_as_it_was_just_before_the_attempt(base, refused):
+    """Rulings 75 and 90: the delivery of a job whose array no longer matches its manifest is refused; the Scene stays
+    exactly as it was just before the attempt (caches, objects, frame, evaluated mesh), a Run panel line says why, and
+    no panel says the result arrived."""
+    c = refused.need("run")
+    s = c["s"]
+    opened = ok(s["open"])["memory"]
     req = check_request(started_job(s["run"], "Run in A11"), base, owner=c["a11"],
                         document_id=prop(opened, "Scene", "asrp_document_id"), binding_id=ref_of(opened)["binding_id"])
-    out = job_outcome(base, req, held_line(s["held"], "Run in A11"))
-    check_record_complete(base, req, out)
+    out = job_outcome(base, req, held_line(s["held"], "Run in A11", "results_committed"))
     ok(s["flip"])
-    mem = ok(s["mem"])["memory"]
-    assert caches(mem) == caches(opened), f"the shown layer changed after a refused delivery: {caches(mem)}"
-    assert ok(s["dump"])["dump"] == ok(s["dump0"])["dump"], "the frame or the evaluated mesh changed"
-    assert not success_texts(run_texts(s["panel"])), run_texts(s["panel"])
+    assert ok(s["settle"])["exit"] is not None and s["settle"]["exit"]["code"] == 0, s["settle"]["exit"]
+    check_record_complete(base, req, out)  # the record is complete: only the attach check can catch the flipped byte
+    before, after = ok(s["before_mem"])["memory"], ok(s["mem"])["memory"]
+    assert caches(after) == caches(before), f"the refused delivery changed the caches: {caches(after)}"
+    assert scene_of(after, "Scene")["objects"] == scene_of(before, "Scene")["objects"], "objects changed"
+    assert ok(s["dump"])["dump"] == ok(s["before_dump"])["dump"], "the frame or the evaluated mesh changed"
+    assert not success_texts(notice_texts(s["panel"])), notice_texts(s["panel"])
+    new = [t for t in run_texts(s["panel"]) if t not in run_texts(s["before_panel"])]
+    assert new, f"no Run panel line says why the result was not delivered: {run_texts(s['panel'])}"
 
 
 # --- cancel, failure, a lost process, and Blender quitting: no success, no delivery, no process left -----------------
