@@ -354,9 +354,20 @@ EXPECTED_CODES = {"other_store_same_name": {"store_mismatch"}, "same_r_other_u":
 # --- running Blender ----------------------------------------------------------------------------------------------
 
 
-def child_env(extra: dict | None = None) -> dict:
+def runs_dir(tmp: Path) -> Path:
+    """One runs folder per fixture (the folder mktemp("c02_locate_...") made), as one user's Blender keeps one across
+    sessions; fixtures do not share export folders. Outside a fixture folder: under the child's own folder."""
+    for p in (tmp, *tmp.parents):
+        if p.name.startswith("c02_locate_"):
+            return p / "asrp_runs"
+    return tmp / "asrp_runs"
+
+
+def child_env(tmp: Path, extra: dict | None = None) -> dict:
+    """No ASRP_* of this shell, the repository as the project, and ASRP_RUNS_DIR in the test's temporary folders, so
+    nothing a child exports lands in <repo>/runs."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
-    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8"})
+    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8", "ASRP_RUNS_DIR": str(runs_dir(tmp))})
     env.update(extra or {})
     return env
 
@@ -377,7 +388,7 @@ def write_job(tmp: Path, body: dict) -> tuple[Path, Path]:
 def run_blender(tmp: Path, steps: list[dict]) -> list[dict]:
     job, result = write_job(tmp, {"mode": "steps", "steps": steps})
     done_ = subprocess.run(blender_argv(job), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=1800, cwd=tmp, env=child_env())
+                           timeout=1800, cwd=tmp, env=child_env(tmp))
     assert done_.returncode == 0 and result.is_file(), done_.stdout[-4000:] + done_.stderr[-4000:]
     out = json.loads(result.read_text(encoding="utf-8"))["steps"]
     assert len(out) == len(steps)
@@ -388,7 +399,7 @@ def read_files(tmp: Path, files: list[Path]) -> dict:
     """The saved files as a second Blender process without the add-on reads them; keyed by real path."""
     job, result = write_job(tmp, {"mode": "read", "files": [str(f) for f in files]})
     done_ = subprocess.run(blender_argv(job), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=900, cwd=tmp, env=child_env())
+                           timeout=900, cwd=tmp, env=child_env(tmp))
     assert done_.returncode == 0 and result.is_file(), done_.stdout[-4000:] + done_.stderr[-4000:]
     return {real(f["path"]): f for f in json.loads(result.read_text(encoding="utf-8"))["files"]}
 
@@ -633,7 +644,7 @@ class Held:
         self.logfile = tmp / "child.log"
         self.log = open(self.logfile, "wb")  # noqa: SIM115  closed in finish()
         self.proc = subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT,
-                                     env=child_env({"ASRP_TEST_BARRIER": stage, "ASRP_TEST_BARRIER_PIPE": value}), **extra)
+                                     env=child_env(tmp, {"ASRP_TEST_BARRIER": stage, "ASRP_TEST_BARRIER_PIPE": value}), **extra)
         os.close(write_end)  # from here on only the child holds the write end: its end is end of file
         self.line = None
 
@@ -821,8 +832,12 @@ def test_after_save_a_reopens_on_its_own_from_the_new_place(moved):
     assert set(ref) == REF_KEYS and (ref["store_id"], ref["revision"]) == (base["U"], base["R"]), ref
     assert resolve_hint(ref["store_hint"], base["A"]) == real(moved["new"]), ref["store_hint"]
     same_selection(ref["selection"], base["refs"]["A"]["selection"], base["A"], base["run"], "A saved")
-    assert not has_path(Path(moved["files"][real(base["A"])]["raw"]).read_bytes(), moved["new"]), (
-        "A holds the new store's absolute path")
+    raw = Path(moved["files"][real(base["A"])]["raw"]).read_bytes()
+    assert not has_path(raw, moved["new"]), "A holds the new store's absolute path"
+    assert not has_path(raw, base["run"]), "A holds the run's absolute path (ruling 77)"
+    caches = [c for o in moved["files"][real(base["A"])]["objects"] for c in o["caches"]]
+    assert caches and not [c for c in caches if c["show_viewport"] or c["show_render"]], (
+        f"A's caches are not all saved disabled (ruling 79): {caches}")
 
 
 def test_only_a_s_hint_changes_and_no_store_data_is_touched(moved):
@@ -1065,6 +1080,97 @@ def test_a_store_on_another_drive_is_located_and_saved_as_a_null_hint(cross_driv
     assert saved["store_hint"] is None, f"store_hint across drives is {saved['store_hint']!r}"
     assert not has_path(Path(entry["raw"]).read_bytes(), cross_drive["store"]), "the store's absolute path was saved"
     assert cross_drive["after"] == cross_drive["before"] and cross_drive["src_after"] == cross_drive["src_before"]
+
+
+# --- rulings 81 and 86: edit fields come with a verified view, Locate included -------------------------------------
+
+E_FIELD = (O_T, "material.E_mpa")  # ruling 60's parameter id, as tests/test_c02_edit_document.py names it
+OLD_E = 0.015  # tests/cube_scene.py writes the tissue's E_mpa as 0.015 (checked against the run's scene.json below)
+NEW_E = 0.03125  # a float32 number other than OLD_E
+
+
+@pytest.fixture(scope="module")
+def edits(archive, tmp_path_factory) -> dict:
+    """A's store moved. In one session: open A (store missing): the fields, an Apply; a refused Locate (an empty
+    folder): the fields, an Apply; Locate the moved store: the fields, E_mpa set to NEW_E, Apply."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_edits")
+    base = make_base(root / "base", archive)
+    scene = json.loads((base["run"] / "scene.json").read_text(encoding="utf-8"))
+    assert scene["soft_tissues"][0]["material"]["E_mpa"]["value"] == OLD_E, "SET-UP: the tissue's E_mpa"
+    new = root / "base" / "elsewhere" / "搬家 store"
+    new.parent.mkdir(parents=True)
+    os.rename(base["store"], new)
+    empty = root / "cand_empty" / "搬家 store"
+    empty.mkdir(parents=True)
+    new_before = snapshot(new)
+    out = run_blender(root / "s", [
+        {"do": "open_file", "filepath": str(base["A"])},  # 0
+        {"do": "controls"},  # 1
+        {"do": "apply"},  # 2
+        {"do": "locate", "store": str(empty)},  # 3
+        {"do": "controls"},  # 4
+        {"do": "apply"},  # 5
+        {"do": "locate", "store": str(new)},  # 6
+        {"do": "controls"},  # 7
+        {"do": "set", "owner_id": E_FIELD[0], "field": E_FIELD[1], "value": NEW_E},  # 8
+        {"do": "apply"}])  # 9
+    return {"base": base, "new": new, "empty": empty, "out": out, "new_before": new_before,
+            "new_after": snapshot(new), "empty_after": snapshot(empty)}
+
+
+def no_fields_and_apply_refused(controls_step: dict, apply_step: dict, where: str) -> None:
+    c = ok(controls_step)["controls"]
+    assert c == {"params": [], "labels": []}, f"{where}: edit fields are drawn without a verified view: {c}"
+    ok(apply_step)
+    assert not apply_step["finished"], f"{where}: Apply edits did not refuse"
+    assert apply_step["spawned"] == [], f"{where}: Apply started a process: {apply_step['spawned']}"
+
+
+def test_while_the_store_is_missing_there_are_no_fields_and_apply_refuses(edits):
+    """Rulings 81 and 86: A reopened with its store moved has no verified view, so Physics setup draws no edit field
+    and Apply edits refuses without starting any process; the same after a refused Locate."""
+    out = edits["out"]
+    done(out[0], "File > Open of A")
+    no_fields_and_apply_refused(out[1], out[2], "store missing")
+    ok(out[3])
+    assert not out[3]["finished"], "Locate store accepted an empty folder"
+    no_fields_and_apply_refused(out[4], out[5], "after a refused Locate")
+    assert edits["empty_after"] == {}, "the empty candidate was written to"
+
+
+def test_after_locate_the_fields_are_the_located_revision_and_apply_publishes_there(edits):
+    """Rulings 81 and 86: after a successful Locate the Scene's edit fields exist with the located revision's values
+    (E_mpa 0.015, the tissue's label "tissue"); Apply edits with E_mpa changed publishes one child in the located
+    store (its manifest's scene declaration says E_mpa = NEW_E, independently read from the blob), moves the binding
+    to it, and creates nothing at the old place."""
+    base, out, new = edits["base"], edits["out"], edits["new"]
+    done(out[6], "Locate store")
+    c = ok(out[7])["controls"]
+    params = {(o, f): (n, v) for o, f, n, v in c["params"]}
+    labels = {e: (n, v) for e, n, v in c["labels"]}
+    assert E_FIELD in params and params[E_FIELD][0] == 1, f"no single E_mpa field after Locate: {c}"
+    assert float(params[E_FIELD][1]) in (OLD_E, f32(OLD_E)), f"E_mpa field shows {params[E_FIELD][1]!r}"
+    assert labels.get(O_T, (0, None)) == (1, "tissue"), f"the tissue's label field: {labels.get(O_T)}"
+    ok(out[8])
+    done(out[9], "Apply edits after Locate")
+    edit_calls = [a for a in out[9]["spawned"] if "scene" in a and "edit" in a]
+    assert len(edit_calls) == 1, f"Apply started {out[9]['spawned']}"
+    store_args = [a[a.index("--store") + 1] for a in edit_calls if "--store" in a]
+    assert store_args and real(store_args[0]) == real(new), f"the edit went to {store_args}, not {new}"
+    added = sorted(set(edits["new_after"]) - set(edits["new_before"]))
+    children = {p.split("/")[1] for p in added if p.startswith("scenes/")}
+    assert len(children) == 1 and any(p.startswith("history/") for p in added), f"files added to the store: {added}"
+    [child] = children
+    data = (new / "scenes" / child / "scene.json").read_bytes()
+    assert sha(data) == child, "the child's manifest is not its own R"
+    declared = json.loads((new / "blobs" / json.loads(data)["scene"]["sha256"]).read_bytes())
+    assert declared["soft_tissues"][0]["material"]["E_mpa"]["value"] == NEW_E
+    assert all(edits["new_after"][k] == v for k, v in edits["new_before"].items()), "existing store files changed"
+    ref = mem_ref(out[9]["memory"])
+    assert (ref["store_id"], ref["revision"]) == (base["U"], child), ref
+    assert resolve_hint(ref["store_hint"], base["A"]) == real(new), ref["store_hint"]
+    assert not base["store"].exists(), "something was created at the store's old place"
 
 
 # --- check 3: an incomplete copy, and a Locate killed at hint_pending ----------------------------------------------

@@ -23,6 +23,13 @@ observed and the next step goes on whatever happened (an exception is recorded, 
     {"do": "memory"}                                   the memory state (below)
     {"do": "dump"}                                     every object of the current scene, with the evaluated mesh
     {"do": "panel"}                                    every ASRP panel drawn with a recording layout
+    {"do": "controls"}                                 the edit controls Physics setup draws (rulings 60, 81, 86), found
+                                                       as tests/blender_c02_edit_document.py finds them: [owner_id,
+                                                       field, count, value] per parameter, [entity_id, count, value]
+                                                       per label
+    {"do": "set", "owner_id", "field", "value"}        write that parameter's drawn control (a float to a FLOAT
+                                                       property, repr of the number to a STRING one)
+    {"do": "apply"}                                    bpy.ops.asrp.apply_edits(), every subprocess it starts recorded
 
 {"mode": "read", "result": <path>, "files": [...]}: the add-on is NOT imported; each .blend is opened as an
 independent process sees it (scene properties, the three names spec section 7 gives read as plain strings, mesh
@@ -39,6 +46,7 @@ import hashlib
 import json
 import os
 import struct
+import subprocess
 import sys
 import traceback
 import types
@@ -233,7 +241,8 @@ class Rec:
     def prop(self, *args, **kw):
         name = args[1] if len(args) > 1 else ""
         self.log.append({"what": "prop", "name": name, "text": str(kw.get("text") or ""),
-                         "h": self.scale_y * EXPAND_ROWS.get(name, 1), "line": self.line()})
+                         "h": self.scale_y * EXPAND_ROWS.get(name, 1), "line": self.line(),
+                         "data": args[0] if args else None})
 
     def row(self, **kw):
         return Rec(self.log, self, "row")
@@ -313,6 +322,98 @@ def panel(asrp_blender) -> dict:
     return out
 
 
+# The edit fields (rulings 60, 81, 86), found as tests/blender_c02_edit_document.py finds them: drawing ASRP_PT_setup
+# and the panels under it, every layout.prop(data, name) whose data has string attributes owner_id and field is the
+# control of that view parameter, and one whose data has a string entity_id is the label control of that entity.
+NOT_A_CONTROL = {"owner_id", "field", "entity_id", "unit", "source", "note", "editable", "kind"}
+
+
+def under_setup(name: str, asrp_blender) -> bool:
+    seen = set()
+    while name and name not in seen:
+        if name == "ASRP_PT_setup":
+            return True
+        seen.add(name)
+        cls = getattr(asrp_blender, name, None)
+        name = getattr(cls, "bl_parent_id", "") if cls is not None else ""
+    return False
+
+
+def _str_attr(data, key):
+    try:
+        value = getattr(data, key)
+    except Exception:  # noqa: BLE001
+        return None
+    return value if isinstance(value, str) else None
+
+
+def controls(asrp_blender) -> dict:
+    params, labels = {}, {}
+    for name in [n for n in dir(asrp_blender) if n.startswith("ASRP_PT_")]:
+        if not under_setup(name, asrp_blender):
+            continue
+        for r in draw(getattr(asrp_blender, name)):
+            if r["what"] != "prop" or r["name"] in NOT_A_CONTROL or r.get("data") is None:
+                continue
+            owner, field, ent = (_str_attr(r["data"], k) for k in ("owner_id", "field", "entity_id"))
+            if owner is not None and field is not None:
+                params.setdefault((owner, field), []).append((r["data"], r["name"]))
+            elif ent is not None:
+                labels.setdefault(ent, []).append((r["data"], r["name"]))
+    return {"params": params, "labels": labels}
+
+
+def _value(data, name):
+    try:
+        return plain(getattr(data, name))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def controls_state(asrp_blender) -> dict:
+    found = controls(asrp_blender)
+    return {"params": [[o, f, len(v), _value(*v[0])] for (o, f), v in sorted(found["params"].items())],
+            "labels": [[e, len(v), _value(*v[0])] for e, v in sorted(found["labels"].items())]}
+
+
+def set_control(step: dict, asrp_blender) -> dict:
+    hits = controls(asrp_blender)["params"].get((step["owner_id"], step["field"]), [])
+    if len(hits) != 1:
+        raise RuntimeError(f"Physics setup draws {len(hits)} controls of {step['owner_id']} {step['field']}, not one")
+    data, name = hits[0]
+    prop = data.bl_rna.properties[name]
+    value = step["value"]
+    if prop.type == "FLOAT":
+        setattr(data, name, float(value))
+    elif prop.type == "STRING":
+        setattr(data, name, repr(value))
+    else:
+        raise TypeError(f"the control {name} is a {prop.type} property")
+    return {"now": _value(data, name)}
+
+
+_REAL_POPEN = subprocess.Popen
+SPAWNED: list = []
+
+
+class _WatchedPopen(_REAL_POPEN):
+    def __init__(self, args, *a, **k):
+        SPAWNED.append([args] if isinstance(args, str) else [os.fsdecode(os.fspath(x)) for x in args])
+        super().__init__(args, *a, **k)
+
+
+def watched(call) -> dict:
+    """An operator run with every subprocess.Popen it starts recorded (argv)."""
+    SPAWNED.clear()
+    subprocess.Popen = _WatchedPopen
+    try:
+        out = press(call)
+    finally:
+        subprocess.Popen = _REAL_POPEN
+    out["spawned"] = [list(x) for x in SPAWNED]
+    return out
+
+
 def press(call) -> dict:
     try:
         state = call()
@@ -348,6 +449,14 @@ def run(step: dict, asrp_blender) -> dict:
         return out
     if do == "has_locate":
         return has_locate()
+    if do == "controls":
+        return {"controls": controls_state(asrp_blender)}
+    if do == "set":
+        return set_control(step, asrp_blender)
+    if do == "apply":
+        out = watched(lambda: bpy.ops.asrp.apply_edits())
+        out["memory"] = memory()
+        return out
     if do == "frame":
         bpy.context.scene.frame_set(int(step["frame"]))
         return {"frame": bpy.context.scene.frame_current}
