@@ -182,7 +182,7 @@ def read_regular(root: Path, path: Path) -> bytes:
         raise RevisionError("missing", "File is missing", path) from exc
 
 
-def _uuid4(value) -> bool:
+def is_uuid4(value) -> bool:
     if not isinstance(value, str):
         return False
     try:
@@ -214,7 +214,7 @@ def open_store(root: Path, expected: str | None = None) -> str:
     """Read the identity of an existing store without making changes."""
     at = root / STORE_NAME
     value = _read_canonical(_read(root, STORE_NAME), at)
-    if set(value) != {"format", "store_id"} or value["format"] != STORE_FORMAT or not _uuid4(value["store_id"]):
+    if set(value) != {"format", "store_id"} or value["format"] != STORE_FORMAT or not is_uuid4(value["store_id"]):
         raise RevisionError("invalid", "Invalid scene store identity", at)
     identity = value["store_id"]
     if expected is not None and identity != expected:
@@ -255,10 +255,10 @@ def write_new(path: Path, data: bytes, *, halfway: Callable[[], None] | None = N
             halfway()
         stream.write(data[offset:])
         _sync(stream)
-    _verify_bytes(path.read_bytes(), data, path)
+    verify_bytes(path.read_bytes(), data, path)
 
 
-def _verify_bytes(data: bytes, expected: bytes, at) -> None:
+def verify_bytes(data: bytes, expected: bytes, at) -> None:
     if data != expected:
         verify_digest(data, sha256(expected), at)
         raise RevisionError("invalid", "Bytes differ despite matching SHA-256", at)
@@ -370,13 +370,13 @@ def read_revision(root: Path, revision: str) -> V1Revision:
 
 
 def _verify_published(root: Path, revision: str, manifest: bytes, blobs: dict[str, bytes]) -> None:
-    _verify_bytes(_manifest_bytes(root, revision), manifest, root / "scenes" / revision / SCENE_NAME)
+    verify_bytes(_manifest_bytes(root, revision), manifest, root / "scenes" / revision / SCENE_NAME)
     for digest, data in blobs.items():
         name = f"blobs/{digest}"
-        _verify_bytes(_read(root, name), data, root / name)
+        verify_bytes(_read(root, name), data, root / name)
 
 
-class _TestBarrier:
+class TestBarrier:
     """One-shot coordination with a test parent through an inherited pipe."""
 
     def __init__(self):
@@ -416,7 +416,7 @@ def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: s
     manifest = canonical(frozen.manifest)
     revision = sha256(manifest)
     blobs = dict(frozen.blobs())
-    barrier = _TestBarrier()
+    barrier = TestBarrier()
     for name in ("blobs", "scenes", "history"):
         _mkdir(root, name)
     target = root / "scenes" / revision
@@ -438,7 +438,7 @@ def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: s
                 candidate = stage / digest
                 write_new(candidate, data, halfway=barrier.callback("blob_partial", candidate, sha256=digest))
                 installed = install_new(candidate, destination)
-            _verify_bytes(_read(root, name), data, destination)
+            verify_bytes(_read(root, name), data, destination)
             if installed:
                 barrier.reach("blob_installed", destination, sha256=digest)
 

@@ -1,6 +1,7 @@
 """What the command groups with a JSON error object share: output, the error exit, and the usage parser."""
 
 import argparse
+import json
 import sys
 
 from asrp_core.revision_store import RevisionError, canonical
@@ -12,12 +13,16 @@ def write_json(stream, value) -> None:
 
 
 def _encodable(value):
-    """The value itself when canonical JSON can hold it, else its ASCII repr (a NaN, a lone surrogate, an object)."""
+    """Convert a detail to JSON values, falling back to safe text for other objects."""
     try:
-        canonical(value)
-    except (ValueError, TypeError, RecursionError):
-        return ascii(value)
-    return value
+        # Detach from custom containers so writing the error cannot call their methods again.
+        return json.loads(canonical(value))
+    except Exception:
+        # Both the encoder and repr can execute methods on a diagnostic value.
+        try:
+            return ascii(value)
+        except Exception:
+            return "<unprintable value>"
 
 
 def error_exit(error: RevisionError) -> int:

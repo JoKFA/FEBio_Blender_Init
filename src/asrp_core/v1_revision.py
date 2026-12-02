@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from asrp_core import revision_store
+from asrp_core import revision_store, tetmesh
 from asrp_core.revision_store import (
     SCENE_NAME,
     RevisionError,
@@ -213,8 +213,11 @@ def assemble_v1(declaration: bytes, read_files: Callable[[list[str]], dict[str, 
         if purpose == TET[0]:
             header = strict_json(data, name)
             if (not isinstance(header, dict) or header.get("units") != "mm"
-                    or header.get("up_axis") != "Z" or type(header.get("format_version")) is not int):
-                raise RevisionError("invalid", "Tet mesh must declare a version number, mm and Z up", name)
+                    or header.get("up_axis") != "Z"):
+                raise RevisionError("invalid", "Tet mesh must declare mm and Z up", name)
+            if header.get("format") != tetmesh.FORMAT or header.get("format_version") != tetmesh.FORMAT_VERSION:
+                raise RevisionError("unsupported_format", "Unknown tet mesh format", name, TET[1],
+                                    [header.get("format"), header.get("format_version")])
         else:
             _verify_declared_digest(refs, descriptor["sha256"], name)
         if purpose == SKIN:

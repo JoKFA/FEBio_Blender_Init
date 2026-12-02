@@ -141,8 +141,9 @@ def _read_results_file(root: Path, name: str) -> ResultsRead:
 
 def _check_file_references(root: Path, manifest: dict, name: str) -> dict[str, bytes]:
     """Check each File against disk. Shared references reuse the bytes supplied to the run reader."""
-    files: dict[str, bytes] = {}
-    digests: dict[str, str] = {}
+    from asrp_core.legacy_results import check_display_format, display_header_first
+
+    by_path: dict[str, list[dict]] = {}
     for section, fields in (("evidence", ()), ("surfaces", ("rest",)), ("streams", ("header", "array"))):
         rows = manifest[section]
         if not isinstance(rows, list):
@@ -156,15 +157,20 @@ def _check_file_references(root: Path, manifest: dict, name: str) -> dict[str, b
             ]
             for ref, location in refs:
                 path = _file_path(ref, location, name)
-                if path not in files:
-                    files[path] = read_member(root, path)
-                    digests[path] = sha256(files[path])
-                if ref["sha256"] != digests[path]:
-                    raise RevisionError("digest_mismatch", "The file differs from its results reference",
-                                        path, ref["sha256"], digests[path])
-                if ref["bytes"] != len(files[path]):
-                    raise RevisionError("invalid", "The file length differs from its results reference",
-                                        path, ref["bytes"], len(files[path]))
+                by_path.setdefault(path, []).append(ref)
+    files: dict[str, bytes] = {}
+    for path in sorted(by_path, key=display_header_first):
+        data = read_member(root, path)
+        digest = sha256(data)
+        for ref in by_path[path]:
+            if ref["sha256"] != digest:
+                raise RevisionError("digest_mismatch", "The file differs from its results reference",
+                                    path, ref["sha256"], digest)
+            if ref["bytes"] != len(data):
+                raise RevisionError("invalid", "The file length differs from its results reference",
+                                    path, ref["bytes"], len(data))
+        check_display_format(path, data)
+        files[path] = data
     return files
 
 
