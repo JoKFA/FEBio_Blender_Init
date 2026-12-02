@@ -11,8 +11,19 @@ from pathlib import Path
 import bpy
 from bpy.app.handlers import persistent
 
-from . import asset, attach_panel, blend_ref, bundle_preview, compare, loading, scene_view, session
+from . import (
+    asset,
+    attach_panel,
+    blend_ref,
+    bundle_preview,
+    compare,
+    loading,
+    scene_edits,
+    scene_view,
+    session,
+)
 from .attach_panel import ASRP_OT_attach_result, ASRP_PT_results_source
+from .scene_edits import ASRP_PT_edit  # noqa: F401  the panel is found by name in this module
 from .session import (
     ENDED,
     EXIT_WAIT_S,
@@ -1233,7 +1244,7 @@ class ASRP_PT_setup(bpy.types.Panel):
         row.operator(ASRP_OT_check_setup.bl_idname, icon="CHECKMARK")
         for i, line in enumerate(scene.asrp_setup_check.splitlines()):
             wrapped(context, layout, line, alert=line.startswith("Error"), icon="INFO" if i == 0 else "BLANK1")
-        wrapped(context, layout, "Read-only in this version. Marking meshes as bone or tissue in Blender comes later.")
+        wrapped(context, layout, "Marking meshes as bone or tissue in Blender comes later.")
 
 
 class ASRP_PT_motion(bpy.types.Panel):
@@ -1533,12 +1544,13 @@ classes = (ASRP_Preferences, ASRP_OT_choose_project, ASRP_OT_choose_ziva, ASRP_O
            ASRP_OT_attach_result, ASRP_OT_cancel_run, ASRP_OT_load_run_folder, ASRP_OT_show_result, ASRP_OT_remove_result,
            ASRP_OT_highlight, ASRP_OT_clear_highlight, ASRP_OT_check_setup,
            ASRP_PT_main, ASRP_PT_asset, ASRP_PT_asset_details, ASRP_PT_setup, ASRP_PT_motion, ASRP_PT_run, ASRP_PT_results, ASRP_PT_results_source, ASRP_PT_compare, ASRP_PT_checks, ASRP_PT_advanced,
-           ASRP_PT_run_files)
+           ASRP_PT_run_files, *scene_edits.CLASSES)
 
 
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
+    scene_edits.register()
     # WindowManager properties live only for the session; the scene's own (paths, loaded results) are saved with it.
     bpy.types.WindowManager.asrp_status = bpy.props.StringProperty()
     S = bpy.types.Scene
@@ -1600,6 +1612,7 @@ def unregister():
     if on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(on_load_post)
     blend_ref.unregister()
+    scene_edits.unregister()
     # Blender's exit calls unregister() for an installed add-on before Python shuts down, so the run is stopped here:
     # cancel file, wait at most EXIT_WAIT_S for the core to stop FEBio, then kill the tree. atexit is only the fallback.
     SESSION.close(wait=EXIT_WAIT_S)
