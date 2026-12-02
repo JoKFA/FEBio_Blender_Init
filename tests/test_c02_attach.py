@@ -92,6 +92,17 @@ PRODUCER = [{"positions": REST, "faces": FACES},
 PC2_HEAD = "<12siiffi"
 CACHE_OF = {"physics": "playback.pc2", "final": "playback_final.pc2"}
 PROVENANCE_TEXTS = ("Result from earlier revision", "Result from another revision")
+LAYER_OPS = ("asrp.attach_result", "asrp.set_layer")  # the two operators the Results panel draws as layer buttons
+
+# <repo>/runs/_playback as it was when this file was collected, i.e. before any test of the session ran
+REPO_PLAYBACK = REPO / "runs" / "_playback"
+
+
+def repo_playback_entries() -> set:
+    return {p.name for p in REPO_PLAYBACK.iterdir()} if REPO_PLAYBACK.is_dir() else set()
+
+
+PLAYBACK_AT_START = repo_playback_entries()
 
 
 # --- independent helpers (standard library) -----------------------------------------------------------------------
@@ -192,10 +203,11 @@ def tree(root: Path) -> dict:
 # --- the archive: a real old run with the ticket's values ---------------------------------------------------------
 
 
-def four_row_scene(folder: Path) -> Path:
+def four_row_scene(folder: Path, plate: bool = True) -> Path:
     """A v1 scene: a 2x2x1 mm tet box whose display surface is the four rows REST (embedded in the box), held hard to
     a fixed skull by rows 0 and 1 and by a spring to a turning plate whose surface is the four rows PLATE; a landmark
-    binding of two landmarks; a two-frame motion with landmark translations. Returns the trajectory path."""
+    binding of two landmarks; a two-frame motion with landmark translations. Returns the trajectory path.
+    plate=False: the same tissue and skull without the plate bone and its spring (the scene has no bone.plate)."""
     pivot, axis = (1.0, -3.0, 1.0), (1.0, 0.0, 0.0)
     c = cs.write(folder, size=(2.0, 2.0, 1.0), cells=(2, 2, 1), hinge=(pivot, axis), write_k=False, fps=FPS)
     cs._obj(folder / "tissue.obj", REST, FACES)
@@ -216,11 +228,12 @@ def four_row_scene(folder: Path) -> Path:
 
     tissue = _replace(s.soft_tissues[0], mesh=ref("tissue.obj"), source_obj=scene_module.SourceObj("tissue.obj", obj_sha),
                       tet_mesh=scene_module.TetRef("tissue_tet.json", content))
-    bones = [_replace(b, mesh=ref(b.mesh.path)) for b in s.bones]
+    bones = [_replace(b, mesh=ref(b.mesh.path)) for b in s.bones if plate or b.name != "plate"]
     stiff = scene_module.Param(0.37, "ours", "test")
     atts = [scene_module.Attachment("hold", "tissue", "skull", "hard", scene_module.Param(None, "ours", "test"),
-                                    [[0, 1.0], [1, 1.0]]),
-            scene_module.Attachment("pull", "tissue", "plate", "spring", stiff, [[3, 1.0], [2, 0.0]])]
+                                    [[0, 1.0], [1, 1.0]])]
+    if plate:
+        atts.append(scene_module.Attachment("pull", "tissue", "plate", "spring", stiff, [[3, 1.0], [2, 0.0]]))
     s = _replace(s, soft_tissues=[tissue], bones=bones, attachments=atts,
                  landmarks=scene_module.Landmarks(names, [[0.0] * 3] * 2, ref("skin_mm.json")))
     scene_module.write(folder / "scene.json", s)
@@ -258,9 +271,9 @@ def set_layer(run_dir: Path, layer: str, frames) -> None:
     (run_dir / CACHE_OF[layer]).write_bytes(pc2_bytes(frames))
 
 
-def make_archive(root: Path) -> Path:
+def make_archive(root: Path, plate: bool = True) -> Path:
     folder = root / "scene"
-    motion = four_row_scene(folder)
+    motion = four_row_scene(folder, plate)
     runs = root / "runs"
     proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "run", str(folder / "scene.json"), str(motion),
                            "--threads", "1", "--runs-dir", str(runs)], cwd=root, capture_output=True, text=True,
@@ -319,7 +332,8 @@ def run_blender(tmp: Path, steps: list[dict]) -> list[dict]:
     result = tmp / "result.json"
     spec.write_text(json.dumps({"result": str(result), "steps": steps}, ensure_ascii=False), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
-    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8"})
+    # every export (and a Run's folder) goes under this test's temporary folder, never into <repo>/runs
+    env.update({"ASRP_PROJECT": str(REPO), "ASRP_RUNS_DIR": str(tmp / "asrp_runs"), "PYTHONIOENCODING": "utf-8"})
     done = subprocess.run([str(blender_exe()), "--background", "--factory-startup", "--python-exit-code", "1",
                            "--python", str(SCRIPT), "--", str(spec)], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=1800, cwd=tmp, env=env)
@@ -788,3 +802,148 @@ def test_using_an_existing_modifier_again_checks_its_cache_file_again(archive, f
     else:
         refused(again)
         assert state(after) == state(changed)
+
+
+# --- spec section 6 step 4: the selection changes whole; what an attach leaves behind -----------------------------
+
+
+@pytest.fixture(scope="module")
+def old_path(archive, tmp_path_factory) -> dict:
+    """Open R'; set the state the old Load path leaves (asrp_asset_run = the run folder, asrp_asset_layer = physics);
+    a refused attach (a PC2 bit flipped after the export), then a successful attach of final."""
+    a = archive
+    names = ["asrp_asset_run", "asrp_asset_layer"]
+    values = {"asrp_asset_run": str(a["run"]), "asrp_asset_layer": "physics"}
+    steps = [open_step(a, a["R2"]), {"do": "set_props", "values": values}, {"do": "props", "names": names},
+             {"do": "panel"}, attach(a, "physics", fault="pc2_sha"), {"do": "props", "names": names},
+             attach(a, "final"), {"do": "props", "names": names}, {"do": "panel"}]
+    out = run_blender(tmp_path_factory.mktemp("c02_attach_old_path"), steps)
+    keys = ["open", "set", "props_before", "panel_before", "refused", "props_refused", "attach", "props_after",
+            "panel_after"]
+    return {"values": values, **dict(zip(keys, out, strict=True))}
+
+
+def layer_buttons(panel: dict) -> list:
+    return [o for o in selection(panel)["ops"] if o["idname"] in LAYER_OPS]
+
+
+def test_a_successful_attach_leaves_no_old_path_selection_behind(archive, old_path):
+    """Spec section 6 step 4: the panel's layer and the selected result change together. After attaching final over
+    the old path's state, asrp_asset_run and asrp_asset_layer are empty and the Results panel draws one set of layer
+    buttons: the attached result's physics and final (final pressed), no button of the old run."""
+    done(old_path["open"], "Open R'")
+    assert ok(old_path["props_before"])["props"] == old_path["values"], "the starting state did not take"
+    old = [o for o in layer_buttons(ok(old_path["panel_before"])) if o["idname"] == "asrp.set_layer"]
+    assert old, "set-up: the panel drew no layer button of the old run, so this test would prove nothing"
+    done(old_path["attach"], "attaching final")
+    props = ok(old_path["props_after"])["props"]
+    assert props == {"asrp_asset_run": "", "asrp_asset_layer": ""}, f"the old path's result is still selected: {props}"
+    buttons = layer_buttons(ok(old_path["panel_after"]))
+    drawn = [(o["idname"], o["props"].get("layer"), o["depress"]) for o in buttons]
+    assert drawn == [("asrp.attach_result", "physics", False), ("asrp.attach_result", "final", True)], drawn
+
+
+def test_a_refused_attach_leaves_the_old_path_selection_as_it_was(archive, old_path):
+    """Spec section 6: a refusal changes nothing; from the old path's state both properties keep their values."""
+    done(old_path["open"], "Open R'")
+    step = refused(old_path["refused"])
+    assert step["fault_hits"] >= 1, f"the fault never hit an export: {step['spawned']}"
+    assert ok(old_path["props_refused"])["props"] == old_path["values"]
+
+
+# --- ruling 46: asrp_order_scope only while a result is attached --------------------------------------------------
+
+LAB_TISSUE = ("tissue.lips", "surface.tissue.lips.rest")  # the lab export's one soft tissue (data/lab_export)
+
+
+@pytest.fixture(scope="module")
+def cleared(tmp_path_factory) -> dict:
+    """Open asset (the lab export), a real two-frame `asrp run` of the scene folder it imported (frames 0 and 1 of
+    jaw_open_12deg.json), attach its physics layer, then press Run of step 3: the panel's one entry that clears the
+    asset's result in place (Open asset / Open scene replace the meshes instead). Cancel, and quit the add-on."""
+    febio_or_skip()
+    source = REPO / "data" / "lab_export" / "trajectories" / "jaw_open_12deg.json"
+    if not source.is_file():
+        pytest.skip(f"NOT VERIFIED: no lab export motion {source}")
+    tmp = tmp_path_factory.mktemp("c02_attach_cleared")
+    t = trajectory.read(source)
+    landmarks = dict(t.landmarks, translations_mm=t.landmarks["translations_mm"][:2]) if t.landmarks else t.landmarks
+    motion = tmp / "two_frames.json"
+    trajectory.write(motion, _replace(t, frames=2, drivers={k: v[:2] for k, v in t.drivers.items()},
+                                      landmarks=landmarks, settle_until_frame=None))
+    runs = tmp / "lab_runs"
+    oid, sid = LAB_TISSUE
+    steps = [{"do": "open_asset"},
+             {"do": "cli", "args": [sys.executable, "-m", "asrp_core.cli", "run", "<asset_scene>", str(motion),
+                                    "--threads", "1", "--runs-dir", str(runs)]},
+             {"do": "attach", "results": f"only-child:{runs}", "object_id": oid, "surface_id": sid, "layer": "physics"},
+             {"do": "dump"}, {"do": "run_motion"}, {"do": "cancel_run"}, {"do": "dump"}, {"do": "unregister"}]
+    out = run_blender(tmp / "blender", steps)
+    keys = ["open", "run", "attach", "attached", "clear", "cancel", "after", "quit"]
+    return dict(zip(keys, out, strict=True))
+
+
+def test_clearing_the_result_removes_the_order_scope_and_the_cache(cleared):
+    """Ruling 46: with a result attached the lips mesh carries asrp_order_scope and the ASRP cache; once the panel's
+    Run has cleared the result, the mesh carries neither."""
+    done(cleared["open"], "Open asset")
+    run = ok(cleared["run"])
+    assert run["returncode"] == 0, f"SET-UP FAILED (`asrp run`, not the attach): {run['stdout']} {run['stderr']}"
+    done(cleared["attach"], "attaching the lab run's physics layer")
+    lips = one(ok(cleared["attached"])["dump"], LAB_TISSUE[0])
+    assert lips["marks"].get("asrp_order_scope") == "archived_reference" and len(caches(lips)) == 1, (
+        "set-up: the attach left no order scope or no cache", lips["marks"], lips["modifiers"])
+    done(cleared["clear"], "pressing Run (it clears the result before it starts)")
+    lips = one(ok(cleared["after"])["dump"], LAB_TISSUE[0])
+    assert not caches(lips), f"the cache stayed after the result was cleared: {lips['modifiers']}"
+    assert "asrp_order_scope" not in lips["marks"], f"asrp_order_scope stayed after the result was cleared: {lips['marks']}"
+
+
+# --- a bone the new result does not move keeps no animation of the previous result ------------------------------
+
+INVENTORY_NO_PLATE = {k: v for k, v in INVENTORY.items() if k != "plate.obj"}
+
+
+@pytest.fixture(scope="module")
+def bone_pair(archive, tmp_path_factory) -> dict:
+    """A second archive: a real old run of the same tissue and skull without the plate (revision R3, published into
+    the same store). Open R' (it has the plate); attach the archive's physics (the plate turns), then R3's physics,
+    whose results have no track of bone.plate."""
+    a = archive
+    tmp = tmp_path_factory.mktemp("c02_attach_no_plate")
+    run3 = make_archive(tmp, plate=False)
+    store_id, r3 = publish(a["store"], run3, INVENTORY_NO_PLATE)
+    assert store_id == a["store_id"]
+    steps = [open_step(a, a["R2"]), {"do": "frame", "frame": 1}, {"do": "dump"},
+             attach(a, "physics"), {"do": "frame", "frame": 1}, {"do": "dump"},
+             attach(a, "physics", results=run3), {"do": "frame", "frame": 1}, {"do": "dump"}]
+    out = run_blender(tmp / "blender", steps)
+    keys = ["open", "f_open", "opened", "att_a", "f_a", "with_a", "att_b", "f_b", "with_b"]
+    return {"run3": run3, "R3": r3, **dict(zip(keys, out, strict=True))}
+
+
+def test_a_bone_the_new_result_does_not_move_keeps_no_earlier_animation(archive, bone_pair):
+    """Spec section 6 step 4: after R3's result (no plate track) replaces the archive's (plate turning), the plate is
+    as the open scene left it: no keyframes, and at frame 1 the matrix it had right after Open."""
+    done(bone_pair["open"], "Open R'")
+    opened = one(ok(bone_pair["opened"])["dump"], O_P)
+    done(bone_pair["att_a"], "attaching the archive's physics")
+    with_a = one(ok(bone_pair["with_a"])["dump"], O_P)
+    assert with_a["animation"] and with_a["matrix_world"] != opened["matrix_world"], (
+        "set-up: the first result did not move the plate, so this test would prove nothing")
+    done(bone_pair["att_b"], "attaching R3's physics (no plate)")
+    with_b = ok(bone_pair["with_b"])["dump"]
+    check_playing(with_b, archive, archive["R2"], "physics", PHYSICS[1], bone_pair["R3"])
+    plate = one(with_b, O_P)
+    assert plate["animation"] == opened["animation"], f"the plate kept the earlier result's keys: {plate['animation']}"
+    assert plate["matrix_world"] == opened["matrix_world"], "the plate is not where the open scene put it"
+
+
+# --- last: nothing of this session in the repository -------------------------------------------------------------
+
+
+def test_the_session_left_nothing_in_the_repository_runs_folder():
+    """Every Blender run of this file exports under its temporary folder: <repo>/runs/_playback holds nothing that was
+    not there when the session started (an export or a renamed *.damaged-<hex> folder). Kept last in the file."""
+    left = sorted(repo_playback_entries() - PLAYBACK_AT_START)
+    assert not left, f"{len(left)} entries left in {REPO_PLAYBACK}: {left[:10]}"

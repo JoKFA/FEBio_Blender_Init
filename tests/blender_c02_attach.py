@@ -22,6 +22,18 @@ from the files a modifier points at, never from what the add-on says about itsel
                                                       Scene (made if needed); the current scene keeps no instance
     {"do": "flip_cache_byte", "object_id"}            flip one bit of the last float of the file the object's Mesh Cache
                                                       modifier points at (same length)
+    {"do": "set_props", "values"}                     set these registered properties of the current scene (a starting
+                                                      state another path of the add-on leaves, e.g. asrp_asset_run)
+    {"do": "props", "names"}                          read these properties of the current scene
+    {"do": "open_asset"}                              press Open asset (bpy.ops.asrp.open_asset)
+    {"do": "run_motion"}                              press Run of step 3 (bpy.ops.asrp.run_motion), the picked motion
+    {"do": "cancel_run"}                              press Cancel (bpy.ops.asrp.cancel_run)
+    {"do": "cli", "args"}                             set-up: run this command line (not through the add-on); the word
+                                                      <asset_scene> in it is replaced by scene.asrp_asset_scene
+    {"do": "unregister"}                              asrp_blender.unregister(), as on quitting: no solver stays behind
+
+An "attach" whose results is "only-child:<folder>" attaches the one sub-folder of <folder> (a run folder `asrp run`
+named itself during this session).
 
 Faults (spec section 6 step 1: the host checks what the core returns). While an "attach" with a fault runs, every
 `results export-playback ... --out D` the add-on starts runs for real; when it has exited 0, D is damaged as named and,
@@ -493,9 +505,26 @@ def run(step: dict) -> dict:
         return press(lambda: bpy.ops.asrp.open_scene(store=step["store"], revision=step["revision"],
                                                      store_id=step["store_id"]))
     if do == "attach":
-        return press(lambda: bpy.ops.asrp.attach_result(results=step["results"], object_id=step["object_id"],
+        results = step["results"]
+        if results.startswith("only-child:"):
+            [child] = [p for p in Path(results[len("only-child:"):]).iterdir() if p.is_dir()]
+            results = str(child)
+        return press(lambda: bpy.ops.asrp.attach_result(results=results, object_id=step["object_id"],
                                                         surface_id=step["surface_id"], layer=step["layer"]),
                      fault=step.get("fault"))
+    if do == "open_asset":
+        return press(lambda: bpy.ops.asrp.open_asset())
+    if do == "run_motion":
+        return press(lambda: bpy.ops.asrp.run_motion())
+    if do == "cancel_run":
+        return press(lambda: bpy.ops.asrp.cancel_run())
+    if do == "cli":
+        args = [a.replace("<asset_scene>", scene.asrp_asset_scene) for a in step["args"]]
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
+        return {"args": args, "returncode": proc.returncode, "stdout": proc.stdout[-2000:], "stderr": proc.stderr[-2000:]}
+    if do == "unregister":
+        asrp_blender.unregister()
+        return {}
     if do == "frame":
         scene.frame_set(int(step["frame"]))
         return {"frame": scene.frame_current}
@@ -534,6 +563,12 @@ def run(step: dict) -> dict:
         raw[-2] ^= 0x01
         path.write_bytes(bytes(raw))
         return {"path": str(path)}
+    if do == "set_props":
+        for name, value in step["values"].items():
+            setattr(scene, name, value)
+        return {"props": {name: plain(getattr(scene, name)) for name in step["values"]}}
+    if do == "props":
+        return {"props": {name: plain(getattr(scene, name)) for name in step["names"]}}
     raise ValueError(f"unknown step {do!r}")
 
 
