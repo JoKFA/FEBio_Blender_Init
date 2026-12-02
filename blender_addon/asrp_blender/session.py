@@ -123,6 +123,7 @@ class RunSession:
         self.handled = False  # the UI has taken the outcome (loaded the results)
         self.target = "files"  # where a complete run's results go: "asset" (the five objects of Open asset) or "files" (new objects)
         self.job: RunJob | None = None  # the document and Blender Scene this run belongs to (job_owner.py); None: an old-style run
+        self.origin = None  # an old-style run: (the Blender Scene it started from, which file load that was); it is delivered only there
         self.load_error = ""
         self.started_at = 0.0
         self.ended_at = 0.0
