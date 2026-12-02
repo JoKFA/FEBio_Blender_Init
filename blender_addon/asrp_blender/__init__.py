@@ -1244,7 +1244,7 @@ class ASRP_PT_setup(bpy.types.Panel):
         row.operator(ASRP_OT_check_setup.bl_idname, icon="CHECKMARK")
         for i, line in enumerate(scene.asrp_setup_check.splitlines()):
             wrapped(context, layout, line, alert=line.startswith("Error"), icon="INFO" if i == 0 else "BLANK1")
-        wrapped(context, layout, "Read-only in this version. Marking meshes as bone or tissue in Blender comes later.")
+        wrapped(context, layout, "Marking meshes as bone or tissue in Blender comes later.")
 
 
 class ASRP_PT_motion(bpy.types.Panel):
