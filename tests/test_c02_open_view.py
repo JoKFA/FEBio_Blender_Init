@@ -309,7 +309,8 @@ def run_blender(tmp: Path, steps: list[dict]) -> list[dict]:
     result = tmp / "result.json"
     spec.write_text(json.dumps({"result": str(result), "steps": steps}, ensure_ascii=False), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
-    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8"})
+    # every export (an attached result's playback) goes under this test's temporary folder, never into <repo>/runs
+    env.update({"ASRP_PROJECT": str(REPO), "ASRP_RUNS_DIR": str(tmp / "asrp_runs"), "PYTHONIOENCODING": "utf-8"})
     done = subprocess.run([str(blender_exe()), "--background", "--factory-startup", "--python-exit-code", "1",
                            "--python", str(SCRIPT), "--", str(spec)], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=900, cwd=tmp, env=env)
@@ -1083,16 +1084,17 @@ def test_a_refusal_names_only_buttons_a_panel_draws(press_run, case):
 
 
 @pytest.fixture(scope="module")
-def follow_check_run(twins, tmp_path_factory) -> dict:
-    """Open, a cache on tissue2, highlight t2_plate_b, follow at frame 2; then two of tissue2's row numbers swapped,
-    follow; swapped back, follow; its revision mark changed, follow; restored, follow."""
+def follow_check_run(twins, twins_results, tmp_path_factory) -> dict:
+    """Open, the verified real result attached to tissue2 (ticket 011, rulings 40), highlight t2_plate_b, follow at
+    frame 2; then two of tissue2's row numbers swapped, follow; swapped back, follow; its revision mark changed,
+    follow; restored, follow."""
     tmp = tmp_path_factory.mktemp("c02_follow_check")
     t = twins
     swap = {"do": "swap_rows", "object_id": "tissue.tissue2", "a": 3, "b": 6}
     follow = {"do": "follow", "frame": 2}
     out = run_blender(tmp, [
         {"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]},
-        {"do": "cache", "object_id": "tissue.tissue2", "pc2": str(t["real"])},
+        attach_step(twins_results["real"], "tissue.tissue2"),
         {"do": "highlight", "target": "attachment.t2_plate_b"}, dict(follow),
         dict(swap), dict(follow), dict(swap), dict(follow),
         {"do": "set_mark", "object_id": "tissue.tissue2", "key": "asrp_revision", "value": "0" * 64}, dict(follow),
@@ -1119,6 +1121,7 @@ def test_follow_stays_at_rest_when_the_instance_no_longer_checks_out(twins, foll
     follow follows again."""
     r = follow_check_run
     opened(r["open"])
+    assert ok(r["cache"])["finished"], f"set-up: attaching the result: {r['cache']['error']}"
     assert ok(r["highlight"])["finished"], r["highlight"]["error"]
     points = twins["exp"]["surfaces"]["tissue.tissue2"]["points"]
     rest = [[c * SCALE for c in p] for p in points]
@@ -1204,8 +1207,8 @@ def test_the_asset_store_is_never_loaded_as_a_run(asset_store_run):
 
 
 @pytest.fixture(scope="module")
-def instance_check_run(twins, tmp_path_factory) -> dict:
-    """Open, a cache on tissue2, at frame 2. (a) tissue2 in edit mode: highlight refused, follow stays at rest; back in
+def instance_check_run(twins, twins_results, tmp_path_factory) -> dict:
+    """Open, the verified real result attached to tissue2 (ticket 011, rulings 40), at frame 2. (a) tissue2 in edit mode: highlight refused, follow stays at rest; back in
     object mode both work. (b) tissue2's asrp_source_row replaced by a FLOAT point attribute holding 0, 1, 2, ...:
     highlight refused; the real attribute back, it works."""
     tmp = tmp_path_factory.mktemp("c02_instance_check")
@@ -1214,7 +1217,7 @@ def instance_check_run(twins, tmp_path_factory) -> dict:
     follow = {"do": "follow", "frame": 2}
     restore = {"do": "restore_rows", "object_id": "tissue.tissue2"}
     steps = [{"do": "open", "store": str(t["store"]), "revision": t["revision"], "store_id": t["store_id"]},
-             {"do": "cache", "object_id": "tissue.tissue2", "pc2": str(t["real"])}, dict(follow),
+             attach_step(twins_results["real"], "tissue.tissue2"), dict(follow),
              dict(b), dict(follow),
              {"do": "edit_mode", "object_id": "tissue.tissue2", "on": True}, dict(a), dict(follow),
              {"do": "edit_mode", "object_id": "tissue.tissue2", "on": False}, dict(follow), dict(a)]
@@ -1239,6 +1242,7 @@ def test_a_source_in_edit_mode_is_refused_and_not_followed(twins, instance_check
     opened(r["open"])
     rest = [[c * SCALE for c in p] for p in twins["exp"]["surfaces"]["tissue.tissue2"]["points"]]
     moved = moved_tissue2(twins)
+    assert ok(r["cache"])["finished"], f"set-up: attaching the result: {r['cache']['error']}"
     assert ok(r["b"])["finished"], r["b"]["error"]
     assert rows_at(ok(r["b_follow"])["dump"], moved, "set-up: in object mode the highlight follows") == [3, 6]
     assert ok(r["edit_on"])["mode"] == "EDIT", f"set-up: background Blender did not enter edit mode: {r['edit_on']}"
@@ -1313,6 +1317,7 @@ def test_the_row_attribute_must_be_integer_on_points(twins, instance_check_run, 
     stays; with the real attribute back, it works."""
     r = instance_check_run
     opened(r["open"])
+    assert ok(r["cache"])["finished"], f"set-up: attaching the result: {r['cache']['error']}"
     assert ok(r["float_b"])["finished"], r["float_b"]["error"]
     replaced = ok(r["float_replace"])
     assert (replaced["domain"], replaced["data_type"], replaced["count"]) == ("POINT", "FLOAT", 8)
