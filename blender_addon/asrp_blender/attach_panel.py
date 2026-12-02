@@ -18,7 +18,7 @@ def attached_selection(scene):
         sel = json.loads(scene.asrp_attached) if scene.asrp_attached and _entry().asset_open(scene) else None
     except ValueError:
         return None
-    keys = ("results", "revision", "object_id", "surface_id", "layer", "layers", "order_scope")
+    keys = ("results", "revision", "object_id", "surface_id", "layer", "layers", "order_scope", "first", "count")
     return sel if isinstance(sel, dict) and all(k in sel for k in keys) else None
 
 
@@ -42,8 +42,10 @@ def draw_attached(context, layout, scene, sel) -> None:
                              icon="HIDE_OFF" if on else "HIDE_ON")
         op.results, op.object_id, op.surface_id, op.layer = sel["results"], sel["object_id"], sel["surface_id"], layer
     path = Path(sel["results"])
-    _wrapped(context, layout, f"Result: {path.parent.name if path.name.casefold() == 'results.json' else path.name}", small=True)
-    if from_other_revision(scene, sel):  # the order of two revisions is not known here: "another", not "earlier"
+    other = from_other_revision(scene, sel)
+    if other or sel["order_scope"] != "archived_reference":  # the common case (a run of the open scene) is named by the Checks panel
+        _wrapped(context, layout, f"Result: {path.parent.name if path.name.casefold() == 'results.json' else path.name}", small=True)
+    if other:  # the order of two revisions is not known here: "another", not "earlier"
         _wrapped(context, layout, "Result from another revision", "INFO")
         _wrapped(context, layout, f"Made on revision {sel['revision'][:8]}", small=True)
     if sel["order_scope"] != "archived_reference":

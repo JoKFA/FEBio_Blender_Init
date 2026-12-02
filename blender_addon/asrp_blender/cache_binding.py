@@ -41,6 +41,7 @@ RECEIPT_KEYS = ("format", "results_sha256", "subject_kind", "subject_id", "store
                 "layer", "producer", "order_scope", "reference_sha256", "vertices_mm", "faces", "coordinates", "fps",
                 "absolute_frames", "seconds", "source_array_sha256", "shape", "cache")
 SELECTION_PROPS = ("asrp_attached", "asrp_source_result", "asrp_source_open")
+MARK_ATTACH = "asrp_attached"  # on the mesh: the selection this attach recorded (what `loading.verified_playing` re-checks the cache against)
 
 
 class AttachRefused(ValueError):
@@ -156,9 +157,6 @@ def expectation(manifest, digest: str, object_id: str, surface_id: str, layer: s
         want["has_surface"], want["has_stream"] = surface is not None, stream is not None
     except (KeyError, TypeError, AttributeError, StopIteration) as exc:
         raise AttachRefused(f"The results manifest is not shaped as this add-on reads it ({type(exc).__name__}: {exc})") from None
-    if want["subject_kind"] == "legacy_bundle":
-        raise AttachRefused("This is a playback package. It plays on its own preview, not on a mesh of the scene. "
-                            "Use Load result in Advanced.")
     if not want["has_surface"]:
         raise AttachRefused(f"These results have no surface {surface_id} of {object_id}")
     if not want["has_stream"]:
@@ -167,7 +165,8 @@ def expectation(manifest, digest: str, object_id: str, surface_id: str, layer: s
         raise AttachRefused(f"The {layer} layer of {object_id} is not available in these results"
                             + (f" ({want['why']})" if want["why"] else ""))
     frames, seconds, shape = want["frames"], want["seconds"], want["shape"]
-    if (not is_hex64(want["revision"]) or not isinstance(want["subject_id"], str) or not want["subject_id"]
+    bundle = want["subject_kind"] == "legacy_bundle"  # a package names no scene revision (null): it plays on its own preview mesh
+    if ((not bundle and not is_hex64(want["revision"])) or not isinstance(want["subject_id"], str) or not want["subject_id"]
             or not (want["store_id"] is None or isinstance(want["store_id"], str))):
         raise AttachRefused("These results do not say which scene revision they were made on, so they cannot be attached")
     if not same(want["coordinates"], scene_view.COORDINATES):
@@ -327,7 +326,11 @@ def checked_tracks(want: dict, scene, binding: dict, open_view: dict, result_vie
             continue
         obj = scene_view.verified_instance(scene, oid, binding)
         surface = view_surface(open_view, oid, sid, entry["reference_sha256"], entry["vertex_count"], "the open revision")
-        view_surface(result_view, oid, sid, entry["reference_sha256"], entry["vertex_count"], "the result's revision")
+        try:
+            view_surface(result_view, oid, sid, entry["reference_sha256"], entry["vertex_count"], "the result's revision")
+        except AttachRefused:  # the result was made with another bone of this name: its transforms are not this bone's
+            notes.append(f"{oid} is another surface in the result's revision: its motion is not shown")
+            continue
         vertices, faces = scene_view.checked_surface(surface)
         check_mesh(obj, obj.name, [("the open scene", vertices)], [("the open scene", faces)])
         out.append((obj, transforms))
@@ -380,21 +383,43 @@ def view_of(store: str, revision: str, store_id: str, which: str) -> dict:
         raise AttachRefused(f"The scene view of the {which} is not usable: {exc}") from exc
 
 
-def prepare(scene, binding: dict, store: str, runs: Path, results: str, object_id: str, surface_id: str, layer: str) -> Plan:
-    """Every check of spec section 6 for one stream and one scene object; raises AttachRefused with nothing changed."""
+def results_manifest(results: str) -> tuple[dict, str]:
+    """(manifest, its digest) of the results the user chose, as `asrp results inspect` prints them."""
+    manifest = ask_core("results manifest", "results", "inspect", results)
+    if not isinstance(manifest, dict):
+        raise AttachRefused("The results manifest is not a JSON object")
+    try:
+        return manifest, sha256(canonical(manifest))
+    except (ValueError, TypeError, RecursionError):
+        raise AttachRefused("The results manifest cannot be encoded") from None
+
+
+def export_checked(results: str, digest: str, want: dict, folder: Path) -> tuple[dict, dict, Path]:
+    """The export of the selected stream into `folder` and every check of step 1 on what came back: (what the core printed, the
+    receipt, the cache file). Used by a scene attach and by a package preview alike."""
+    returned = ask_core("export", "results", "export-playback", results, "--object", want["object_id"], "--surface",
+                        want["surface_id"], "--layer", want["layer"], "--out", str(folder), "--expect-sha256", digest, folder=folder)
+    try:
+        raw = (folder / RECEIPT_NAME).read_bytes()
+    except OSError as exc:
+        raise AttachRefused(f"The receipt of the export cannot be read ({exc.strerror or type(exc).__name__})") from None
+    receipt = check_receipt(raw, returned, want)
+    cache_path = folder / CACHE_NAME
+    read_cache(cache_path, receipt, want)
+    return returned, receipt, cache_path
+
+
+def prepare(scene, binding: dict, store: str, runs: Path, results: str, object_id: str, surface_id: str, layer: str,
+            read: tuple | None = None) -> Plan:
+    """Every check of spec section 6 for one stream and one scene object; raises AttachRefused with nothing changed. `read` is
+    the (manifest, digest) the caller already has."""
     if layer not in LAYERS:
         raise AttachRefused(f"The layer must be physics or final, not {layer!r}")
     entry = (binding.get("objects") or {}).get(object_id)
     if entry is None or entry.get("surface_id") != surface_id:
         raise AttachRefused(f"{surface_id} is not a surface of {object_id} in the open scene. Press Open asset again.")
     obj = scene_view.verified_instance(scene, object_id, binding)  # the one instance of this Scene, by its marks
-    manifest = ask_core("results manifest", "results", "inspect", results)
-    if not isinstance(manifest, dict):
-        raise AttachRefused("The results manifest is not a JSON object")
-    try:
-        digest = sha256(canonical(manifest))
-    except (ValueError, TypeError, RecursionError):
-        raise AttachRefused("The results manifest cannot be encoded") from None
+    manifest, digest = read or results_manifest(results)
     want = expectation(manifest, digest, object_id, surface_id, layer)
     if want["store_id"] is not None and want["store_id"] != binding["store_id"]:
         raise AttachRefused("These results were made in another scene store than the one that is open")
@@ -408,15 +433,7 @@ def prepare(scene, binding: dict, store: str, runs: Path, results: str, object_i
     view_surface(result_view, object_id, surface_id, want["reference_sha256"], rows, "the result's revision")
 
     folder = export_folder(runs, digest, object_id, surface_id, layer)
-    returned = ask_core("export", "results", "export-playback", results, "--object", object_id, "--surface", surface_id,
-                        "--layer", layer, "--out", str(folder), "--expect-sha256", digest, folder=folder)
-    try:
-        raw = (folder / RECEIPT_NAME).read_bytes()
-    except OSError as exc:
-        raise AttachRefused(f"The receipt of the export cannot be read ({exc.strerror or type(exc).__name__})") from None
-    receipt = check_receipt(raw, returned, want)
-    cache_path = folder / CACHE_NAME
-    read_cache(cache_path, receipt, want)
+    returned, receipt, cache_path = export_checked(results, digest, want, folder)
 
     vertices, faces = scene_view.checked_surface(surface)
     check_mesh(obj, obj.name, [("the open scene", vertices), ("the receipt", receipt["vertices_mm"])],
@@ -433,7 +450,8 @@ def prepare(scene, binding: dict, store: str, runs: Path, results: str, object_i
                 selection={"results": results, "results_sha256": digest, "subject_kind": want["subject_kind"],
                            "subject_id": want["subject_id"], "revision": want["revision"], "object_id": object_id,
                            "surface_id": surface_id, "layer": layer, "layers": want["layers"],
-                           "order_scope": want["order_scope"], "receipt_sha256": returned["receipt_sha256"]},
+                           "order_scope": want["order_scope"], "receipt_sha256": returned["receipt_sha256"],
+                           "first": frames[0], "count": len(frames)},
                 open_revision=binding["revision"])
 
 
@@ -467,7 +485,8 @@ def snapshot(scene, plan: Plan) -> dict:
     render = scene.render
     return {"modifiers": [(i, {p: getattr(m, p) for p in MODIFIER_PROPS}) for i, m in enumerate(obj.modifiers)
                           if m.type == "MESH_CACHE" and m.name == MODIFIER_NAME],
-            "scope": obj.data.get(scene_view.MARK_SCOPE), "frame": (scene.frame_current, scene.frame_start, scene.frame_end),
+            "scope": obj.data.get(scene_view.MARK_SCOPE), "attach": obj.data.get(MARK_ATTACH),
+            "frame": (scene.frame_current, scene.frame_start, scene.frame_end),
             "rate": (render.fps, render.fps_base), "props": {k: getattr(scene, k) for k in SELECTION_PROPS},
             "bones": [(bone, motion_state(bone)) for bone in [b for b, _rows in plan.bones] + plan.idle],
             "result": (scene.asrp_asset_run, scene.asrp_asset_layer)}
@@ -487,6 +506,11 @@ def restore(scene, plan: Plan, before: dict) -> None:
             del obj.data[scene_view.MARK_SCOPE]
     else:
         obj.data[scene_view.MARK_SCOPE] = before["scope"]
+    if before["attach"] is None:
+        if MARK_ATTACH in obj.data:
+            del obj.data[MARK_ATTACH]
+    else:
+        obj.data[MARK_ATTACH] = before["attach"]
     for bone, state in before["bones"]:
         restore_motion(bone, state)
     scene.asrp_asset_run, scene.asrp_asset_layer = before["result"]
@@ -520,6 +544,7 @@ def commit(context, plan: Plan) -> None:
     try:
         install_modifier(plan.obj, plan)
         plan.obj.data[scene_view.MARK_SCOPE] = plan.receipt["order_scope"]
+        plan.obj.data[MARK_ATTACH] = json.dumps(plan.selection)  # what this very attach checked: the follow and the heat map re-check against it
         read_cache(plan.cache_path, plan.receipt, plan.want)  # the file the modifier now reads, read again: it checks its sha256
         for bone, transforms in plan.bones:
             asset.key_bone(bone, transforms, plan.want["frames"])
@@ -543,11 +568,28 @@ def commit(context, plan: Plan) -> None:
         raise AttachRefused(f"The attach failed and was undone ({type(exc).__name__}: {exc})") from exc
 
 
-def attach(context, results: str, object_id: str, surface_id: str, layer: str) -> Plan:
-    """Check, then install one layer of `results` on the one instance of `object_id` in this Blender Scene."""
+def attach(context, results: str, object_id: str, surface_id: str, layer: str, read: tuple | None = None,
+           preview: dict | None = None) -> Plan:
+    """Check, then install one layer of `results` on the one instance of `object_id` in this Blender Scene. The results of an old
+    stand-alone package take the same checks but never a mesh of the scene: they play on the package's own preview mesh
+    (`bundle_preview.py`), which is only made when `preview` (what the caller knows of the package: {"name", "key", "materials",
+    "face_materials"}) is given; without it an existing preview of that very package is used again, or the attach is refused.
+    `read` is the (manifest, digest) the caller already has."""
     scene = context.scene
+    manifest, digest = read or results_manifest(results)
+    if isinstance(manifest.get("subject"), dict) and manifest["subject"].get("kind") == "legacy_bundle":
+        from . import bundle_preview
+
+        return bundle_preview.attach(context, results, (manifest, digest), object_id, surface_id, layer, preview)
     binding = asset.open_binding(scene)
     store = asset.open_store(scene)
-    plan = prepare(scene, binding, store, Path(os.path.abspath(asset.runs_folder())), results, object_id, surface_id, layer)
+    plan = prepare(scene, binding, store, Path(os.path.abspath(asset.runs_folder())), results, object_id, surface_id, layer,
+                   read=(manifest, digest))
     commit(context, plan)
+    from . import compare
+
+    try:
+        compare.sync(context)  # Ziva's lips and the difference colours follow the layer that is on the mesh now
+    except (ValueError, OSError, RuntimeError):
+        pass  # the attach is done and stays; a comparison that cannot be shown says so on its own panel
     return plan

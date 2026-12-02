@@ -11,7 +11,7 @@ from pathlib import Path
 import bpy
 from bpy.app.handlers import persistent
 
-from . import asset, attach_panel, compare, session
+from . import asset, attach_panel, bundle_preview, compare, loading, scene_view, session
 from .attach_panel import ASRP_OT_attach_result, ASRP_PT_results_source
 from .session import (
     ENDED,
@@ -218,17 +218,15 @@ class ASRP_OT_load_playback(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        # Through the results list, like every other loaded result: so it is shown alone and hidden when a new run starts.
-        folder = Path(bpy.path.abspath(self.directory))
+        # Through the attach check (spec section 6), like every other way a cache gets onto a mesh: a run goes onto the bound
+        # instance of its object in the open scene, an old package onto its own preview mesh (loading.py).
         try:
-            manifest = read_manifest(folder)
-            playback_cache(manifest, self.version)  # refuses a version the run does not have
-            [index] = add_run_folder(context, folder, versions=[self.version])
-        except (ValueError, KeyError, OSError) as exc:
+            plan = loading.load_results(context, bpy.path.abspath(self.directory), self.version)
+        except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        entry = context.scene.asrp_results[index]
-        self.report({"INFO"}, f"Loaded {entry.obj.name}: {manifest['frame_count']} frames at {manifest['fps']} fps")
+        self.report({"INFO"}, f"Loaded the {plan.want['layer']} layer of {plan.want['object_id']}: "
+                              f"{len(plan.want['frames'])} frames at {plan.want['fps']:g} fps")
         return {"FINISHED"}
 
 
@@ -241,6 +239,7 @@ class ASRP_OT_load_playback(bpy.types.Operator):
 TICK_S = 0.25
 SMALL_ROW = 0.7  # height of a small line relative to a row
 RUN_AGAIN_S = 1.0  # a click on Run this soon after a run finished is refused (a second click of a double click)
+LOADED_AT = [0.0]  # when the last finished run was put on screen: attaching takes seconds, so the guard counts from here too
 CHECK_KEYS = ("a", "b", "b2", "c", "d")
 VERSION_WORDS = {"physics": "physics only", "final": "final shape"}  # in the stored entry label
 VERSION_BUTTONS = {"physics": "Physics only", "final": "Final shape"}  # on the version rows of the Results panel
@@ -522,9 +521,9 @@ def current_run(scene):
     entry = shown_entry(scene)
     if entry is not None:
         return entry.run_name, entry.run_dir, None
-    run = scene.asrp_asset_run
-    if run and asset_open(scene):
-        return Path(run).name, run, scene.asrp_asset_layer or None
+    run = loading.selected_run(scene)
+    if run is not None and asset_open(scene):
+        return run[0].name, str(run[0]), run[1]
     return None
 
 
@@ -631,6 +630,7 @@ def tick():
                     asset.apply_result(bpy.context, SESSION.run_dir)  # onto the five objects of Open asset
                 else:
                     add_run_folder(bpy.context, SESSION.run_dir)
+                LOADED_AT[0] = time.monotonic()
     except Exception as exc:  # noqa: BLE001  a timer that raises is unregistered silently: end in a visible error instead
         SESSION.handled = True
         SESSION.load_error = f"{type(exc).__name__}: {exc}" if not isinstance(exc, ValueError) else str(exc)
@@ -758,7 +758,7 @@ class ASRP_OT_open_asset(bpy.types.Operator):
             return {"CANCELLED"}
         SESSION.reset()  # the asset is new: "Complete" of a run on the asset before it is not this asset's status
         hidden = context.scene.asrp_asset_hidden
-        self.report({"INFO"}, f"Opened {len(made)} objects: {', '.join(made)}" + (f"; hid {hidden}" if hidden else ""))
+        self.report({"INFO"}, f"Opened {len(made)} objects: {', '.join(scene_view.legacy_key(o) for o in made)}" + (f"; hid {hidden}" if hidden else ""))
         return {"FINISHED"}
 
 
@@ -785,7 +785,7 @@ class ASRP_OT_open_scene(bpy.types.Operator):
             return {"CANCELLED"}
         SESSION.reset()  # the scene is new: the status of a run on the one before it is not this scene's
         hidden = context.scene.asrp_asset_hidden
-        self.report({"INFO"}, f"Opened {len(made)} objects: {', '.join(made)}" + (f"; hid {hidden}" if hidden else ""))
+        self.report({"INFO"}, f"Opened {len(made)} objects: {', '.join(scene_view.legacy_key(o) for o in made)}" + (f"; hid {hidden}" if hidden else ""))
         return {"FINISHED"}
 
 
@@ -815,7 +815,7 @@ class ASRP_OT_run_motion(bpy.types.Operator):
         if SESSION.running or (SESSION.state in ENDED and not SESSION.handled):  # running, or finished and not yet shown
             self.report({"ERROR"}, "A run is already in progress")
             return {"CANCELLED"}
-        if SESSION.state == "complete" and time.monotonic() - SESSION.ended_at < RUN_AGAIN_S:
+        if SESSION.state == "complete" and time.monotonic() - max(SESSION.ended_at, LOADED_AT[0]) < RUN_AGAIN_S:
             self.report({"ERROR"}, "The last run has just finished. Press Run again if you want another one.")
             return {"CANCELLED"}
         try:
@@ -906,12 +906,13 @@ class ASRP_OT_compare(bpy.types.Operator):
         if not ziva:
             self.report({"ERROR"}, "Choose the Ziva reference folder first")
             return {"CANCELLED"}
-        if not scene.asrp_asset_run or not asset_open(scene) or asset.files_problem(scene):
+        run = loading.selected_run(scene)  # the selected result: the attached one
+        if run is None or not asset_open(scene) or asset.files_problem(scene):
             self.report({"ERROR"}, "Run a motion on the asset first")
             return {"CANCELLED"}
         compare.drop(scene)  # an older comparison of this run is replaced
         try:
-            compare.SESSION.start(scene.asrp_asset_run, ziva, str(compare.out_folder(scene)))
+            compare.SESSION.start(str(run[0]), ziva, str(compare.out_folder(scene)))
         except (RuntimeError, OSError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -979,12 +980,15 @@ class ASRP_OT_set_layer(bpy.types.Operator):
 
     def execute(self, context):
         scene = context.scene
-        if not scene.asrp_asset_run:
+        if loading.selection(scene) is None and not scene.asrp_asset_run:
             self.report({"ERROR"}, "There is no result on the asset yet")
             return {"CANCELLED"}
-        try:
-            asset.show_layer(scene, Path(scene.asrp_asset_run), self.layer)
-        except (ValueError, KeyError, OSError) as exc:
+        try:  # the same attach check as every other entry; the old layer stays when it refuses
+            if loading.selection(scene) is not None:
+                loading.switch_layer(context, self.layer)
+            else:
+                asset.show_layer(scene, Path(scene.asrp_asset_run), self.layer)
+        except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         return {"FINISHED"}
@@ -1003,7 +1007,8 @@ class ASRP_OT_cancel_run(bpy.types.Operator):
 class ASRP_OT_load_run_folder(bpy.types.Operator):
     bl_idname = "asrp.load_run_folder"
     bl_label = "Load run folder"
-    bl_description = "Add an earlier run folder (playback.json, run_report.json) to the list of results"
+    bl_description = ("Play an earlier run on the open scene: its final shape when it has one, else its physics. "
+                      "The cache and the mesh are checked first; when a check fails nothing changes")
 
     directory: bpy.props.StringProperty(subtype="DIR_PATH")
 
@@ -1013,11 +1018,11 @@ class ASRP_OT_load_run_folder(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            added = add_run_folder(context, Path(bpy.path.abspath(self.directory)))
-        except (ValueError, KeyError, OSError) as exc:
+            plan = loading.load_results(context, bpy.path.abspath(self.directory))
+        except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Loaded {len(added)} result{'' if len(added) == 1 else 's'}")
+        self.report({"INFO"}, f"Loaded the {plan.want['layer']} layer of {plan.want['object_id']}")
         return {"FINISHED"}
 
 
@@ -1136,9 +1141,10 @@ class ASRP_PT_asset(bpy.types.Panel):
         problem = asset.files_problem(scene)
         if problem:
             wrapped(context, layout, problem, "ERROR", alert=True)
-        wrapped(context, layout, "Open: " + ", ".join(ROLE_WORDS.get(i.role, i.role) for i in items), "CHECKMARK", small=True)
+        names = [scene_view.legacy_key(i.role) for i in items]  # the display text of an object: its id without the kind
+        wrapped(context, layout, "Open: " + ", ".join(ROLE_WORDS.get(n, n) for n in names), "CHECKMARK", small=True)
         if is_live(scene.asrp_asset_landmarks):
-            hidden = scene.asrp_show_landmarks and bool(scene.asrp_asset_run)
+            hidden = scene.asrp_show_landmarks and loading.selected_run(scene) is not None
             layout.prop(scene, "asrp_show_landmarks", text="Show landmarks (hidden now)" if hidden else "Show landmarks")
 
 
@@ -1164,7 +1170,7 @@ class ASRP_PT_asset_details(bpy.types.Panel):
             op = layout.operator("wm.path_open", text="Open import report", icon="TEXT")
             op.filepath = str(Path(scene.asrp_asset_scene).parent / "import_report.json")
             folder_lines(context, layout, "Scene files", Path(scene.asrp_asset_scene).parent)
-        if is_live(scene.asrp_asset_landmarks) and scene.asrp_show_landmarks and scene.asrp_asset_run:
+        if is_live(scene.asrp_asset_landmarks) and scene.asrp_show_landmarks and loading.selected_run(scene) is not None:
             wrapped(context, layout, "Landmarks show the rest positions; hidden while a result plays.", "INFO")
         if scene.asrp_asset_hidden:
             wrapped(context, layout, f"Hidden, because the asset was inside it: {scene.asrp_asset_hidden}. "
@@ -1291,7 +1297,7 @@ class ASRP_PT_run(bpy.types.Panel):
     def draw_playback(self, context, layout):
         """After a run: Play / Pause, what is playing, and where the run's files are."""
         scene = context.scene
-        if SESSION.running or SESSION.load_error or not (scene.asrp_asset_run and asset_open(scene)):
+        if SESSION.running or SESSION.load_error or not (loading.selected_run(scene) is not None and asset_open(scene)):
             return
         if asset.files_problem(scene):
             return  # the Asset section says the files are gone
@@ -1358,7 +1364,10 @@ class ASRP_PT_results(bpy.types.Panel):
         sel = attach_panel.attached_selection(scene)
         shown = scene.asrp_shown if shown_entry(scene) is not None else -1  # a deleted object is not "shown"
         run = Path(scene.asrp_asset_run) if scene.asrp_asset_run and asset_open(scene) else None
-        if sel is not None:
+        if sel is not None and not loading.results_folder(sel["results"]).is_dir():
+            wrapped(context, layout, f"The files of the result on the asset ({loading.results_folder(sel['results']).name}) are gone. "
+                                     "Run the motion again.", "ERROR", alert=True)
+        elif sel is not None:
             attach_panel.draw_attached(context, layout, scene, sel)
         if run is not None and not (run / "playback.json").is_file():
             wrapped(context, layout, f"The files of the result on the asset ({run.name}) are gone. Run the motion again.", "ERROR", alert=True)
@@ -1387,6 +1396,8 @@ class ASRP_PT_results(bpy.types.Panel):
                     op.index = i
                 rm = row.operator(ASRP_OT_remove_result.bl_idname, text="", icon="X")
                 rm.index = i
+        for line in bundle_preview.lines(scene):  # the shown result is an old package on its own preview: its rows are unverified
+            wrapped(context, layout, line, "INFO", small=True)
 
 
 class ASRP_PT_compare(bpy.types.Panel):
@@ -1406,9 +1417,10 @@ class ASRP_PT_compare(bpy.types.Panel):
         else:
             wrapped(context, layout, "Choose the Ziva export folder once. It is the lab's data, outside the project.", "INFO")
         row = layout.row()
-        row.enabled = bool(folder) and bool(scene.asrp_asset_run) and asset_open(scene) and not compare.SESSION.running and not asset.files_problem(scene)
+        has_result = loading.selected_run(scene) is not None
+        row.enabled = bool(folder) and has_result and asset_open(scene) and not compare.SESSION.running and not asset.files_problem(scene)
         row.operator(ASRP_OT_compare.bl_idname, text="Compare", icon="PLAY")
-        if not scene.asrp_asset_run:
+        if not has_result:
             layout.label(text="Run a motion on the asset first")
         s = compare.SESSION
         if s.running:
@@ -1417,6 +1429,8 @@ class ASRP_PT_compare(bpy.types.Panel):
             wrapped(context, layout, f"The comparison failed: {s.error}", "ERROR", alert=True)
         for line in compare.summary_lines(scene):
             wrapped(context, layout, line)
+        for line in compare.overlay_notes(scene):  # what the shown layer has no counterpart for, and so what is hidden
+            wrapped(context, layout, line, "INFO")
         if compare.ready(scene):
             wrapped(context, layout, compare.REPORT_NOTE)
         row = layout.row()
@@ -1505,8 +1519,9 @@ class ASRP_PT_advanced(bpy.types.Panel):
             for check in json.loads(status):
                 wrapped(context, layout, f"{check['name']}: {check['detail']}", STATUS_ICONS[check["status"]])
         scene = context.scene
-        if scene.asrp_asset_run and asset_open(scene) and not asset.files_problem(scene):  # the run's folder: out of the way of step 3
-            folder_lines(context, layout, "Run files", Path(scene.asrp_asset_run))
+        run = loading.selected_run(scene)
+        if run is not None and asset_open(scene) and not asset.files_problem(scene):  # the run's folder: out of the way of step 3
+            folder_lines(context, layout, "Run files", run[0])
         layout.operator(ASRP_OT_load_playback.bl_idname, text="Load result", icon="IMPORT")
         layout.operator(ASRP_OT_load_run_folder.bl_idname, icon="FILE_FOLDER")
 

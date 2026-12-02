@@ -11,12 +11,14 @@ The Ziva reference folder is the lab's data, outside the project: it is chosen o
 
 import array
 import json
+import math
+import struct
 from pathlib import Path
 
 import bpy
 from bpy.app.handlers import persistent
 
-from . import asset
+from . import asset, loading
 from .session import CompareSession
 
 ZIVA_NAME = "Ziva lips"
@@ -26,13 +28,19 @@ HEAT_ATTR = "ASRP difference"
 HEAT_MAX_MM = 5.0
 SCALE_LINE = "Blue 0 mm, red 5 mm or more"
 REPORT_NOTE = "Reported only. There is no pass line."
+GREY = (0.5, 0.5, 0.5, 1.0)  # a frame the result does not have: no distance to show
+HEAT_TOLERANCE_MM = 1e-3  # Ziva's float32 points against the float64 distances the comparison wrote
 SESSION = CompareSession()
 _REPORTS: dict = {}
 _HEAT: dict = {}  # (file, modified) -> (values, vertex count, frames)
+_NOTES: dict = {}  # scene.session_uid -> why Ziva's lips are hidden (a line of the Compare panel), "" when they are not
+_AGREE: dict = {}  # (our cache, Ziva's cache, the heat file: path, size, modified) -> the answer of `ziva_problem`'s last check
 
 
 def out_folder(scene) -> Path | None:
-    return Path(scene.asrp_asset_run) / "compare" if scene.asrp_asset_run else None
+    """Where the comparison of the selected result is: the compare folder of its run."""
+    run = loading.selected_run(scene)
+    return run[0] / "compare" if run is not None else None
 
 
 def read_report(scene) -> dict | None:
@@ -55,7 +63,8 @@ def read_report(scene) -> dict | None:
 
 
 def layer_name(scene) -> str:
-    return scene.asrp_asset_layer or "physics"
+    run = loading.selected_run(scene)
+    return (run[1] if run is not None else None) or "physics"
 
 
 def summary_lines(scene) -> list[str]:
@@ -96,13 +105,79 @@ def remove_ziva(scene) -> None:
     scene.asrp_ziva_object = None
 
 
+def stat_key(path: Path) -> tuple:
+    stat = path.stat()
+    return str(path), stat.st_size, stat.st_mtime_ns
+
+
+def read_pc2_rows(path: Path, vertices: int, frames: int) -> array.array:
+    """The float32 rows of a point cache, frames x vertices x 3, after its header was checked against what the caller expects."""
+    data = path.read_bytes()
+    head = struct.calcsize("<12siiffi")
+    magic, version, points, _start, _rate, samples = struct.unpack("<12siiffi", data[:head])
+    if magic != b"POINTCACHE2\0" or version != 1 or (points, samples) != (vertices, frames) or len(data) != head + 12 * points * samples:
+        raise ValueError(f"{path.name} is not a point cache of {frames} frames of {vertices} points")
+    rows = array.array("f")
+    rows.frombytes(data[head:])
+    return rows
+
+
+def ziva_problem(scene, package: Path, layer: str) -> str:
+    """"" when Ziva's lips of this layer may be shown with the selected result, else the line that says why not. The package is
+    held against the comparison that made it: Ziva's points of every frame are exactly as far from the points of our checked cache
+    as the comparison's heat file says (so a file of the package that was replaced since is found)."""
+    from . import playback_cache, read_manifest
+
+    word = asset.LAYER_WORDS.get(layer, layer).lower()
+    try:
+        manifest = read_manifest(package)
+        cache_file = playback_cache(manifest, layer)
+    except ValueError:
+        return f"Ziva has no {word} in this export, so its lips are hidden."
+    try:
+        _entry().check_point_cache(package, manifest, cache_file)
+    except ValueError:
+        return f"Ziva's {word} file is cut off or damaged. Its lips are hidden."
+    sel, data = loading.selection(scene), heat_values(scene)
+    found = loading.verified_playing(scene, sel["object_id"]) if sel is not None else None
+    if found is None or data is None:
+        return f"The {word} of the comparison cannot be checked. Ziva's lips are hidden."
+    values, vertices, frames = data
+    try:
+        ours, theirs = Path(bpy.path.abspath(found[1].filepath)), package / cache_file
+        key = (stat_key(ours), stat_key(theirs), stat_key(out_folder(scene) / json.loads(
+            (out_folder(scene) / "heatmap.json").read_text(encoding="utf-8"))["layers"][layer]["file"]))
+        if key not in _AGREE:
+            a, b = read_pc2_rows(ours, vertices, frames), read_pc2_rows(theirs, vertices, frames)
+            _AGREE.clear()
+            _AGREE[key] = all(abs(math.dist(a[3 * i:3 * i + 3], b[3 * i:3 * i + 3]) - values[i]) <= HEAT_TOLERANCE_MM
+                              for i in range(vertices * frames))
+        agrees = _AGREE[key]
+    except (OSError, ValueError, KeyError, TypeError):
+        agrees = False
+    return "" if agrees else f"Ziva's {word} is not the one the comparison used. Ziva's lips are hidden. Compare again."
+
+
+def overlay_notes(scene) -> list[str]:
+    """The line of the Compare panel about Ziva's lips, when they are switched on and hidden for a reason."""
+    note = _NOTES.get(scene.session_uid, "")
+    return [note] if note and scene.asrp_show_ziva else []
+
+
 def sync_ziva(context) -> None:
-    """Show or hide Ziva's lips; the object follows the layer on display (playback.pc2 for physics, playback_final.pc2 for final)."""
+    """Show or hide Ziva's lips; the object follows the layer on display (playback.pc2 for physics, playback_final.pc2 for final).
+    A layer Ziva's export does not have, or a package that is not the one the comparison used, hides them with a line that says
+    so: another layer is never shown in its place."""
     from . import build_playback_object, playback_cache, read_manifest
 
     scene = context.scene
-    package = out_folder(scene) / "ziva_playback" if scene.asrp_asset_run else None
+    package = out_folder(scene) / "ziva_playback" if loading.selected_run(scene) is not None else None
     want = bool(scene.asrp_show_ziva and package is not None and ready(scene) and (package / "playback.json").is_file())
+    note = ""
+    if want:
+        note = ziva_problem(scene, package, layer_name(scene))
+        want = not note
+    _NOTES[scene.session_uid] = note
     if not want:
         if ziva_live(scene):
             scene.asrp_ziva_object.hide_viewport = scene.asrp_ziva_object.hide_render = True
@@ -127,21 +202,24 @@ def sync_ziva(context) -> None:
             other.select_set(True)
         context.view_layer.objects.active = active
         scene.asrp_ziva_object = obj
-    try:
-        cache = playback_cache(manifest, layer_name(scene))
-    except ValueError:
-        cache = playback_cache(manifest, "physics")
-    asset.set_cache(obj, package, manifest, cache)  # checked like every other point cache
+    asset.set_cache(obj, package, manifest, playback_cache(manifest, layer_name(scene)))  # the layer on display, checked above
     obj.hide_viewport = obj.hide_render = False
+
+
+def _entry():
+    import sys
+
+    return sys.modules[__package__]
 
 
 # --- the difference colours -------------------------------------------------------------------------------------------------
 
 
 def heat_values(scene):
-    """(values, vertices, frames) of the layer on display, from heatmap_<layer>.f32 as written (raw float32, frame-major)."""
-    out = out_folder(scene)
-    if out is None:
+    """(values, vertices, frames) of the layer on display, from heatmap_<layer>.f32 as written (raw float32, frame-major); None when
+    the comparison has no such layer, or its frames and vertices are not those of the selected result."""
+    out, sel = out_folder(scene), loading.selection(scene)
+    if out is None or sel is None:
         return None
     try:
         header = json.loads((out / "heatmap.json").read_text(encoding="utf-8"))
@@ -151,6 +229,8 @@ def heat_values(scene):
         vertices, frames = int(header["vertex_count"]), int(header["frames"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
+    if frames != sel["count"]:
+        return None  # not a comparison of this result's frames
     if key not in _HEAT:
         values = array.array("f")
         with open(path, "rb") as f:
@@ -166,22 +246,30 @@ def heat_colour(mm: float) -> tuple:
 
 
 def heat_lips(scene):
-    try:
-        return asset.lips_object(scene, Path(scene.asrp_asset_run))  # the run's soft tissue, as the run folder's scene.json names it
-    except (ValueError, OSError, KeyError):
-        return None
+    """The tissue the difference colours go on: the instance of the selected result's object, found by its marks, with the cache
+    and the mesh of its attach still verified (never an object found by name, nor another tissue of the same size)."""
+    sel = loading.selection(scene)
+    found = loading.verified_playing(scene, sel["object_id"], fast=True) if sel is not None else None
+    return found[0] if found is not None else None
 
 
 def update_heat(scene) -> None:
-    """Colour our lips by the difference of the current frame."""
+    """Colour the selected result's tissue by the difference of the current frame. A frame the result does not have gets no
+    distance (grey): the last frame is not borrowed; a target that is no longer the checked mesh is not coloured at all."""
     obj, data = heat_lips(scene), heat_values(scene)
     if obj is None or data is None or HEAT_ATTR not in obj.data.color_attributes:
         return
     values, vertices, frames = data
-    f = min(max(scene.frame_current, 0), frames - 1)
-    colours = []
-    for mm in values[f * vertices:(f + 1) * vertices]:
-        colours.extend(heat_colour(mm))
+    if vertices != len(obj.data.vertices):
+        return
+    sel = loading.selection(scene)
+    j = scene.frame_current - sel["first"]  # the row of the comparison for this absolute frame
+    if 0 <= j < frames:
+        colours = []
+        for mm in values[j * vertices:(j + 1) * vertices]:
+            colours.extend(heat_colour(mm))
+    else:
+        colours = list(GREY) * vertices
     obj.data.color_attributes[HEAT_ATTR].data.foreach_set("color", colours)
     obj.data.update()
 
