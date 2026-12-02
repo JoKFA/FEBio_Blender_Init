@@ -702,7 +702,7 @@ def test_a_target_that_does_not_match_is_refused_and_nothing_changes(archive, re
 # --- check 3: right identity, wrong data; an existing modifier is checked again; re-triangulated source ----------
 
 FAULTS = ["other_layer", "frames", "seconds", "array_sha", "results_sha", "receipt_digest", "pc2_start", "pc2_rate",
-          "pc2_length", "pc2_sha", "pc2_frames_swapped"]
+          "pc2_counts_swapped", "pc2_version", "pc2_magic", "pc2_length", "pc2_sha", "pc2_frames_swapped"]
 PER_FAULT = 7
 
 
@@ -744,8 +744,9 @@ def faults(archive, tmp_path_factory) -> dict:
 @pytest.mark.parametrize("fault", FAULTS)
 def test_a_receipt_or_cache_that_is_not_the_selection_is_refused(archive, faults, fault):
     """Check 3: what the core hands back has the right identity but the wrong layer, frames, seconds, source array,
-    results digest or receipt digest, or a PC2 whose start, rate, length, sha256 or frame order is wrong: switching
-    to final is refused (the fault really hit an export), and the playing physics cache, frame, selected layer and
+    results digest or receipt digest, or a PC2 whose start, rate, length, sha256 or frame order is wrong, or whose
+    header has the point and sample counts swapped (same product, same length), another version or another magic
+    with the receipt's cache digest recomputed (so only the header check can see them): switching to final is refused (the fault really hit an export), and the playing physics cache, frame, selected layer and
     bone animation stay; the same switch without the fault then succeeds (end of the session)."""
     done(faults["open"], "Open R'")
     r = faults[fault]
@@ -802,6 +803,88 @@ def test_using_an_existing_modifier_again_checks_its_cache_file_again(archive, f
     else:
         refused(again)
         assert state(after) == state(changed)
+
+
+# --- spec section 6 step 2: a result that names its store attaches only in that store -----------------------------
+
+
+@pytest.fixture(scope="module")
+def two_stores(archive, tmp_path_factory) -> dict:
+    """The archive's scene folder published into two new stores A and B (the same revision R, two store ids); a real
+    `asrp run R --store A --expect-store-id U_A` (its results.json names U_A). In one Blender session: open R from B,
+    attach the archive's physics (an old run without a store id: it plays), frame 1, dump, panel, try the store-A
+    run's final, dump, panel; then open R from A and attach the store-A run's physics, frame 1, dump."""
+    a = archive
+    tmp = tmp_path_factory.mktemp("c02_attach_two_stores")
+    source = a["tmp"] / "scene"
+    stores = {}
+    for key in ("A", "B"):
+        u, r = publish(tmp / f"store_{key}", source, INVENTORY)
+        stores[key] = {"store": tmp / f"store_{key}", "store_id": u, "R": r}
+    runs = tmp / "runs"
+    proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "run", stores["A"]["R"], str(source / "motion.json"),
+                           "--store", str(stores["A"]["store"]), "--expect-store-id", stores["A"]["store_id"],
+                           "--threads", "1", "--runs-dir", str(runs)], cwd=tmp, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=1800)
+    folders = sorted(runs.iterdir()) if runs.is_dir() else []
+    if proc.returncode != 0 or len(folders) != 1:
+        pytest.fail(f"SET-UP FAILED (`asrp run R --store A`, not the attach):\nstdout: {proc.stdout}\nstderr: {proc.stderr}")
+    run_a = folders[0]
+
+    def open_in(key):
+        s = stores[key]
+        return {"do": "open", "store": str(s["store"]), "revision": s["R"], "store_id": s["store_id"]}
+
+    steps = [open_in("B"), attach(a, "physics"), {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "panel"},
+             attach(a, "final", results=run_a), {"do": "dump"}, {"do": "panel"},
+             open_in("A"), attach(a, "physics", results=run_a), {"do": "frame", "frame": 1}, {"do": "dump"}]
+    out = run_blender(tmp / "blender", steps)
+    keys = ["open_b", "attach_old", "frame_b", "playing", "panel_before", "attach_a_in_b", "after", "panel_after",
+            "open_a", "attach_a_in_a", "frame_a", "in_a"]
+    return {"stores": stores, "run_a": run_a, **dict(zip(keys, out, strict=True))}
+
+
+def test_the_two_stores_hold_one_revision_and_the_run_names_store_a(archive, two_stores):
+    """Guard: both stores hold the archive's R under two different store ids, and the run's published results name
+    store A, so the refusal below is about the store and nothing else."""
+    a, b = two_stores["stores"]["A"], two_stores["stores"]["B"]
+    assert a["R"] == b["R"] == archive["R"] and a["store_id"] != b["store_id"]
+    results = json.loads((two_stores["run_a"] / "results.json").read_text(encoding="utf-8"))
+    assert results["scene"]["store_id"] == a["store_id"] and results["scene"]["revision"] == a["R"], results["scene"]
+
+
+def test_a_result_made_in_another_store_is_refused_and_nothing_changes(archive, two_stores):
+    """Spec section 6 step 2: with R opened from store B and the archive's physics playing, the store-A run's result
+    of the same R is refused as made in another store; the scene, the playing cache and the selected layer stay."""
+    r = two_stores
+    u_b = r["stores"]["B"]["store_id"]
+    done(r["open_b"], "Open R from store B")
+    done(r["attach_old"], "attaching the archive's physics (the starting state)")
+    playing = ok(r["playing"])["dump"]
+    t = one(playing, O_T)
+    assert t["marks"]["asrp_store_id"] == u_b and len(caches(t)) == 1, (t["marks"], t["modifiers"])
+    step = refused(r["attach_a_in_b"])
+    assert "store" in step["error"].lower(), f"refused for another reason than the store: {step['error']}"
+    assert state(ok(r["after"])["dump"]) == state(playing), "a refused attach changed the scene"
+    assert selection(ok(r["panel_after"])) == selection(ok(r["panel_before"])), "the selected layer changed"
+
+
+def test_the_same_result_attaches_in_the_store_it_names(archive, two_stores):
+    """Positive control: the same store-A result attached in R opened from store A plays: one cache whose receipt
+    names U_A and R, and at frame 1 the evaluated rows are the float32 of the run's own physics array."""
+    r = two_stores
+    u_a, rev = r["stores"]["A"]["store_id"], r["stores"]["A"]["R"]
+    done(r["open_a"], "Open R from store A")
+    done(r["attach_a_in_a"], "attaching the store-A run's physics in store A")
+    t = one(ok(r["in_a"])["dump"], O_T)
+    assert (t["marks"]["asrp_store_id"], t["marks"]["asrp_revision"]) == (u_a, rev), t["marks"]
+    [m] = caches(t)
+    receipt = m["file"]["receipt"]
+    assert isinstance(receipt, dict), m["file"]
+    assert (receipt["store_id"], receipt["revision"], receipt["layer"]) == (u_a, rev, "physics"), receipt
+    frames = np.load(r["run_a"] / "physics" / "display.npy", allow_pickle=False)
+    assert frames.shape == (2, 4, 3)
+    assert t["eval_local_f32_hex"] == f32_hex(frames[1].tolist())
 
 
 # --- spec section 6 step 4: the selection changes whole; what an attach leaves behind -----------------------------

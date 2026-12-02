@@ -47,6 +47,10 @@ where the fault says so, the stdout object's receipt_sha256 is recomputed so tha
     receipt_digest     only stdout receipt_sha256 replaced
     pc2_start          PC2 header start 0.0 -> 1.0; receipt cache sha256 updated (recomputed)
     pc2_rate           PC2 header rate 1.0 -> 2.0; receipt cache sha256 updated (recomputed)
+    pc2_counts_swapped PC2 header point count and sample count swapped (4 rows x 2 frames -> 2 x 4: same product,
+                       same length); receipt cache sha256 updated (recomputed)
+    pc2_version        PC2 header version 1 -> 2; receipt cache sha256 updated (recomputed)
+    pc2_magic          PC2 header magic POINTCACHE2 -> POINTCACHE3; receipt cache sha256 updated (recomputed)
     pc2_length         PC2 loses its last row (12 bytes); receipt cache bytes and sha256 updated (recomputed)
     pc2_sha            one bit of the PC2's last float flipped; receipt untouched
     pc2_frames_swapped the PC2's two frames swapped (same header, same length); receipt untouched
@@ -163,6 +167,20 @@ def _damage(args: list, stdout):
         else:
             rate = 2.0
         cache[:32] = struct.pack(PC2_HEAD, magic, version, points, start, rate, samples)
+        return write_cache_and_receipt()
+    if kind in ("pc2_counts_swapped", "pc2_version", "pc2_magic"):
+        magic, version, points, start, rate, samples = struct.unpack(PC2_HEAD, bytes(cache[:32]))
+        if kind == "pc2_counts_swapped":
+            if points == samples:
+                raise RuntimeError(f"test fault set-up: {points} points and {samples} samples, a swap changes nothing")
+            points, samples = samples, points
+        elif kind == "pc2_version":
+            version = 2
+        else:
+            magic = b"POINTCACHE3\0"
+        size = len(cache)
+        cache[:32] = struct.pack(PC2_HEAD, magic, version, points, start, rate, samples)
+        assert len(cache) == size, (len(cache), size)
         return write_cache_and_receipt()
     if kind == "pc2_length":
         del cache[-12:]
