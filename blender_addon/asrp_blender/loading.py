@@ -88,7 +88,18 @@ def check_package(folder: Path, layer: str | None) -> dict:
         cache_file = playback_cache(manifest, version)  # ValueError: the package has no such version
         _entry().check_point_cache(folder, manifest, cache_file)
     return {"name": folder.name, "key": str(folder.resolve()), "materials": manifest["materials"],
-            "face_materials": manifest["face_materials"]}
+            "face_materials": manifest["face_materials"], "reference": "topology" in manifest,
+            "layers": list(manifest.get("versions") or ["physics"]), "frames": manifest["frame_count"], "fps": manifest["fps"]}
+
+
+def load_reference(context, info: dict, layer: str | None):
+    """An external reference package (Ziva's lips, written by `asrp compare`): it is not an ASRP result and has no scene behind
+    it, so it plays on a private mesh of its own with its own point cache check (spec section 5.2: its identity domain is apart
+    from ASRP results)."""
+    chosen = layer or ("final" if "final" in info["layers"] else "physics")
+    _entry().add_run_folder(context, Path(info["key"]), versions=[chosen])
+    return cache_binding.Plan(want={"layer": chosen, "object_id": "reference package", "frames": list(range(info["frames"])),
+                                    "fps": info["fps"]})
 
 
 def load_results(context, directory: str, layer: str | None = None):
@@ -99,6 +110,8 @@ def load_results(context, directory: str, layer: str | None = None):
     if not folder.is_dir():
         raise AttachRefused(f"{directory} is not a folder of results")
     info = check_package(folder, layer) if package_like(folder) else {"name": folder.name, "key": str(folder.resolve())}
+    if info.get("reference"):
+        return load_reference(context, info, layer)
     results = str(Path(directory))
     manifest, digest = cache_binding.results_manifest(results)
     oid, sid, chosen = pick(manifest, layer)
