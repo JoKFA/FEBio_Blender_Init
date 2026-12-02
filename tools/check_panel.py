@@ -2044,7 +2044,8 @@ def check_setup_rows(sc, choice="coarse"):
     need([b["name"] for b in data["bones"]] == ["jaw", "skull", "teeth_upper", "teeth_lower"] and [t["name"] for t in data["soft_tissues"]] == ["lips"], "setup",
          "the lab asset's parts are not the ones the card names: this check would read the wrong buttons")
     need(all(r[2] == "" for r in ops), "setup", "a highlight button has text (it should be a small icon button)")
-    need("Read-only in this version. Marking meshes as bone or tissue in Blender comes later.".replace(" ", "") in text, "setup", "the last line is missing")
+    need("Marking meshes as bone or tissue in Blender comes later.".replace(" ", "") in text
+         and "Read-only in this version.".replace(" ", "") not in text, "setup", "the last line is not the one ruling 84 gives")
     need([r[1] for r in log if r[0] == "op" and r[1] != "asrp.highlight"] == ["asrp.clear_highlight", "asrp.check_setup"], "setup", "wrong buttons")
     need(not [r for r in log if r[1] == "asrp.clear_highlight"][0][5], "setup", "Clear highlight is enabled with nothing highlighted")
     print(f"  physics setup: {len(ops)} rows with a button each, tissue / bones / attachments say what scene.json says, last line present")

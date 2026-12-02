@@ -50,6 +50,37 @@ the input given to communicate(). Faults and interference act at that boundary, 
 
 Background Blender runs an operator to its end on the main thread, so no host change can happen between a commit
 starting and its response except at this boundary; the boundary is reached deterministically (no sleep).
+
+Steps added for rulings 80 to 84:
+
+    {"do": "fields"}                                  the edit fields that EXIST, found without drawing anything: every
+                                                      PropertyGroup reachable from a Python-defined property of a Blender
+                                                      Scene or of the window manager whose string attributes are
+                                                      `owner_id` and `field` (a parameter) or `entity_id` (a label), per
+                                                      Blender Scene ("" for the window manager), with all its values
+    {"do": "spy_draw"}                                draw ASRP_PT_setup and the panels under it, recording every process
+                                                      started (subprocess.Popen._execute_child), every timer registered
+                                                      (bpy.app.timers.register) and every difference in Blender's data
+                                                      (every Scene's, object's and mesh's custom properties and every
+                                                      Python-defined property of the Scenes and the window manager, walked
+                                                      into PropertyGroups and collections; object and mesh names)
+    {"do": "tamper_fields", "keep": [[owner, field] | [entity], ...]}
+                                                      write a made-up value into every writable property of every edit
+                                                      field's data except `owner_id`, `field`, `entity_id` and the typed
+                                                      text of the fields named in keep ("999.0" in a parameter's string
+                                                      properties, "tampered" in a label's, 999 in numbers)
+    {"do": "copy_scene", "type", "name"}              bpy.ops.scene.new(type=) (LINK_COPY or FULL_COPY: Blender's own
+                                                      Scene copy), the new Scene renamed `name`, the current Scene set back
+    {"do": "twin", "object_id", "scene", "name"}      a new Blender Scene `scene` with a new object `name` that uses the mesh
+                                                      of the current Scene's object marked object_id (a linked duplicate)
+    {"do": "switch_scene", "name"}                    make that Blender Scene the window's scene
+    {"do": "dump", "scene"?}                          as "dump", of the named Blender Scene
+    {"do": "damage", "path" | "object_id"}            flip the last byte of a file (or of the file the object's one Mesh
+                                                      Cache modifier plays)
+    {"do": "memory"}                                  every Blender Scene's asrp* properties (custom or registered)
+
+Each step is framed on stdout by "@@ASRP-STEP <i> BEGIN/END" lines (flushed), so the test can give each step the
+operator reports Blender prints in background mode ("Info: ...", "Warning: ...", "Error: ...").
 """
 
 import hashlib
@@ -221,6 +252,8 @@ def panel() -> dict:
         found = controls()
         out["controls"] = {"params": [[o, f, len(v)] for (o, f), v in sorted(found["params"].items())],
                            "labels": [[e, len(v)] for e, v in sorted(found["labels"].items())]}
+        out["values"] = {"params": [[o, f, _value_of(*v[0])] for (o, f), v in sorted(found["params"].items())],
+                         "labels": [[e, _value_of(*v[0])] for e, v in sorted(found["labels"].items())]}
     except Exception:  # noqa: BLE001
         out["errors"]["controls"] = traceback.format_exc(limit=4)
     return out
@@ -457,6 +490,178 @@ def memory() -> dict:
     return {"filepath": bpy.data.filepath, "scenes": {s.name: scene_props(s) for s in bpy.data.scenes}}
 
 
+IDENTITY = ("owner_id", "field", "entity_id")
+
+
+def deep(value, depth: int):
+    """A plain copy of a property value: IDs by name, PropertyGroups and collections walked, Blender's own structs by type."""
+    if isinstance(value, bpy.types.ID):
+        return f"<ID {type(value).__name__} {value.name}>"
+    if depth > 5:
+        return repr(value)
+    if isinstance(value, bpy.types.bpy_prop_collection):
+        return [deep(x, depth + 1) for x in value]
+    if isinstance(value, bpy.types.PropertyGroup):
+        return struct_values(value, False, depth + 1)
+    if isinstance(value, bpy.types.bpy_struct):
+        return f"<{type(value).__name__}>"
+    return plain(value)
+
+
+def struct_values(data, runtime_only: bool, depth: int = 0) -> dict:
+    out = {}
+    for p in data.bl_rna.properties:
+        if p.identifier == "rna_type" or (runtime_only and not p.is_runtime):
+            continue
+        try:
+            out[p.identifier] = deep(getattr(data, p.identifier), depth)
+        except Exception:  # noqa: BLE001
+            out[p.identifier] = "<unreadable>"
+    return out
+
+
+def snapshot() -> dict:
+    idp = lambda block: {k: plain(block[k]) for k in block.keys()}  # noqa: E731
+    return {"scenes": {s.name: {"idprops": idp(s), "rna": struct_values(s, True)} for s in bpy.data.scenes},
+            "window_manager": struct_values(bpy.context.window_manager, True),
+            "objects": {o.name: {"idprops": idp(o), "data": o.data.name if o.data is not None else None,
+                                 "scenes": sorted(s.name for s in o.users_scene)} for o in bpy.data.objects},
+            "meshes": {m.name: idp(m) for m in bpy.data.meshes}}
+
+
+def differences(a, b, path="") -> list:
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = []
+        for k in sorted(set(a) | set(b)):
+            out += differences(a.get(k, "<absent>"), b.get(k, "<absent>"), f"{path}/{k}")
+        return out
+    return [] if json.dumps(a, sort_keys=True, default=repr) == json.dumps(b, sort_keys=True, default=repr) else [path]
+
+
+def _groups_under(data, depth: int, out: list) -> None:
+    if depth > 3:
+        return
+    for p in data.bl_rna.properties:
+        if p.identifier == "rna_type" or p.type not in ("POINTER", "COLLECTION"):
+            continue
+        try:
+            value = getattr(data, p.identifier)
+        except Exception:  # noqa: BLE001
+            continue
+        items = list(value) if p.type == "COLLECTION" else [value]
+        for item in items:
+            if isinstance(item, bpy.types.PropertyGroup):
+                out.append(item)
+                _groups_under(item, depth + 1, out)
+
+
+def stored_fields() -> list:
+    """The edit fields that exist (no draw): PropertyGroups under a Python-defined property of a Scene or the window
+    manager with string `owner_id` and `field`, or string `entity_id`."""
+    out = []
+    holders = [(s.name, s) for s in bpy.data.scenes] + [("", bpy.context.window_manager)]
+    for where, holder in holders:
+        groups = []
+        for p in holder.bl_rna.properties:
+            if not p.is_runtime or p.type not in ("POINTER", "COLLECTION"):
+                continue
+            try:
+                value = getattr(holder, p.identifier)
+            except Exception:  # noqa: BLE001
+                continue
+            items = list(value) if p.type == "COLLECTION" else [value]
+            for item in items:
+                if isinstance(item, bpy.types.PropertyGroup):
+                    groups.append(item)
+                    _groups_under(item, 1, groups)
+        for g in groups:
+            owner, field, ent = (_str_attr(g, k) for k in IDENTITY)
+            if owner is not None and field is not None and (owner or field):
+                out.append({"scene": where, "owner_id": owner, "field": field, "values": struct_values(g, False)})
+            elif ent:
+                out.append({"scene": where, "entity_id": ent, "values": struct_values(g, False)})
+    return out
+
+
+def spy_draw() -> dict:
+    classes = panel_classes()
+    before = snapshot()
+    started, timers, errors = [], [], {}
+    real_exec, real_timer = _REAL_POPEN._execute_child, bpy.app.timers.register
+
+    def exec_spy(self, args, *a, **k):
+        started.append([os.fsdecode(os.fspath(x)) for x in args] if isinstance(args, (list, tuple)) else [str(args)])
+        return real_exec(self, args, *a, **k)
+
+    def timer_spy(function, *a, **k):
+        timers.append(getattr(function, "__qualname__", repr(function)))
+        return real_timer(function, *a, **k)
+
+    _REAL_POPEN._execute_child = exec_spy
+    bpy.app.timers.register = timer_spy
+    try:
+        for name, cls in classes.items():
+            if under_setup(name, classes):
+                try:
+                    draw(cls)
+                except Exception:  # noqa: BLE001
+                    errors[name] = traceback.format_exc(limit=4)
+    finally:
+        _REAL_POPEN._execute_child = real_exec
+        bpy.app.timers.register = real_timer
+    return {"spawned": started, "timers": timers, "changed": differences(before, snapshot())[:40], "errors": errors}
+
+
+def tamper_fields(step: dict) -> dict:
+    keep = {tuple(k) for k in step.get("keep", [])}
+    found = controls()
+    written = []
+    for kind, table in (("param", found["params"]), ("label", found["labels"])):
+        for key, hits in table.items():
+            key = key if isinstance(key, tuple) else (key,)
+            for data, name in hits:
+                for p in data.bl_rna.properties:
+                    ident = p.identifier
+                    if ident == "rna_type" or ident in IDENTITY or p.is_readonly or (key in keep and ident == name):
+                        continue
+                    if p.type == "STRING":
+                        setattr(data, ident, "999.0" if kind == "param" else "tampered")
+                    elif p.type == "FLOAT" and not getattr(p, "array_length", 0):
+                        setattr(data, ident, min(999.0, p.hard_max))
+                    elif p.type == "INT" and not getattr(p, "array_length", 0):
+                        setattr(data, ident, min(999, p.hard_max))
+                    else:
+                        continue
+                    written.append([list(key), ident])
+    return {"written": written}
+
+
+def marked(scene, object_id: str):
+    found = [o for o in scene.objects if o.type == "MESH" and o.data.get("asrp_object_id") == object_id]
+    if len(found) != 1:
+        raise RuntimeError(f"{len(found)} objects marked {object_id} in {scene.name}")
+    return found[0]
+
+
+def copy_scene(step: dict) -> dict:
+    source = bpy.context.scene
+    out = press(lambda: bpy.ops.scene.new(type=step["type"]))
+    new = bpy.context.scene
+    if new is not source:
+        new.name = step["name"]
+    bpy.context.window.scene = source
+    out.update(scene=new.name, source=source.name, current=bpy.context.scene.name)
+    return out
+
+
+def twin(step: dict) -> dict:
+    obj = marked(bpy.context.scene, step["object_id"])
+    other = bpy.data.scenes.new(step["scene"])
+    new = bpy.data.objects.new(step["name"], obj.data)
+    other.collection.objects.link(new)
+    return {"object": obj.name, "twin": new.name, "scene": other.name, "mesh_users": obj.data.users}
+
+
 def save(step: dict) -> dict:
     how = step["how"]
     if how == "as":
@@ -502,9 +707,38 @@ def run(step: dict) -> dict:
     if do == "dirty":
         return {"dirty": bpy.data.is_dirty}
     if do == "dump":
+        if step.get("scene") and bpy.data.scenes[step["scene"]] is not bpy.context.scene:
+            current = bpy.context.scene
+            bpy.context.window.scene = bpy.data.scenes[step["scene"]]
+            try:
+                return {"dump": dump()}
+            finally:
+                bpy.context.window.scene = current
         return {"dump": dump()}
     if do == "memory":
         return {"memory": memory()}
+    if do == "fields":
+        return {"fields": stored_fields()}
+    if do == "spy_draw":
+        return spy_draw()
+    if do == "tamper_fields":
+        return tamper_fields(step)
+    if do == "copy_scene":
+        return copy_scene(step)
+    if do == "twin":
+        return twin(step)
+    if do == "switch_scene":
+        bpy.context.window.scene = bpy.data.scenes[step["name"]]
+        return {"scene": bpy.context.scene.name}
+    if do == "damage":
+        if step.get("object_id"):  # the file the object's one Mesh Cache modifier plays
+            [mod] = [m for m in marked(bpy.context.scene, step["object_id"]).modifiers if m.type == "MESH_CACHE"]
+            step = {**step, "path": bpy.path.abspath(mod.filepath)}
+        p = Path(step["path"])
+        raw = bytearray(p.read_bytes())
+        raw[-1] ^= 0xFF
+        p.write_bytes(bytes(raw))
+        return {"damaged": str(p)}
     if do == "panel":
         return panel()
     if do == "set":
@@ -515,11 +749,13 @@ def run(step: dict) -> dict:
 
 
 results = []
-for step in spec["steps"]:
+for index, step in enumerate(spec["steps"]):
+    print(f"@@ASRP-STEP {index} BEGIN", flush=True)
     try:
         out = run(step)
     except Exception:  # noqa: BLE001  recorded, the test shows it
         out = {"exception": traceback.format_exc(limit=6)}
+    print(f"@@ASRP-STEP {index} END", flush=True)
     out["do"] = step["do"]
     results.append(out)
 

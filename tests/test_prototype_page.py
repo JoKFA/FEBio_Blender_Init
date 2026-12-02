@@ -380,10 +380,11 @@ def test_the_panel_labels_the_page_quotes_are_the_add_ons():
                   "Choose the ASRP project folder.", "Computes the whole motion, then replays it. Not frame-by-frame.",
                   "Open: ", "Material: ", "measured in Ziva", "Frame ",
                   "Coarse lattice (Ziva's tet size)", "Fine (lips move separately)", "Asset details", "Physics setup",
-                  "Check setup", "Read-only in this version.", "Compare with Ziva", "Ziva reference folder", "Compare",
+                  "Check setup", "Compare with Ziva", "Ziva reference folder", "Compare",
                   "Reported only. There is no pass line.", "Show difference as colours", "Show Ziva's lips"):
         assert label in text, f"the page no longer quotes {label!r}"
         assert label in source, f"the add-on has no {label!r}"
+    assert "Read-only in this version." not in source, "Physics setup still says it is read-only (ruling 84)"
     for name in ("jaw_open_12deg", "neutral_to_AA", "head_shake"):
         title = json.loads((REPO / "data" / "lab_export" / "trajectories" / f"{name}.json").read_text(encoding="utf-8"))["title"]
         assert title in text, title

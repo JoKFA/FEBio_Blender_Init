@@ -1,5 +1,6 @@
 """C02 / T-44 ticket 013: the Blender add-on's Physics setup gets "Edit parameters". An edit made in file B publishes a
-child revision and only B moves to it; file A keeps the parent (spec sections 3, 6 and 7; rulings 37, 38, 39, 54).
+child revision and only B moves to it; file A keeps the parent (spec sections 3, 6 and 7; rulings 37, 38, 39, 54; the
+follow-up rulings 80 to 84 at the end of this file).
 
 The add-on is driven in a headless Blender (tests/blender_c02_edit_document.py); saved files are read by a second
 Blender process without the add-on (tests/blender_c02_edit_read.py); files are reopened in fresh Blender processes with
@@ -43,6 +44,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -207,6 +209,14 @@ def child(arc: dict, numeric: list, names: dict | None = None) -> str:
     run = arc["run"]
     decl = edited_declaration((run / "scene.json").read_bytes(), numeric)
     return sha(manifest(run, INVENTORY, names, decl))
+
+
+ASSET_PREFIX = "ASRP "  # ruling 84: the name Open gives an object is this prefix plus the label
+
+
+def open_name(name: str, label: str) -> bool:
+    """The name Open gives: "ASRP " + label, or that with Blender's numeric suffix (".001") for a second object."""
+    return re.fullmatch(re.escape(ASSET_PREFIX + label) + r"(\.\d{3,})?", name) is not None
 
 
 def is_uuid4(text) -> bool:
@@ -383,10 +393,29 @@ def cli_edit(arc: dict, store: Path, ops: list, tmp: Path) -> str:
 # --- running Blender ----------------------------------------------------------------------------------------------
 
 
-def child_env() -> dict:
+def child_env(tmp: Path) -> dict:
+    """No ASRP_* of this shell, the repository as the project, and ASRP_RUNS_DIR under the test's temporary folder, so
+    the add-on exports nothing into the repository's runs folder."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
-    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8"})
+    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8", "ASRP_RUNS_DIR": str(tmp / "asrp_runs")})
     return env
+
+
+REPORT = re.compile(r"^(Info|Warning|Error): (.*)$")
+
+
+def step_reports(stdout: str) -> dict:
+    """{step index: [(level, text)]}: the operator reports Blender printed between the driver's step markers."""
+    out, current = {}, None
+    for line in stdout.splitlines():
+        m = re.match(r"^@@ASRP-STEP (\d+) (BEGIN|END)$", line.strip())
+        if m:
+            current = int(m.group(1)) if m.group(2) == "BEGIN" else None
+            continue
+        r = REPORT.match(line.strip())
+        if current is not None and r:
+            out.setdefault(current, []).append([r.group(1), r.group(2)])
+    return out
 
 
 def run_script(script: Path, tmp: Path, payload: dict, key: str) -> list:
@@ -396,9 +425,14 @@ def run_script(script: Path, tmp: Path, payload: dict, key: str) -> list:
     spec.write_text(json.dumps({"result": str(result), **payload}, ensure_ascii=False), encoding="utf-8")
     done = subprocess.run([str(blender_exe()), "--background", "--factory-startup", "--python-exit-code", "1",
                            "--python", str(script), "--", str(spec)], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=1800, cwd=tmp, env=child_env())
+                          encoding="utf-8", errors="replace", timeout=1800, cwd=tmp, env=child_env(tmp))
     assert done.returncode == 0 and result.is_file(), done.stdout[-4000:] + done.stderr[-4000:]
-    return json.loads(result.read_text(encoding="utf-8"))[key]
+    out = json.loads(result.read_text(encoding="utf-8"))[key]
+    if key == "steps":
+        reports = step_reports(done.stdout)
+        for i, step in enumerate(out):
+            step["reports"] = reports.get(i, [])
+    return out
 
 
 def run_blender(tmp: Path, steps: list) -> list:
@@ -572,6 +606,11 @@ def test_the_archive_is_what_the_edit_tests_need(archive):
     assert len({archive["R"], r1, child(archive, [], {O_T: LABEL_T}), child(archive, [(E[2], NEW_E)])}) == 4
 
 
+def test_the_open_name_helper():
+    assert open_name("ASRP 骨头", DUP) and open_name("ASRP 骨头.001", DUP)
+    assert not open_name("骨头", DUP) and not open_name("骨头.001", DUP) and not open_name("ASRP 骨头x", DUP)
+
+
 # --- check 1 (and 3): A to B by Save As, edit in B, save, reopen both ---------------------------------------------
 
 MAIN_KEYS = ["open", "attach", "frame", "save_a", "sha_a1", "save_b", "sha_a2", "copy_b_before", "panel_b_r",
@@ -691,14 +730,15 @@ def test_the_edit_leaves_b_dirty_and_only_a_manual_save_keeps_it(main, archive):
 
 
 def test_one_label_on_two_bones_keeps_their_execution_keys(main, archive):
-    """Check 1: both bones labelled 骨头 in B; Blender suffixes one object name; each mesh keeps its own id."""
+    """Check 1: both bones labelled 骨头 in B; each object takes the name Open gives, "ASRP " plus the label (ruling 84),
+    and Blender suffixes one of them; each mesh keeps its own id."""
     ready(main)
     done(main["apply"], "Apply")
     for dump in (ok(main["dump_after"])["dump"], ok(main["dump_reattach"])["dump"]):
         names = [one(dump, oid)["name"] for oid in BONES]
-        assert all(n.startswith(DUP) for n in names) and names[0] != names[1], names
+        assert all(open_name(n, DUP) for n in names) and names[0] != names[1], names
     saved = {o["marks"].get("asrp_object_id"): o["name"] for o in main["read"][real(main["B"])]["objects"]}
-    assert all(saved[oid].startswith(DUP) for oid in BONES) and saved[BONES[0]] != saved[BONES[1]], saved
+    assert all(open_name(saved[oid], DUP) for oid in BONES) and saved[BONES[0]] != saved[BONES[1]], saved
 
 
 def test_a_material_edit_clears_the_active_result(main, archive):
@@ -772,14 +812,19 @@ def test_reopening_a_and_b_independently(reopened, archive):
 def test_physics_setup_holds_the_edit_controls_and_stays_closed_by_default(main):
     """Check 3: expanding Physics setup shows one control per editable parameter (exactly the four of spec section
     3), a label control per object, and the Apply operator; Physics setup is closed by default and no panel outside it
-    draws an edit control or Apply, so the collapsed default layout does not grow."""
+    draws an edit control or Apply, so the collapsed default layout does not grow. Ruling 81: the controls and Apply
+    are in a child panel of Physics setup that is itself closed by default."""
     ready(main)
     p = ok(main["panel_b_r"])
     assert not p["errors"], p["errors"]
     assert "DEFAULT_CLOSED" in p["panels"]["ASRP_PT_setup"]["options"]
-    for name, info in p["panels"].items():
-        if info["under_setup"] and name != "ASRP_PT_setup":
-            assert "DEFAULT_CLOSED" not in info["options"], f"{name}: the controls are behind a second closed panel"
+    holders = {x["panel"] for x in p["props"] if x["owner_id"] is not None or x["entity_id"] is not None}
+    holders |= {o["panel"] for o in p["ops"] if o["idname"] == "asrp.apply_edits"}
+    assert holders, "no panel draws the edit controls"
+    for name in holders:
+        info = p["panels"][name]
+        assert name != "ASRP_PT_setup" and info["under_setup"], f"{name}: the controls are not in a child of Physics setup"
+        assert "DEFAULT_CLOSED" in info["options"], f"{name}: the child panel with the controls is open by default"
     params = {(o, f): n for o, f, n in p["controls"]["params"]}
     assert set(params) == EDITABLE and set(params.values()) == {1}, params
     labels = {e: n for e, n in p["controls"]["labels"]}
@@ -826,7 +871,7 @@ def test_a_rename_only_edit_sends_one_op_and_keeps_the_verified_result(single, a
     assert [(e["parent_revision"], e["revision"]) for e in events if e["parent_revision"] == archive["R"]] == [
         (archive["R"], want)], events
     plays_final(ok(single["dump_l"])["dump"], archive, want, archive["R"])
-    assert one(ok(single["dump_l"])["dump"], O_T)["name"].startswith(LABEL_T)
+    assert open_name(one(ok(single["dump_l"])["dump"], O_T)["name"], LABEL_T)  # ruling 84
 
 
 def test_one_changed_number_sends_one_op_and_clears_the_result(single, archive):
@@ -992,3 +1037,455 @@ def test_a_refused_edit_publishes_nothing(refusal, archive):
     else:
         assert official(refusal["store"]) == refusal["before"], "the store changed"
     assert official(refusal["other"]) == refusal["other_before"], "the store with another U changed"
+
+
+# --- rulings 80 to 84 (the coordinator's rulings after the review of ticket 013) -------------------------------------
+#
+# Where the expected values come from: as above (START, the view's display names = the v1 row names, R computed here by
+# spec sections 1 and 3). Assumption for ruling 81 (no private name): the edit fields are PropertyGroups reachable from
+# a Python-defined property of a Blender Scene or of the window manager, with string attributes owner_id/field or
+# entity_id (the driver's "fields" step); the drawn controls are found as the entry point at the top of this file says.
+
+OTHER = "Other scene"
+SOURCE_SCENE = "Scene"  # the one Blender Scene of --factory-startup
+TYPED = "typed, not applied"
+
+
+def view_labels(arc: dict) -> dict:
+    """The view's display names before any rename: the v1 row names (spec section 1's entity rows)."""
+    return {e["id"]: e["display_name"] for e in entities(json.loads((arc["run"] / "scene.json").read_bytes()))}
+
+
+def shows(value, number: float) -> bool:
+    """A field shows this number: its text reads as it, or a single-precision field holds its float32 (ruling 60)."""
+    if isinstance(value, str):
+        try:
+            return float(value.strip()) == number
+        except ValueError:
+            return False
+    return isinstance(value, float) and value in (number, f32(number))
+
+
+def drawn(panel: dict) -> tuple[dict, dict]:
+    assert not panel["errors"], panel["errors"]
+    return ({(o, f): v for o, f, v in panel["values"]["params"]}, dict(panel["values"]["labels"]))
+
+
+def holds_view_values(panel: dict, arc: dict, params: dict | None = None, labels: dict | None = None) -> None:
+    """Every edit control shows the view's value (or the given ones): the four parameters, every label."""
+    got_p, got_l = drawn(panel)
+    assert set(got_p) == EDITABLE, got_p
+    want_p = {(p[0], p[1]): v for p, v in {**START, **(params or {})}.items()}
+    wrong = {k: (got_p[k], want_p[k]) for k in want_p if not shows(got_p[k], want_p[k])}
+    assert not wrong, f"fields that do not show the view's value (shown, wanted): {wrong}"
+    names = {**view_labels(arc), **(labels or {})}
+    assert {O_T, *BONES} <= set(got_l), got_l
+    wrong = {e: (got_l[e], names.get(e)) for e in got_l if got_l[e] != names.get(e)}
+    assert not wrong, f"labels that are not the view's (shown, wanted): {wrong}"
+
+
+def field_keys(fields: list, scene: str = SOURCE_SCENE) -> tuple[set, set]:
+    here = [f for f in fields if f["scene"] in (scene, "")]
+    return ({(f["owner_id"], f["field"]) for f in here if "owner_id" in f}, {f["entity_id"] for f in here if "entity_id" in f})
+
+
+def edits_started(step: dict) -> list:
+    return [s["argv"] for s in step["spawned"] if s["edit"]]
+
+
+def test_the_helpers_of_rulings_80_to_84():
+    assert shows("0.015", 0.015) and shows(" 0.015 ", 0.015) and shows(f32(0.015), 0.015) and shows(0.015, 0.015)
+    assert not shows("999.0", 0.015) and not shows("", 0.015) and not shows(0.0, 0.015) and not shows("0,015", 0.015)
+    out = step_reports("x\n@@ASRP-STEP 3 BEGIN\nWarning: a b\nInfo: c\n@@ASRP-STEP 3 END\nError: outside\n")
+    assert out == {3: [["Warning", "a b"], ["Info", "c"]]}
+
+
+# ruling 81: the fields exist after Open without a draw; a draw does nothing; a reload never keeps the file's values
+
+FIELDS_S1 = ["open", "fields", "spy", "panel", "set_e", "set_label", "tamper", "panel_tampered", "save"]
+FIELDS_S2 = ["open_file", "fields", "spy", "panel", "apply_nothing", "set_e", "set_label", "apply", "fields_after",
+             "panel_after", "spy_after"]
+FIELDS_S3 = ["open_file", "fields", "panel", "apply"]
+
+
+@pytest.fixture(scope="module")
+def fields(archive) -> dict:
+    root = archive["root"] / "fields"
+    store = session_store(archive, root)
+    x = root / "x" / "X.blend"
+    x.parent.mkdir(parents=True)
+    s1 = named(run_blender(root / "s1", [
+        open_step(archive, store), {"do": "fields"}, {"do": "spy_draw"}, {"do": "panel"},
+        set_param(E, NEW_E), set_label(BONES[0], TYPED),
+        {"do": "tamper_fields", "keep": [[E[0], E[1]], [BONES[0]]]}, {"do": "panel"},
+        {"do": "save", "how": "as", "filepath": str(x)}]), FIELDS_S1)
+    out = {"store": store, "X": x, "s1": s1, "s2": None, "s3": None}
+    if not s1["save"].get("finished"):
+        return out
+    out["events_before_s2"] = store_events(store)
+    out["s2"] = named(run_blender(root / "s2", [
+        {"do": "open_file", "filepath": str(x)}, {"do": "fields"}, {"do": "spy_draw"}, {"do": "panel"}, {"do": "apply"},
+        set_param(E, NEW_E), set_label(O_T, LABEL_T), {"do": "apply"}, {"do": "fields"}, {"do": "panel"},
+        {"do": "spy_draw"}]), FIELDS_S2)
+    out["events_s2"] = store_events(store)
+    moved = root / "moved store"  # the store cannot be found from X any more
+    store.rename(moved)
+    out.update(moved=moved, moved_before=official(moved))
+    out["s3"] = named(run_blender(root / "s3", [{"do": "open_file", "filepath": str(x)}, {"do": "fields"},
+                                                {"do": "panel"}, {"do": "apply"}]), FIELDS_S3)
+    out["moved_after"] = official(moved)
+    return out
+
+
+def test_the_edit_fields_exist_right_after_open_without_a_draw(fields, archive):
+    """Ruling 81: Open makes the fields: before anything is drawn there is one per editable parameter (exactly the four
+    of spec section 3) and one per label; the first draw then shows the view's values and writes nothing."""
+    done(fields["s1"]["open"], "Open (ticket 009)")
+    params, labels = field_keys(ok(fields["s1"]["fields"])["fields"])
+    assert params == EDITABLE and {O_T, *BONES} <= labels, f"fields before any draw: params {params}, labels {labels}"
+    assert ok(fields["s1"]["spy"])["changed"] == [], fields["s1"]["spy"]["changed"]
+    holds_view_values(ok(fields["s1"]["panel"]), archive)
+
+
+def test_drawing_physics_setup_starts_no_process_writes_nothing_and_arms_no_timer(fields):
+    """Ruling 81: drawing Physics setup and the panels under it, right after Open, right after a reload and after an
+    Apply: no process is started, no timer registered, nothing of Blender's data changes."""
+    done(fields["s1"]["open"], "Open (ticket 009)")
+    assert fields["s2"] is not None, f"Save As X failed: {fields['s1']['save']}"
+    for where, step in (("after Open", fields["s1"]["spy"]), ("after the reload", fields["s2"]["spy"]),
+                        ("after an Apply", fields["s2"]["spy_after"])):
+        s = ok(step)
+        assert not s["errors"], (where, s["errors"])
+        assert s["spawned"] == [], f"{where}: the draw started {s['spawned']}"
+        assert s["timers"] == [], f"{where}: the draw registered timers {s['timers']}"
+        assert s["changed"] == [], f"{where}: the draw changed {s['changed']}"
+
+
+def test_after_save_and_reopen_the_fields_hold_the_store_values_not_the_file_s(fields, archive):
+    """Ruling 81: a typed E and a typed label (not applied) and made-up values written into every other part of every
+    field are saved with X; reopened in a fresh Blender, every field shows the store's value, and Apply sends nothing."""
+    s1 = fields["s1"]
+    done(s1["save"], "Save As X")
+    tampered_p, tampered_l = drawn(ok(s1["panel_tampered"]))  # set-up guard: X really carries other values
+    assert shows(tampered_p[(E[0], E[1])], NEW_E) and tampered_l[BONES[0]] == TYPED, (tampered_p, tampered_l)
+    assert shows(tampered_p[(NU[0], NU[1])], 999.0) and tampered_l[O_T] == "tampered", (tampered_p, tampered_l)
+    s2 = fields["s2"]
+    done(s2["open_file"], "File > Open X")
+    params, labels = field_keys(ok(s2["fields"])["fields"])
+    assert params == EDITABLE and {O_T, *BONES} <= labels, (params, labels)
+    holds_view_values(ok(s2["panel"]), archive)
+    assert edits_started(ok(s2["apply_nothing"])) == [], "Apply after the reload sent an edit: a saved value was used"
+    assert fields["events_before_s2"] == [] and len(fields["events_s2"]) == 1, fields["events_s2"]
+
+
+def test_after_an_apply_the_fields_hold_the_child_values(fields, archive):
+    """Ruling 81: after an Apply (E and the tissue's label) the fields show the child's values: E the new number, the
+    tissue's label the new one, everything else the view's."""
+    s2 = fields["s2"]
+    assert s2 is not None, f"Save As X failed: {fields['s1']['save']}"
+    done(s2["apply"], "Apply after the reload")
+    want = child(archive, [(E[2], NEW_E)], {O_T: LABEL_T})
+    assert [(e["parent_revision"], e["revision"]) for e in fields["events_s2"]] == [(archive["R"], want)]
+    holds_view_values(ok(s2["panel_after"]), archive, {E: NEW_E}, {O_T: LABEL_T})
+
+
+def test_with_the_store_missing_on_reopen_there_are_no_fields_and_apply_refuses(fields):
+    """Ruling 81: X reopened while its store cannot be found: no edit field exists or is drawn, Apply is refused and
+    starts no edit, and the store (looked at where it was moved) is unchanged."""
+    s3 = fields["s3"]
+    assert s3 is not None, f"Save As X failed: {fields['s1']['save']}"
+    ok(s3["open_file"])
+    assert ok(s3["fields"])["fields"] == [], f"fields made without a verified scene: {s3['fields']['fields']}"
+    p = ok(s3["panel"])
+    assert p["controls"]["params"] == [] and p["controls"]["labels"] == [], p["controls"]
+    step = refused(s3["apply"], "Apply without the store")
+    assert edits_started(step) == [], edits_started(step)
+    assert fields["moved_after"] == fields["moved_before"], "the store changed"
+
+
+# ruling 80: an object or mesh shared with another Blender Scene
+
+SHARED_KEYS = ["open", "attach", "frame", "set_e", "set_label", "other", "dump_src", "dump_other", "memory", "fields",
+               "panel", "apply", "dump_src2", "dump_other2", "memory2", "fields2", "panel2"]
+
+
+@pytest.fixture(scope="module", params=["linked_copy", "linked_mesh"])
+def shared(request, archive) -> dict:
+    case = request.param
+    root = archive["root"] / f"shared_{case}"
+    store = session_store(archive, root)
+    other = ({"do": "copy_scene", "type": "LINK_COPY", "name": OTHER} if case == "linked_copy"
+             else {"do": "twin", "object_id": O_T, "scene": OTHER, "name": "Twin"})
+    look = [{"do": "dump"}, {"do": "dump", "scene": OTHER}, {"do": "memory"}, {"do": "fields"}, {"do": "panel"}]
+    steps = [open_step(archive, store), attach(archive), {"do": "frame", "frame": 1}, set_param(E, NEW_E),
+             set_label(BONES[0], DUP), other, *look, {"do": "apply"}, *look]
+    before = official(store)
+    out = named(run_blender(root / "session", steps), SHARED_KEYS)
+    out.update(case=case, store=store, before=before, after=official(store))
+    return out
+
+
+def test_an_edit_is_refused_when_an_object_or_its_mesh_is_in_another_scene(shared, archive):
+    """Ruling 80: with a linked copy of the Scene, or another object in another Scene using the tissue's mesh, Apply is
+    refused before anything is published (no edit started, the store unchanged) and names the object and the other
+    Scene."""
+    done(shared["open"], "Open (ticket 009)")
+    done(shared["attach"], "attach_result (ticket 010)")
+    other = ok(shared["other"])
+    src = ok(shared["dump_src"])["dump"]
+    if shared["case"] == "linked_copy":  # set-up guard: the copy holds the very same objects
+        assert other.get("finished") and other["scene"] == OTHER and other["current"] == SOURCE_SCENE, other
+        one(ok(shared["dump_other"])["dump"], O_T)
+        names = [o["name"] for o in src["objects"] if o.get("marks", {}).get("asrp_object_id")]
+    else:
+        assert other["mesh_users"] == 2 and other["scene"] == OTHER, other
+        names = [one(src, O_T)["name"], other["twin"]]
+    step = refused(shared["apply"], "Apply")
+    assert edits_started(step) == [], f"an edit was started: {edits_started(step)}"
+    assert shared["after"] == shared["before"], "the store changed"
+    assert OTHER in step["error"] and any(n in step["error"] for n in names), (step["error"], names)
+
+
+def test_a_refused_shared_edit_changes_nothing_in_either_scene(shared, archive):
+    """Ruling 80: after the refusal both Scenes are as before: objects, names, marks, rows, caches, evaluated rows,
+    every Scene's asrp_ref and document id, the fields (the typed values are still there)."""
+    done(shared["open"], "Open (ticket 009)")
+    refused(shared["apply"], "Apply")
+    keep = ("name", "type", "marks", "rows", "co_f32_hex", "polygons", "modifiers", "eval_local_f32_hex")
+    for a, b in (("dump_src", "dump_src2"), ("dump_other", "dump_other2")):
+        before, after = ok(shared[a])["dump"], ok(shared[b])["dump"]
+        assert [{k: o.get(k) for k in keep} for o in after["objects"]] == [
+            {k: o.get(k) for k in keep} for o in before["objects"]], a
+    plays_final(ok(shared["dump_src2"])["dump"], archive, archive["R"], archive["R"])
+    ids = lambda m: {n: (s.get("asrp_ref"), s.get("asrp_document_id")) for n, s in m["memory"]["scenes"].items()}  # noqa: E731
+    assert ids(ok(shared["memory2"])) == ids(ok(shared["memory"]))
+    assert ok(shared["fields2"])["fields"] == ok(shared["fields"])["fields"]
+    assert drawn(ok(shared["panel2"])) == drawn(ok(shared["panel"]))
+    assert shows(drawn(ok(shared["panel2"]))[0][(E[0], E[1])], NEW_E)
+
+
+FULL_S1 = ["open", "attach", "frame", "copy", "set_e", "apply", "frame2", "dump_src", "dump_copy", "switch",
+           "attach_copy", "frame3", "dump_copy2", "switch_back", "save"]
+FULL_S2 = ["open_file", "switch", "dump_copy", "attach", "frame", "dump_copy2", "switch_back", "dump_src"]
+COPY = "Copy scene"
+
+
+def full_copy_session(archive: dict, root: Path, with_edit: bool) -> dict:
+    store = session_store(archive, root)
+    f = root / "f" / "F.blend"
+    f.parent.mkdir(parents=True)
+    edit = [set_param(E, NEW_E), {"do": "apply"}] if with_edit else [{"do": "dirty"}, {"do": "dirty"}]
+    s1 = named(run_blender(root / "s1", [
+        open_step(archive, store), attach(archive), {"do": "frame", "frame": 1},
+        {"do": "copy_scene", "type": "FULL_COPY", "name": COPY}, *edit, {"do": "frame", "frame": 1}, {"do": "dump"},
+        {"do": "dump", "scene": COPY}, {"do": "switch_scene", "name": COPY}, attach(archive),
+        {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "switch_scene", "name": SOURCE_SCENE},
+        {"do": "save", "how": "as", "filepath": str(f)}]), FULL_S1)
+    out = {"store": store, "s1": s1, "s2": None, "events": store_events(store)}
+    if s1["save"].get("finished"):
+        out["s2"] = named(run_blender(root / "s2", [
+            {"do": "open_file", "filepath": str(f)}, {"do": "switch_scene", "name": COPY}, {"do": "dump"},
+            attach(archive), {"do": "frame", "frame": 1}, {"do": "dump"},
+            {"do": "switch_scene", "name": SOURCE_SCENE}, {"do": "dump"}]), FULL_S2)
+    return out
+
+
+@pytest.fixture(scope="module")
+def full_copy(archive) -> dict:
+    return full_copy_session(archive, archive["root"] / "full_copy", True)
+
+
+def test_a_full_copy_of_the_scene_is_not_in_the_way_and_keeps_the_parent(full_copy, archive):
+    """Ruling 80: a full copy of the Scene has its own meshes: an edit in the source moves the source only; the copy
+    stays on R and still plays its result, and both stay so in the saved file."""
+    s1 = full_copy["s1"]
+    done(s1["open"], "Open (ticket 009)")
+    done(s1["attach"], "attach_result (ticket 010)")
+    copy = done(s1["copy"], "Blender's Scene copy (FULL_COPY)")
+    assert copy["scene"] == COPY and copy["current"] == SOURCE_SCENE, copy
+    done(s1["apply"], "Apply in the source Scene")
+    want = child(archive, [(E[2], NEW_E)])
+    assert [(e["parent_revision"], e["revision"]) for e in full_copy["events"]] == [(archive["R"], want)]
+    src, cp = ok(s1["dump_src"])["dump"], ok(s1["dump_copy"])["dump"]
+    assert one(src, O_T)["marks"].get("asrp_revision") == want
+    assert one(src, O_T)["mesh_name"] != one(cp, O_T)["mesh_name"], "set-up: the copy shares the source's mesh"
+    plays_final(cp, archive, archive["R"], archive["R"])
+    s2 = full_copy["s2"]
+    assert s2 is not None, f"Save As F failed: {s1['save']}"
+    done(s2["open_file"], "File > Open F")
+    # Not asserted: that the copy's cache is enabled again right after the reload (ruling 79). Measured: it is not, even
+    # with no edit at all; reported as a defect outside ticket 013.
+    assert one(ok(s2["dump_copy"])["dump"], O_T)["marks"].get("asrp_revision") == archive["R"]
+    assert one(ok(s2["dump_src"])["dump"], O_T)["marks"].get("asrp_revision") == want
+
+
+def test_the_full_copy_attaches_on_the_parent_after_the_edit(full_copy, archive):
+    """Ruling 80: after the edit in the source, R's result attaches in the copy (in the same session and after the file
+    is reopened) and plays on the copy's mesh of R. Measured on the code before ticket 013's follow-up: the attach in a
+    FULL_COPY Scene is refused even with no edit at all ("store ... not known in this session", and after a reload
+    "opened by an older version ... no marks"); reported, as it is outside the edit."""
+    s1, s2 = full_copy["s1"], full_copy["s2"]
+    done(s1["apply"], "Apply in the source Scene")
+    done(s1["attach_copy"], "attach_result in the copy")
+    plays_final(ok(s1["dump_copy2"])["dump"], archive, archive["R"], archive["R"])
+    assert s2 is not None, f"Save As F failed: {s1['save']}"
+    done(s2["attach"], "attach_result in the copy after the reload")
+    plays_final(ok(s2["dump_copy2"])["dump"], archive, archive["R"], archive["R"])
+
+
+# ruling 82: what a number field accepts; ruling 84: the refusal names "Open asset", the last line of Physics setup
+
+BAD_NUMBERS = ["1_6e-2", "０.０１６", "inf", "nan", "", "0,015"]  # float() takes the first four
+GOOD_NUMBERS = {E: " 0.02 ", NU: "+2e-2", RHO: "2E-2", DAMP: ".02"}  # each is the number 0.02
+GOOD_LAST = "2."  # the number 2.0 (a float: "2." is a decimal-point literal), typed into damping
+
+
+def good_children(arc: dict) -> tuple[str, str]:
+    c1 = child(arc, [(p[2], 0.02) for p in GOOD_NUMBERS])
+    return c1, child(arc, [(p[2], 0.02) for p in (E, NU, RHO)] + [(DAMP[2], 2.0)])
+
+
+def test_the_number_inputs_are_what_ruling_82_names():
+    """Guard: float() takes 1_6e-2 (0.16), the full-width 0.016, inf and nan, so a check that leans on float() alone
+    lets them through; it refuses the empty text and 0,015; the good forms are all 0.02 (and 2.0)."""
+    assert [float(t) for t in BAD_NUMBERS[:2]] == [0.16, 0.016] and BAD_NUMBERS[1].isascii() is False
+    assert float(BAD_NUMBERS[2]) == float("inf") and float(BAD_NUMBERS[3]) != float(BAD_NUMBERS[3])
+    for text in BAD_NUMBERS[4:]:
+        with pytest.raises(ValueError):
+            float(text)
+    assert {float(t) for t in GOOD_NUMBERS.values()} == {0.02} and float(GOOD_LAST) == 2.0
+
+
+def parse_keys() -> list:
+    keys = ["apply_unbound", "open", "panel"]
+    for i in range(len(BAD_NUMBERS)):
+        keys += [f"set_bad{i}", f"apply_bad{i}", f"panel_bad{i}"]
+    return keys
+
+
+ACCEPT_KEYS = ["open", *[f"set_good{i}" for i in range(len(GOOD_NUMBERS))], "apply_good", "set_last", "apply_last"]
+
+
+@pytest.fixture(scope="module")
+def parsing(archive) -> dict:
+    root = archive["root"] / "parsing"
+    store = session_store(archive, root)
+    steps = [{"do": "apply"}, open_step(archive, store), {"do": "panel"}]
+    for text in BAD_NUMBERS:
+        steps += [set_param(RHO, text), {"do": "apply"}, {"do": "panel"}]
+    before = official(store)
+    out = named(run_blender(root / "session", steps), parse_keys())
+    out.update(store=store, before=before, after=official(store))
+    return out
+
+
+@pytest.fixture(scope="module")
+def accepting(archive) -> dict:
+    root = archive["root"] / "accepting"
+    store = session_store(archive, root)
+    steps = [open_step(archive, store), *[set_param(p, t) for p, t in GOOD_NUMBERS.items()], {"do": "apply"},
+             set_param(DAMP, GOOD_LAST), {"do": "apply"}]
+    out = named(run_blender(root / "session", steps), ACCEPT_KEYS)
+    out.update(store=store, events=store_events(store))
+    return out
+
+
+def test_a_number_field_refuses_what_is_not_plain_ascii_digits(parsing, archive):
+    """Ruling 82: 1_6e-2, full-width digits, inf, nan, an empty field and 0,015 in the density field: each Apply is
+    refused naming the field, starts no process at all and publishes nothing; the field still holds what was typed."""
+    done(parsing["open"], "Open (ticket 009)")
+    for i, text in enumerate(BAD_NUMBERS):
+        ok(parsing[f"set_bad{i}"])
+        step = refused(parsing[f"apply_bad{i}"], f"Apply with density {text!r}")
+        assert step["spawned"] == [], f"{text!r}: processes started {[s['argv'] for s in step['spawned']]}"
+        assert "density" in step["error"].lower(), f"{text!r}: the refusal does not name the field: {step['error']}"
+        assert drawn(ok(parsing[f"panel_bad{i}"]))[0][(RHO[0], RHO[1])] == text, f"{text!r}: the field lost the text"
+    assert parsing["after"] == parsing["before"], "a refused number changed the store"
+
+
+def test_a_number_field_accepts_ascii_forms_and_publishes_exactly_that_number(accepting, archive):
+    """Ruling 82: " 0.02 ", "+2e-2", "2E-2" and ".02" (E, nu, density, damping in one Apply) and then "2." (damping)
+    are accepted; the children are the independently computed R, and `asrp scene inspect` (a separate process) reads
+    exactly 0.02 four times and then damping 2.0."""
+    done(accepting["open"], "Open (ticket 009)")
+    done(accepting["apply_good"], "Apply of the ASCII forms")
+    done(accepting["apply_last"], "Apply of 2.")
+    c1, c2 = good_children(archive)
+    assert sorted((e["parent_revision"], e["revision"]) for e in accepting["events"]) == sorted(
+        [(archive["R"], c1), (c1, c2)]), accepting["events"]
+    for revision, damping in ((c1, 0.02), (c2, 2.0)):
+        proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "scene", "inspect", revision, "--store",
+                               str(accepting["store"]), "--expect-store-id", archive["store_id"]], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=300, cwd=archive["root"])
+        assert proc.returncode == 0, proc.stderr
+        values = {(p["owner_id"], p["field"]): p["value"] for p in json.loads(proc.stdout)["parameters"]}
+        for param in (E, NU, RHO, DAMP):
+            want = damping if param is DAMP else 0.02
+            got = values[(param[0], param[1])]
+            assert type(got) is float and got == want, (revision[:8], param[1], got)
+
+
+def test_a_refusal_that_asks_to_open_a_scene_names_open_asset(parsing):
+    """Rulings 84 and 44: Apply in a Blender Scene with nothing opened is refused and names the button "Open asset"."""
+    step = refused(parsing["apply_unbound"], "Apply with nothing opened")
+    assert "Open asset" in step["error"], step["error"]
+
+
+def test_the_last_line_of_physics_setup(parsing):
+    """Ruling 84: Physics setup no longer says "Read-only in this version." and keeps "Marking meshes as bone or
+    tissue in Blender comes later." (compared without spaces: the panel wraps long lines)."""
+    done(parsing["open"], "Open (ticket 009)")
+    p = ok(parsing["panel"])
+    assert "ASRP_PT_setup" not in p["errors"], p["errors"]
+    text = "".join(t["text"] for t in p["texts"] if t["panel"] == "ASRP_PT_setup").replace(" ", "")
+    assert "Marking meshes as bone or tissue in Blender comes later.".replace(" ", "") in text, text
+    assert "Read-only in this version.".replace(" ", "") not in text, text
+
+
+# ruling 83: a rename-only Apply whose shown result no longer verifies
+
+LOST_KEYS = ["open", "attach", "frame", "dump_before", "set_label", "damage_run", "damage_cache", "apply", "dirty",
+             "frame2", "dump_after", "probe", "memory"]
+
+
+@pytest.fixture(scope="module")
+def lost(archive) -> dict:
+    root = archive["root"] / "lost_result"
+    store = session_store(archive, root)
+    run = root / "run copy"  # this session's own copy of the run folder: it is damaged below
+    shutil.copytree(archive["run"], run)
+    probe = root / "p" / "P.blend"
+    probe.parent.mkdir(parents=True)
+    steps = [open_step(archive, store), {**attach(archive), "results": str(run)}, {"do": "frame", "frame": 1},
+             {"do": "dump"}, set_label(O_T, LABEL_T),
+             {"do": "damage", "path": str(run / "final" / "display.npy")}, {"do": "damage", "object_id": O_T},
+             {"do": "apply"}, {"do": "dirty"}, {"do": "frame", "frame": 1}, {"do": "dump"},
+             {"do": "save", "how": "copy", "filepath": str(probe)}, {"do": "memory"}]
+    out = named(run_blender(root / "session", steps), LOST_KEYS)
+    out.update(store=store, probe_path=probe, events=store_events(store), read=None)
+    if out["probe"].get("finished"):
+        out["read"] = read_files(root / "read", [probe])
+    return out
+
+
+def test_a_rename_whose_shown_result_no_longer_verifies_still_moves_the_file(lost, archive):
+    """Ruling 83: the shown result's files are damaged (the run's final array and the cache the modifier plays) before
+    a rename-only Apply: the edit is published, the file moves to the child (marks, reference, the object's name), the
+    shown result is cleared (at rest, no selection), the Apply says so, and the file is marked changed."""
+    done(lost["open"], "Open (ticket 009)")
+    done(lost["attach"], "attach_result (ticket 010)")
+    plays_final(ok(lost["dump_before"])["dump"], archive, archive["R"], archive["R"])
+    ok(lost["damage_run"]), ok(lost["damage_cache"])
+    want = child(archive, [], {O_T: LABEL_T})
+    assert [(e["parent_revision"], e["revision"]) for e in lost["events"]] == [(archive["R"], want)], lost["events"]
+    step = ok(lost["apply"])
+    said = [step["error"]] + [text for _level, text in step["reports"]]
+    assert any("result" in s.lower() for s in said), f"the Apply does not say the shown result was cleared: {said}"
+    dump = ok(lost["dump_after"])["dump"]
+    t = one(dump, O_T)
+    assert t["marks"].get("asrp_revision") == want, t["marks"]
+    at_rest(dump)
+    assert open_name(t["name"], LABEL_T), t["name"]  # ruling 84
+    assert ok(lost["dirty"])["dirty"] is True, "the file is not marked changed"
+    ref = the_ref(lost["read"][real(lost["probe_path"])])
+    assert ref["revision"] == want and ref["selection"] is None, ref
