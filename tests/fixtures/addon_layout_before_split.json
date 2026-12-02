@@ -1,0 +1,813 @@
+{
+ "after_unregister": {
+  "handlers": {},
+  "properties": {}
+ },
+ "classes": {
+  "others": [
+   {
+    "bl_idname": "asrp_blender",
+    "kind": "AddonPreferences",
+    "properties": {
+     "project_dir": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     },
+     "ziva_dir": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.apply_edits",
+    "bl_label": "Apply edits",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.attach_result",
+    "bl_label": "Attach result",
+    "bl_options": [
+     "UNDO"
+    ],
+    "kind": "Operator",
+    "properties": {
+     "layer": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "object_id": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "results": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "surface_id": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.cancel_run",
+    "bl_label": "Cancel",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.check_backend",
+    "bl_label": "Check backend",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.check_setup",
+    "bl_label": "Check setup",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.choose_project",
+    "bl_label": "Choose project folder",
+    "kind": "Operator",
+    "properties": {
+     "directory": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.choose_ziva",
+    "bl_label": "Ziva reference folder",
+    "kind": "Operator",
+    "properties": {
+     "directory": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.clear_highlight",
+    "bl_label": "Clear highlight",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.compare",
+    "bl_label": "Compare",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.highlight",
+    "bl_label": "Highlight",
+    "kind": "Operator",
+    "properties": {
+     "kind": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "target": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.load_playback",
+    "bl_label": "Load result",
+    "bl_options": [
+     "REGISTER",
+     "UNDO"
+    ],
+    "kind": "Operator",
+    "properties": {
+     "directory": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     },
+     "version": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.load_run_folder",
+    "bl_label": "Load run folder",
+    "kind": "Operator",
+    "properties": {
+     "directory": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.locate_store",
+    "bl_label": "Locate store",
+    "kind": "Operator",
+    "properties": {
+     "directory": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     },
+     "store": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.open_asset",
+    "bl_label": "Open asset",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.open_scene",
+    "bl_label": "Open scene",
+    "kind": "Operator",
+    "properties": {
+     "revision": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "source": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     },
+     "store": {
+      "default": null,
+      "subtype": "DIR_PATH",
+      "type": "STRING"
+     },
+     "store_id": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.pick_motion",
+    "bl_label": "Motion",
+    "kind": "Operator",
+    "properties": {
+     "index": {
+      "default": 0,
+      "subtype": "NONE",
+      "type": "INT"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.remove_result",
+    "bl_label": "Remove",
+    "kind": "Operator",
+    "properties": {
+     "index": {
+      "default": 0,
+      "subtype": "NONE",
+      "type": "INT"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.run",
+    "bl_label": "Run",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.run_motion",
+    "bl_label": "Run",
+    "kind": "Operator",
+    "properties": {}
+   },
+   {
+    "bl_idname": "asrp.set_layer",
+    "bl_label": "Layer",
+    "kind": "Operator",
+    "properties": {
+     "layer": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "asrp.show_result",
+    "bl_label": "Show",
+    "kind": "Operator",
+    "properties": {
+     "index": {
+      "default": 0,
+      "subtype": "NONE",
+      "type": "INT"
+     }
+    }
+   },
+   {
+    "bl_idname": "ASRP_AssetObject",
+    "kind": "PropertyGroup",
+    "properties": {
+     "obj": {
+      "fixed_type": "Object",
+      "subtype": "NONE",
+      "type": "POINTER"
+     },
+     "role": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "ASRP_EditLabel",
+    "kind": "PropertyGroup",
+    "properties": {
+     "base": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "entity_id": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "text": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "ASRP_EditParam",
+    "kind": "PropertyGroup",
+    "properties": {
+     "base": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "field": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "note": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "owner_id": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "owner_name": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "source": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "text": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "title": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "ASRP_Motion",
+    "kind": "PropertyGroup",
+    "properties": {
+     "error": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "file": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "fps": {
+      "default": 0.0,
+      "subtype": "NONE",
+      "type": "FLOAT"
+     },
+     "frames": {
+      "default": 0,
+      "subtype": "NONE",
+      "type": "INT"
+     },
+     "has_landmarks": {
+      "default": false,
+      "subtype": "NONE",
+      "type": "BOOLEAN"
+     },
+     "source_tag": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "title": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   },
+   {
+    "bl_idname": "ASRP_Result",
+    "kind": "PropertyGroup",
+    "properties": {
+     "fps": {
+      "default": 0,
+      "subtype": "NONE",
+      "type": "INT"
+     },
+     "frames": {
+      "default": 0,
+      "subtype": "NONE",
+      "type": "INT"
+     },
+     "label": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "obj": {
+      "fixed_type": "Object",
+      "subtype": "NONE",
+      "type": "POINTER"
+     },
+     "run_dir": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "run_name": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     },
+     "version": {
+      "default": null,
+      "subtype": "NONE",
+      "type": "STRING"
+     }
+    }
+   }
+  ],
+  "panels_in_registration_order": [
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_main",
+    "bl_label": "ASRP",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_asset",
+    "bl_label": "1  Open the asset",
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_asset_details",
+    "bl_label": "Asset details",
+    "bl_options": [
+     "DEFAULT_CLOSED"
+    ],
+    "bl_parent_id": "ASRP_PT_asset",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_setup",
+    "bl_label": "Physics setup",
+    "bl_options": [
+     "DEFAULT_CLOSED"
+    ],
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_motion",
+    "bl_label": "2  Choose a motion",
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_run",
+    "bl_label": "3  Run",
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_results",
+    "bl_label": "Results",
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_results_source",
+    "bl_label": "Revisions",
+    "bl_options": [
+     "DEFAULT_CLOSED"
+    ],
+    "bl_parent_id": "ASRP_PT_results",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_compare",
+    "bl_label": "Compare with Ziva",
+    "bl_options": [
+     "DEFAULT_CLOSED"
+    ],
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_checks",
+    "bl_label": "Checks",
+    "bl_options": [
+     "DEFAULT_CLOSED"
+    ],
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_advanced",
+    "bl_label": "Advanced",
+    "bl_options": [
+     "DEFAULT_CLOSED"
+    ],
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_run_files",
+    "bl_label": "Run other files",
+    "bl_options": [
+     "DEFAULT_CLOSED"
+    ],
+    "bl_parent_id": "ASRP_PT_advanced",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_edit",
+    "bl_label": "Edit parameters",
+    "bl_options": [
+     "DEFAULT_CLOSED"
+    ],
+    "bl_parent_id": "ASRP_PT_setup",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   },
+   {
+    "bl_category": "ASRP",
+    "bl_idname": "ASRP_PT_file_reference",
+    "bl_label": "File reference",
+    "bl_parent_id": "ASRP_PT_main",
+    "bl_region_type": "UI",
+    "bl_space_type": "VIEW_3D",
+    "kind": "Panel"
+   }
+  ]
+ },
+ "handlers": {
+  "load_post": [
+   "on_load_post (persistent)"
+  ],
+  "save_post": [
+   "save_post (persistent)"
+  ],
+  "save_post_fail": [
+   "save_post_fail (persistent)"
+  ],
+  "save_pre": [
+   "save_pre (persistent)"
+  ]
+ },
+ "on_demand": {
+  "handlers": {
+   "frame_change_post": [
+    "heat_handler (persistent)"
+   ]
+  },
+  "timers": [
+   {
+    "armed_by": "ensure_compare_timer",
+    "function": "compare_tick"
+   },
+   {
+    "armed_by": "ensure_timer",
+    "function": "tick"
+   }
+  ]
+ },
+ "properties": {
+  "Scene": {
+   "asrp_asset_export": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_hidden": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_landmarks": {
+    "fixed_type": "Object",
+    "subtype": "NONE",
+    "type": "POINTER"
+   },
+   "asrp_asset_layer": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_material": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_objects": {
+    "fixed_type": "ASRP_AssetObject",
+    "subtype": "NONE",
+    "type": "COLLECTION"
+   },
+   "asrp_asset_report": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_run": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_scene": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_setup": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_tet": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_asset_units": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_attached": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_edit_labels": {
+    "fixed_type": "ASRP_EditLabel",
+    "subtype": "NONE",
+    "type": "COLLECTION"
+   },
+   "asrp_edit_params": {
+    "fixed_type": "ASRP_EditParam",
+    "subtype": "NONE",
+    "type": "COLLECTION"
+   },
+   "asrp_edit_token": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_highlight": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_highlight_object": {
+    "fixed_type": "Object",
+    "subtype": "NONE",
+    "type": "POINTER"
+   },
+   "asrp_motion_index": {
+    "default": -1,
+    "subtype": "NONE",
+    "type": "INT"
+   },
+   "asrp_motions": {
+    "fixed_type": "ASRP_Motion",
+    "subtype": "NONE",
+    "type": "COLLECTION"
+   },
+   "asrp_results": {
+    "fixed_type": "ASRP_Result",
+    "subtype": "NONE",
+    "type": "COLLECTION"
+   },
+   "asrp_run_name": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_runs_dir": {
+    "default": null,
+    "subtype": "DIR_PATH",
+    "type": "STRING"
+   },
+   "asrp_scene_path": {
+    "default": null,
+    "subtype": "FILE_PATH",
+    "type": "STRING"
+   },
+   "asrp_setup_check": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_show_heat": {
+    "default": false,
+    "subtype": "NONE",
+    "type": "BOOLEAN"
+   },
+   "asrp_show_landmarks": {
+    "default": true,
+    "subtype": "NONE",
+    "type": "BOOLEAN"
+   },
+   "asrp_show_messages": {
+    "default": false,
+    "subtype": "NONE",
+    "type": "BOOLEAN"
+   },
+   "asrp_show_ziva": {
+    "default": false,
+    "subtype": "NONE",
+    "type": "BOOLEAN"
+   },
+   "asrp_shown": {
+    "default": -1,
+    "subtype": "NONE",
+    "type": "INT"
+   },
+   "asrp_source_open": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_source_result": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   },
+   "asrp_tet_choice": {
+    "default": null,
+    "enum": [
+     "coarse",
+     "fine"
+    ],
+    "subtype": "NONE",
+    "type": "ENUM"
+   },
+   "asrp_trajectory_path": {
+    "default": null,
+    "subtype": "FILE_PATH",
+    "type": "STRING"
+   },
+   "asrp_ziva_object": {
+    "fixed_type": "Object",
+    "subtype": "NONE",
+    "type": "POINTER"
+   }
+  },
+  "WindowManager": {
+   "asrp_status": {
+    "default": null,
+    "subtype": "NONE",
+    "type": "STRING"
+   }
+  }
+ }
+}
