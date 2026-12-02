@@ -33,6 +33,7 @@ Blender). Steps:
                                                       ended; then up to "ticks" (default 30) more calls, 0.1 s apart,
                                                       stopping early when it returns None
     {"do": "wait_file", "path"} / {"do": "touch", "path"}   call the timer function until a file exists / create one
+    {"do": "flip", "from_hold", "rel"}                flip the last byte of <run folder of the held command>/<rel>
     {"do": "set", "owner_id", "field", "value"}       the Physics setup's edit control of that parameter (as ticket
                                                       013's tests find it), then
     {"do": "apply"}                                   bpy.ops.asrp.apply_edits()                          (ticket 013)
@@ -43,7 +44,8 @@ called from a loop here, as tools/check_panel.py does: it is what the persistent
 call is followed by a "panel" record when it drew something new (the distinct texts seen while waiting are kept).
 
 HOLDING A RUN. Every command line the add-on hands to subprocess.Popen is recorded (argv; for a run with --job, the
-request file's bytes at the moment the process starts). The first run command after a "run" step with "hold" is
+request file's bytes at the moment the process starts); each step's result lists the argvs started during it
+("spawned_during"). The first run command after a "run" step with "hold" is
 started as `<this Python> tests/c02_job_hold.py <dir> <stage> -- <the add-on's command line>`, with the add-on's own
 pipes, so the real command runs unchanged under a parent that holds it at the stage (see that file).
 
@@ -475,6 +477,13 @@ def run(step: dict) -> dict:
     if do == "touch":
         Path(step["path"]).write_bytes(b"")
         return {}
+    if do == "flip":  # damage one byte (same size) of a file in the run folder the held command named
+        line = json.loads((Path(step["from_hold"]) / "reached.json").read_text(encoding="utf-8"))
+        target = Path(line["path"]) / step["rel"]
+        data = bytearray(target.read_bytes())
+        data[-1] ^= 0x01
+        target.write_bytes(bytes(data))
+        return {"flipped": str(target)}
     if do == "set":
         return set_control(step)
     if do == "apply":
@@ -495,10 +504,12 @@ def run(step: dict) -> dict:
 
 results = []
 for step in spec["steps"]:
+    first = len(SPAWNED)
     try:
         out = run(step)
     except Exception:  # noqa: BLE001  recorded, the test shows it
         out = {"exception": traceback.format_exc(limit=6)}
     out["do"] = step["do"]
+    out["spawned_during"] = [r["argv"] for r in SPAWNED[first:]]  # every command the add-on started in this step
     results.append(out)
     Path(spec["result"]).write_text(json.dumps({"steps": results}, ensure_ascii=False, default=repr), encoding="utf-8")

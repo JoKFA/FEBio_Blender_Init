@@ -24,7 +24,13 @@ so another choice is a one-line change request):
   tick() until it returns None (at most 30 calls, 0.1 s apart): a claim done then, or synchronously in load_post, counts.
 - A claimed result is a Mesh Cache modifier on the bound instance of the tissue in the owning Blender Scene, installed
   by the attach of section 6 (ticket 010): it points at an exported playback.pc2 with its receipt playback.json beside
-  it, and the Scene's asrp_ref selection names it (ticket 012's shapes). No new object is made for it.
+  it. No new object is made for it. A claim does not write the .blend; the Scene's asrp_ref selection names the
+  result in the file after Blender's Save (ruling 89), read by ticket 012's reader without the add-on.
+- Ruling 71: the add-on starts `asrp jobs list` when a file is loaded and when its own child ends, never while a run
+  merely ticks, and passes the request's owner_file byte for byte. Ruling 75: a refused delivery keeps the layer that
+  was shown before the Run (assumed: "before" = before the Run started). Ruling 76: of a never-saved document only the
+  real first save carries its id and owner; a Save Copy, before or after the first save, never does.
+- Every Blender child gets ASRP_RUNS_DIR in the test's temporary folder.
 - Explicit opening of an old result: `bpy.ops.asrp.attach_result(results=<run folder>, object_id=, surface_id=,
   layer=)` (ruling 26).
 - The notice in the owning file: after the claim some text of a Run panel (ASRP_PT_run*) matches SUCCESS (below);
@@ -53,6 +59,7 @@ folder's physics/display.npy; B's state = what B showed before A's run started, 
 import ctypes
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -71,6 +78,7 @@ REPO = Path(__file__).resolve().parents[1]
 S1 = REPO / "tests" / "fixtures" / "s1"
 DRIVER = REPO / "tests" / "blender_c02_job_owner.py"
 SHIM = REPO / "tests" / "c02_job_hold.py"
+READER = REPO / "tests" / "blender_c02_blend_read.py"  # ticket 012's reader: a second Blender without the add-on
 WINDOWS = sys.platform == "win32"
 BLENDER_TIMEOUT_S = 1800
 
@@ -221,9 +229,11 @@ def blender_exe() -> Path:
     return found.path
 
 
-def child_env() -> dict:
+def child_env(tmp: Path) -> dict:
+    """No ASRP_* of this shell, the repository as the project, and ASRP_RUNS_DIR in the test's temporary folder, so the
+    add-on's own exports never land in <repo>/runs."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
-    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8"})
+    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8", "ASRP_RUNS_DIR": str(tmp / "asrp_runs")})
     return env
 
 
@@ -236,7 +246,7 @@ def start_blender(tmp: Path, steps: list[tuple[str, dict]]) -> tuple[subprocess.
     argv = [str(blender_exe()), "--background", "--factory-startup", "--python-exit-code", "1", "--python",
             str(DRIVER), "--", str(spec)]
     log = open(tmp / "blender.log", "w", encoding="utf-8", errors="replace")  # noqa: SIM115  closed by finish_blender
-    proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=tmp, env=child_env())
+    proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=tmp, env=child_env(tmp))
     proc._log = log  # noqa: SLF001
     return proc, result, [k for k, _ in steps]
 
@@ -384,8 +394,8 @@ def check_record_complete(base: dict, req: dict, out: dict) -> None:
 
 
 def check_claimed(memory: dict, scene: str, H: str, r: str, where: str) -> dict:
-    """Exactly one result in the file: a cache on the bound tissue of `scene`, whose receipt is this job's H and R, and
-    the Scene's selection names it (spec sections 6 and 7)."""
+    """Exactly one result in memory: a cache on the bound tissue of `scene`, whose receipt is this job's H and R (spec
+    sections 6 and 7). The selection that names it is checked in the saved file (ruling 89: check_saved)."""
     mods = caches(memory)
     assert len(mods) == 1, f"{where}: {len(mods)} cache modifiers, not one: {[(m['object'], m['file']) for m in mods]}"
     m = mods[0]
@@ -396,11 +406,64 @@ def check_claimed(memory: dict, scene: str, H: str, r: str, where: str) -> dict:
     assert (rc.get("results_sha256"), rc.get("revision")) == (H, r), f"{where}: receipt {rc.get('results_sha256')}"
     assert (rc.get("object_id"), rc.get("surface_id"), rc.get("layer")) == (O_T, F_T, LAYER), where
     assert isinstance(rc.get("cache"), dict) and rc["cache"].get("sha256") == m["file_sha256"], where
-    sel = ref_of(memory, scene)["selection"]
+    return m
+
+
+def read_files(tmp: Path, files: list[Path]) -> dict:
+    """Saved files as a second Blender process WITHOUT the add-on reads them (tests/blender_c02_blend_read.py, ticket
+    012's reader); keyed by real path."""
+    tmp.mkdir(parents=True, exist_ok=True)
+    job, result = tmp / "read.json", tmp / "read_result.json"
+    result.unlink(missing_ok=True)
+    job.write_text(json.dumps({"result": str(result), "files": [str(f) for f in files]}, ensure_ascii=False),
+                   encoding="utf-8")
+    argv = [str(blender_exe()), "--background", "--factory-startup", "--python-exit-code", "1", "--python",
+            str(READER), "--", str(job)]
+    done_ = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
+                           cwd=tmp, env=child_env(tmp))
+    assert done_.returncode == 0 and result.is_file(), done_.stdout[-3000:] + done_.stderr[-3000:]
+    return {real(f["path"]): f for f in json.loads(result.read_text(encoding="utf-8"))["files"]}
+
+
+def file_props(entry: dict, scene: str = "Scene") -> dict:
+    """A read Scene's custom properties, plus the three names when stored as bpy.props strings ("" = not set)."""
+    assert entry["opened"], f"{entry['path']}: could not be opened by a second process: {entry['error']}"
+    [s] = [s for s in entry["scenes"] if s["name"] == scene]
+    out = dict(s["props"])
+    for k, v in s.get("registered", {}).items():
+        if out.get(k) is None and v != "":
+            out[k] = v
+    return out
+
+
+def path_needles(folder: Path) -> list[bytes]:
+    """The forms an absolute path of `folder` could take in a file: without its drive, either slash, case-folded,
+    UTF-8 and UTF-16-LE (as tests/test_c02_blend_save.py searches)."""
+    out = []
+    for p in {str(folder), os.path.realpath(folder)}:
+        tail = ntpath.splitdrive(p)[1]
+        for t in {tail, tail.replace("\\", "/")}:
+            out += [t.lower().encode("utf-8"), t.lower().encode("utf-16-le")]
+    return out
+
+
+def check_saved(entry: dict, H: str, r: str, run_dir: Path, where: str) -> None:
+    """The saved file (ruling 89): the bound Scene's asrp_ref.selection names the delivered result; every cache is saved
+    disabled (rulings 56, 79); no absolute path of the run folder is in the file's bytes (ruling 77)."""
+    props = file_props(entry)
+    raw = props.get("asrp_ref")
+    assert isinstance(raw, str), f"{where}: no asrp_ref in the saved file"
+    ref = json.loads(raw)
+    assert isinstance(ref, dict) and set(ref) == REF_KEYS, f"{where}: {ref!r}"
+    sel = ref["selection"]
     assert isinstance(sel, dict) and set(sel) == SELECTION_KEYS, f"{where}: selection {sel!r}"
     assert (sel["results_sha256"], sel["revision"], sel["object_id"], sel["surface_id"], sel["layer"]) == \
         (H, r, O_T, F_T, LAYER), f"{where}: selection {sel}"
-    return m
+    cached = [(o["name"], c) for o in entry["objects"] for c in o["caches"]]
+    assert cached, f"{where}: the saved file holds no cache"
+    assert all(not c["show_viewport"] and not c["show_render"] for _, c in cached), f"{where}: {cached}"
+    data = Path(entry["raw"]).read_bytes().lower()
+    assert not [n for n in path_needles(run_dir) if n in data], f"{where}: the run folder's absolute path is saved"
 
 
 def check_unclaimed(memory: dict, H: str | None, where: str, before: list | None = None) -> None:
@@ -605,6 +668,7 @@ def main(base, tmp_path_factory):
 
     def run():
         a1 = copy_of(base, "A1 文件.blend")
+        a1_sha = sha(a1.read_bytes())
         b = str(base["B"])
         h = hold(tmp, "main")
         p1 = run_blender(tmp / "p1", [
@@ -620,7 +684,8 @@ def main(base, tmp_path_factory):
             ("b_sha", {"do": "sha", "path": b}),
             ("a_back", {"do": "open_file", "filepath": str(a1)}), ("a_back_settle", {"do": "settle"}),
             ("a_claimed_mem", {"do": "memory"}), ("a_claimed_panel", {"do": "panel"}),
-            ("a_frame", {"do": "frame", "frame": CHECK_FRAME}), ("a_frame_dump", {"do": "dump"}),
+            ("a_claimed_sha", {"do": "sha", "path": str(a1)}),
+            ("a_frame",{"do": "frame", "frame": CHECK_FRAME}), ("a_frame_dump", {"do": "dump"}),
             ("a_more", {"do": "settle"}), ("a_more_mem", {"do": "memory"}),
             ("a_save", {"do": "save", "how": "save"}),
             ("a_reload", {"do": "open_file", "filepath": str(a1)}), ("a_reload_settle", {"do": "settle"}),
@@ -632,7 +697,8 @@ def main(base, tmp_path_factory):
             ("a_mem", {"do": "memory"}), ("a_panel", {"do": "panel"}),
             ("b_open", {"do": "open_file", "filepath": b}), ("b_settle", {"do": "settle"}),
             ("b_mem", {"do": "memory"}), ("b_dump", {"do": "dump"}), ("b_sha", {"do": "sha", "path": b})])
-        return {"a1": a1, "p1": p1, "p2": p2, "hold": h}
+        saved = read_files(tmp / "read", [a1])[real(a1)]
+        return {"a1": a1, "a1_sha": a1_sha, "p1": p1, "p2": p2, "hold": h, "saved": saved}
 
     w.step("run", run)
     return w
@@ -712,6 +778,52 @@ def test_C02_job_owner_back_in_a_the_result_is_taken_once_with_this_jobs_numbers
     for key in ("a_more_mem", "a_reload_mem"):  # more polls, and File > Open of A again: still one
         check_claimed(ok(p1[key])["memory"], "Scene", out["H"], base["R"], f"A ({key})")
     assert not too_long(p1), too_long(p1)
+
+
+def test_C02_job_owner_a_claim_does_not_write_the_file_and_the_save_names_the_result(base, main):
+    """Ruling 89: a claim does not write the .blend (A's bytes right after it are those copied before the run); after
+    Blender's Save the file's asrp_ref.selection names this job's result, its caches are saved disabled (rulings 56,
+    79) and no absolute path of the run folder is in it (ruling 77). Read by a second Blender without the add-on."""
+    m, req, out = main_job(base, main)
+    p1 = m["p1"]
+    check_claimed(ok(p1["a_claimed_mem"])["memory"], "Scene", out["H"], base["R"], "A after the job")
+    assert ok(p1["a_claimed_sha"])["sha256"] == m["a1_sha"], "the claim wrote A.blend"
+    done(p1["a_save"], "Save of A after the claim")
+    check_saved(m["saved"], out["H"], base["R"], out["run_dir"], "A1 saved after the claim")
+
+
+def _jobs_lists(argvs: list) -> list:
+    out = []
+    for argv in argvs:
+        i = next((i for i, a in enumerate(argv) if Path(a).name.lower() in ("asrp", "asrp.exe") or a == "asrp_core.cli"),
+                 None)
+        if i is not None and argv[i + 1:i + 3] == ["jobs", "list"]:
+            out.append(argv[i + 3:])
+    return out
+
+
+def test_C02_job_owner_the_job_list_is_asked_on_load_and_child_end_never_per_tick_with_the_same_owner_bytes(
+        base, main, save_copy):
+    """Ruling 71: while a run merely ticks (held at its barrier: in A, and in B after B's load) the add-on starts no
+    `asrp jobs list`; it asks when A is loaded and when its own child ends (A5 open at the end); every query for the
+    document passes the request's owner_file byte for byte (ruling 30)."""
+    m, req, out = main_job(base, main)
+    p1 = m["p1"]
+    for key in ("held", "b_held_settle"):
+        assert not _jobs_lists(ok(p1[key])["spawned_during"]), f"{key}: a jobs list while the run only ticked"
+    on_load = [a for a in _jobs_lists(ok(p1["a_back"])["spawned_during"] + p1["a_back_settle"]["spawned_during"])
+               if flag(a, "--document") == req["document_id"]]
+    assert on_load, "A was loaded and no jobs list was asked for its document"
+    every = [a for s in p1.values() for a in _jobs_lists(s.get("spawned_during", []))
+             if flag(a, "--document") == req["document_id"]]
+    assert all(flag(a, "--owner-file") == req["owner_file"] and flag(a, "--binding") == req["binding_id"] and
+               flag(a, "--expect-store-id") == base["U"] for a in every), every
+    s = save_copy.need("run")["s"]
+    req5 = started_job(s["run"], "Run in A5")["request"]
+    assert not _jobs_lists(ok(s["held"])["spawned_during"]), "a jobs list while A5's run only ticked"
+    at_end = [a for a in _jobs_lists(ok(s["settle"])["spawned_during"]) if flag(a, "--document") == req5["document_id"]]
+    assert at_end and all(flag(a, "--owner-file") == req5["owner_file"] for a in at_end), \
+        f"no jobs list (with the request's owner bytes) when A5's child ended: {at_end}"
 
 
 def test_C02_job_owner_a_reopened_by_a_new_blender_process_gets_no_second_result(base, main):
@@ -903,23 +1015,30 @@ def unnamed(base, tmp_path_factory):
     def run():
         base.need("prep_a")
         n6, n6c = base["files"] / "N6 first save.blend", base["files"] / "N6 copy.blend"
+        n6p = base["files"] / "N6 copy before the first save.blend"
         h = hold(tmp, "unnamed")
         s = run_blender(tmp / "p1", [
             ("open", {"do": "open", "store": str(base["store"]), "revision": base["R"], "store_id": base["U"]}),
             ("mem0", {"do": "memory"}),
             ("run", runner(base, tmp, "unnamed", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("pre_copy", {"do": "save", "how": "copy", "filepath": str(n6p)}),
             ("first_save", {"do": "save", "how": "as", "filepath": str(n6)}),
             ("save_copy", {"do": "save", "how": "copy", "filepath": str(n6c)}),
             ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
             ("n_mem", {"do": "memory"}), ("n_save", {"do": "save", "how": "save"}),
+            ("p_open", {"do": "open_file", "filepath": str(n6p)}), ("p_settle", {"do": "settle"}),
+            ("p_mem", {"do": "memory"}),
             ("c_open", {"do": "open_file", "filepath": str(n6c)}), ("c_settle", {"do": "settle"}),
             ("c_mem", {"do": "memory"})])
+        files = read_files(tmp / "read", [n6, n6p, n6c])
         p2 = run_blender(tmp / "p2", [
             ("n_open", {"do": "open_file", "filepath": str(n6)}), ("n_settle", {"do": "settle"}),
             ("n_mem", {"do": "memory"}),
+            ("p_open", {"do": "open_file", "filepath": str(n6p)}), ("p_settle", {"do": "settle"}),
+            ("p_mem", {"do": "memory"}),
             ("c_open", {"do": "open_file", "filepath": str(n6c)}), ("c_settle", {"do": "settle"}),
             ("c_mem", {"do": "memory"})])
-        return {"n6": n6, "n6c": n6c, "s": s, "p2": p2}
+        return {"n6": n6, "n6p": n6p, "n6c": n6c, "s": s, "p2": p2, "files": files}
 
     w.step("run", run)
     return w
@@ -935,15 +1054,27 @@ def test_C02_job_owner_an_unnamed_document_first_saved_mid_run_receives_its_copy
     req = check_request(started_job(s["run"], "Run in the unsaved file"), base, owner=None, document_id=doc,
                         binding_id=ref_of(m0)["binding_id"])
     out = job_outcome(base, req, held_line(s["held"], "Run in the unsaved file"))
+    pre = done(s["pre_copy"], "Save Copy of the never-saved document")["memory"]
+    assert pre["filepath"] == "" and prop(pre, "Scene", "asrp_document_id") == doc, "a copy must put memory back"
     first = done(s["first_save"], "the first save")["memory"]
     assert prop(first, "Scene", "asrp_document_id") == doc, "the first save must keep the unsaved document's id"
-    assert real(prop(first, "Scene", "asrp_first_save_owner") or "") == real(c["n6"]), "first save owner not recorded"
     done(s["save_copy"], "Save Copy of the first-saved file")
     check_record_complete(base, req, out)
     check_claimed(ok(s["n_mem"])["memory"], "Scene", out["H"], base["R"], "the first-saved file")
-    check_unclaimed(ok(s["c_mem"])["memory"], out["H"], "the Save Copy of the first-saved file")
+    for key in ("p_mem", "c_mem"):
+        check_unclaimed(ok(s[key])["memory"], out["H"], f"a Save Copy ({key})")
     check_claimed(ok(p2["n_mem"])["memory"], "Scene", out["H"], base["R"], "the first-saved file in a new process")
-    check_unclaimed(ok(p2["c_mem"])["memory"], out["H"], "the copy in a new process")
+    for key in ("p_mem", "c_mem"):
+        check_unclaimed(ok(p2[key])["memory"], out["H"], f"a Save Copy in a new process ({key})")
+    # ruling 76, on the files themselves (a second Blender without the add-on): only the real first save carries the
+    # document's id and its owner; neither copy does
+    files = c["files"]
+    n = file_props(files[real(c["n6"])])
+    assert n.get("asrp_document_id") == doc and real(n.get("asrp_first_save_owner") or "?") == real(c["n6"]), n
+    for path in (c["n6p"], c["n6c"]):
+        p = file_props(files[real(path)])
+        assert p.get("asrp_document_id") != doc and not p.get("asrp_first_save_owner"), (path.name, p)
+    check_saved(files[real(c["n6"])], out["H"], base["R"], out["run_dir"], "N6 saved after the claim")
 
 
 @pytest.fixture(scope="module")
@@ -1013,6 +1144,52 @@ def test_C02_job_owner_a_document_edited_to_another_revision_gets_no_automatic_c
     assert tissue and all(t.get("asrp_revision") == r2 for t in tissue), "the mesh must keep R'"
     shown = " ".join(texts(p1["attached_panel"]))
     assert any(t in shown for t in PROVENANCE_TEXTS) and base["R"][:7] in shown, shown
+
+
+# --- a delivery the attach check refuses (ruling 75) ------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def refused(base, tmp_path_factory):
+    """A11 is a byte copy of B (a layer shown at frame 30). Its job completes while another file is open; then one byte
+    of the run's physics/display.npy is flipped (same size), which the job list does not hash again (ruling 69) but the
+    attach check of spec 6 does. Back in A11 the delivery must be refused."""
+    tmp, w = tmp_path_factory.mktemp("refused"), Box()
+
+    def run():
+        base.need("prep_b")
+        a11 = base["files"] / "A11 shows a layer.blend"
+        shutil.copyfile(base["B"], a11)
+        elsewhere = copy_of(base, "A11 elsewhere.blend")
+        h = hold(tmp, "refused")
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(a11)}), ("dump0", {"do": "dump"}),
+            ("run", runner(base, tmp, "refused", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("away", {"do": "open_file", "filepath": str(elsewhere)}),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("flip", {"do": "flip", "from_hold": h["dir"], "rel": "physics/display.npy"}),
+            ("back", {"do": "open_file", "filepath": str(a11)}), ("back_settle", {"do": "settle"}),
+            ("mem", {"do": "memory"}), ("dump", {"do": "dump"}), ("panel", {"do": "panel"})])
+        return {"a11": a11, "s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_a_refused_delivery_keeps_the_result_shown_before(base, refused):
+    c = refused.need("run")
+    s = c["s"]
+    opened = ok(s["open"])["memory"]
+    assert len(caches(opened)) == 1 and caches(opened)[0]["show_viewport"], "A11 shows no layer: this proves nothing"
+    req = check_request(started_job(s["run"], "Run in A11"), base, owner=c["a11"],
+                        document_id=prop(opened, "Scene", "asrp_document_id"), binding_id=ref_of(opened)["binding_id"])
+    out = job_outcome(base, req, held_line(s["held"], "Run in A11"))
+    check_record_complete(base, req, out)
+    ok(s["flip"])
+    mem = ok(s["mem"])["memory"]
+    assert caches(mem) == caches(opened), f"the shown layer changed after a refused delivery: {caches(mem)}"
+    assert ok(s["dump"])["dump"] == ok(s["dump0"])["dump"], "the frame or the evaluated mesh changed"
+    assert not success_texts(run_texts(s["panel"])), run_texts(s["panel"])
 
 
 # --- cancel, failure, a lost process, and Blender quitting: no success, no delivery, no process left -----------------

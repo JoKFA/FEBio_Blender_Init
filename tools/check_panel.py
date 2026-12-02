@@ -791,58 +791,99 @@ def spy(*_args):
 SPIED: list = []
 
 
+def file_state():
+    """What a person sees of the open file: the objects, every Mesh Cache (object, file, shown), the frame, and what the Run and
+    Results sections draw. Two files that look the same compare equal."""
+    sc = bpy.context.scene
+    caches = sorted((o.name, os.path.normcase(os.path.realpath(bpy.path.abspath(m.filepath))), m.show_viewport)
+                    for o in sc.objects for m in o.modifiers if m.type == "MESH_CACHE")
+    return {"objects": sorted(o.name for o in sc.objects), "caches": caches, "frame": sc.frame_current,
+            "run": labels_of(draw_panel(asrp_blender.ASRP_PT_run)), "results": labels_of(draw_panel(asrp_blender.ASRP_PT_results))}
+
+
+def receipts_of_lips():
+    """The receipt (playback.json beside the cache) of every Mesh Cache on the asset's lips: the result each one plays."""
+    out = []
+    for m in asset_now()["lips"].modifiers:
+        if m.type == "MESH_CACHE":
+            pb = Path(bpy.path.abspath(m.filepath)).parent / "playback.json"
+            out.append(json.loads(pb.read_text(encoding="utf-8")) if pb.is_file() else None)
+    return out
+
+
+SAID_DONE = ("complete", "received", "delivered")  # ruling 65: the Run section says the result arrived
+
+
+def says_done(lines):
+    return [t for t in lines if any(w in t.lower() for w in SAID_DONE) and not any(w in t.lower() for w in ("not ", "cancel", "fail"))]
+
+
 def case_file_load_mid_run(box, runs, tmp):
-    """File > Open while a run goes: the timer survives, the opened file's shown result is hidden, a finished run's outcome
-    is not the new file's banner, and the result of a run that ends after the load goes to the new file's scene."""
-    sc = bpy.context.scene
-    make_visible()
-    saved = tmp / "shown.blend"
-    assert bpy.ops.wm.save_as_mainfile(filepath=str(saved), copy=True) == {"FINISHED"}
-    saved_entries = len(sc.asrp_results)
-    handlers = bpy.app.handlers.load_post
+    """T-44 ticket 016, third acceptance point (rulings 63 to 65), on the real asset with "3 Run": while A's run goes, File >
+    Open of B. B (another document showing a result of its own) keeps its objects, caches, frame, Run and Results text and its
+    saved bytes; nothing new appears in B. Back in A the result is delivered once, onto the lips, and the Run section says so.
+    The old path delivered into whatever file was open when the run ended: that is the counter-example the B checks catch."""
+    import hashlib
 
-    # (a) the timer's own persistence, without the handler: the saved shown result is still on screen (what the handler is for)
-    start(box / "scene.json", box / "long.json", runs, "reload_a")
-    handlers.remove(asrp_blender.on_load_post)
-    try:
-        assert bpy.ops.wm.open_mainfile(filepath=str(saved)) == {"FINISHED"}
-    finally:
-        handlers.append(asrp_blender.on_load_post)
     sc = bpy.context.scene
-    assert len(sc.asrp_results) == saved_entries and SESSION.state == "running"
+    SESSION.reset()
+    for index in reversed(range(len(sc.asrp_results))):
+        asrp_blender.remove_entry(sc, index)
+    asrp_blender.asset.remove_objects([o for o in bpy.data.objects if o.type == "MESH"])
+    assert bpy.ops.asrp.open_asset() == {"FINISHED"}
+    # B: the asset with a finished run shown at frame 20 (delivered in place: the run's own document is open)
+    run_b = three_steps_run("jaw_open_12deg.json")
+    assert len(receipts_of_lips()) == 1, "the first run left no result on the lips: B would prove nothing"
+    sc = bpy.context.scene
+    sc.frame_set(20)
+    file_b, file_a = tmp / "mid_run_B.blend", tmp / "mid_run_A.blend"
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(file_b)) == {"FINISHED"}
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(file_a)) == {"FINISHED"}  # A: another document (Save As gives it its own id)
+    b_bytes = hashlib.sha256(file_b.read_bytes()).hexdigest()
+    assert bpy.ops.wm.open_mainfile(filepath=str(file_b)) == {"FINISHED"}
+    drive()
+    before_b = file_state()
+    assert before_b["caches"] and before_b["frame"] == 20, before_b
+
+    # A starts a run with another motion; the run is going when B is opened
+    assert bpy.ops.wm.open_mainfile(filepath=str(file_a)) == {"FINISHED"}
+    drive()
+    objects_a = sorted(o.name for o in bpy.context.scene.objects)
+    pick("head_shake.json")
+    if SESSION.state == "complete":
+        time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - SESSION.ended_at)))
+    assert bpy.ops.asrp.run_motion() == {"FINISHED"} and SESSION.state == "running"
+    wait_for_folder()
+    run_a = SESSION.run_dir
+    assert bpy.ops.wm.open_mainfile(filepath=str(file_b)) == {"FINISHED"}
+    assert SESSION.state == "running", f"opening B stopped A's run ({SESSION.state})"
     assert bpy.app.timers.is_registered(asrp_blender.tick), "the timer did not survive the file load"
-    assert len(visible()) == 1, "without the handler the saved result should still be shown: this check would prove nothing"
+    need(file_state() == before_b, "mid-run", f"B changed while A's run went: {file_state()} (before {before_b})")
+    drive()  # the run ends while B is open
+    need(SESSION.state in ("complete", "idle") and (run_a / "results.json").is_file(), "mid-run",
+         f"A's run did not end complete while B was open ({SESSION.state}, {SESSION.error})")
+    after_b = file_state()
+    need(after_b == before_b, "mid-run",  # the old path: a new object or cache in B, "Complete" in B's Run section
+         f"A's result reached B, or B shows A's run: {after_b} (before {before_b})")
+    need(hashlib.sha256(file_b.read_bytes()).hexdigest() == b_bytes, "mid-run", "B's saved bytes changed")
 
-    # (b) a real load fires the handler: it re-arms a missing timer and hides the saved result while the run goes
-    bpy.app.timers.unregister(asrp_blender.tick)
-    handlers.append(spy)
-    try:
-        assert bpy.ops.wm.open_mainfile(filepath=str(saved)) == {"FINISHED"}
-    finally:
-        handlers.remove(spy)
-    sc = bpy.context.scene
-    assert SPIED, "a real file load did not call the load_post handlers"
-    assert bpy.app.timers.is_registered(asrp_blender.tick), "the load_post handler did not re-arm the timer"
-    assert visible() == [] and sc.asrp_shown == -1, (visible(), sc.asrp_shown)
-    assert SESSION.state == "running"
-    assert bpy.ops.asrp.cancel_run() == {"FINISHED"}
+    # back in A: delivered once, onto the lips, and the Run section says so
+    assert bpy.ops.wm.open_mainfile(filepath=str(file_a)) == {"FINISHED"}
     drive()
-    assert SESSION.state == "cancelled"
-
-    # (c) the finished run's outcome is not the banner of a file opened afterwards
-    assert bpy.ops.wm.open_mainfile(filepath=str(saved)) == {"FINISHED"}
-    assert SESSION.state == "idle", SESSION.state
-
-    # (d) a run that ends after the load: its result goes to the scene that is current then
-    start(box / "scene.json", box / "motion.json", runs, "reload")
-    assert bpy.ops.wm.open_mainfile(filepath=str(saved)) == {"FINISHED"}
+    h = hashlib.sha256((run_a / "results.json").read_bytes()).hexdigest()
+    got = receipts_of_lips()
+    need(len(got) == 1 and got[0] is not None and got[0].get("results_sha256") == h, "deliver",
+         f"A's lips do not play A's run once: receipts {[r and r.get('results_sha256') for r in got]}, the run's H {h}")
+    need(sorted(o.name for o in bpy.context.scene.objects) == objects_a, "deliver", "the delivery made new objects in A")
+    said = says_done(labels_of(draw_panel(asrp_blender.ASRP_PT_run)))
+    need(said, "deliver", f"A's Run section does not say the result arrived: {labels_of(draw_panel(asrp_blender.ASRP_PT_run))}")
     drive()
-    sc = bpy.context.scene
-    assert SESSION.state == "complete" and not SESSION.load_error, (SESSION.state, SESSION.load_error)
-    assert len(sc.asrp_results) == saved_entries + 2 and len(visible()) == 1 and "reload" in visible()[0], (len(sc.asrp_results), visible())
-    print(f"case 5 file load mid-run: (a) timer survived without the handler, saved result still shown; (b) a real load called the handlers "
-          f"({len(SPIED)} call), re-armed the timer and hid the saved result; (c) a finished run's banner is cleared (state idle); "
-          f"(d) the run that ended after the load went to the new scene ({len(sc.asrp_results)} entries, visible {visible()})")
+    assert bpy.ops.wm.open_mainfile(filepath=str(file_a)) == {"FINISHED"}  # again: no second delivery
+    drive()
+    need(len(receipts_of_lips()) == 1, "deliver", f"A received the result again: {len(receipts_of_lips())} caches on the lips")
+    print(f"case 5 file load mid-run (real asset, 3 Run): B kept {len(before_b['caches'])} cache(s), frame {before_b['frame']}, its Run and "
+          f"Results text and its bytes while A's run {run_a.name} went and ended; back in A the lips play it once ({h[:12]}), the Run "
+          f"section says {said[0]!r}; B's own run was {Path(run_b).name}")
 
 
 def case_english_only():
