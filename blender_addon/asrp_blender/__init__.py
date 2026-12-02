@@ -761,6 +761,33 @@ class ASRP_OT_open_asset(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ASRP_OT_open_scene(bpy.types.Operator):
+    bl_idname = "asrp.open_scene"
+    bl_label = "Open scene"
+    bl_description = ("Open a published revision of a scene store (`asrp scene inspect`), or import a v1 scene folder into the store "
+                      "first (`asrp scene import-v1`). The meshes are built from the view the core prints")
+
+    source: bpy.props.StringProperty(subtype="DIR_PATH")  # a v1 scene folder to import first; empty to open a published revision
+    store: bpy.props.StringProperty(subtype="DIR_PATH")
+    revision: bpy.props.StringProperty()
+    store_id: bpy.props.StringProperty()  # the id the store must have: a revision is never opened from an unexpected store
+
+    def execute(self, context):
+        if SESSION.running:
+            self.report({"ERROR"}, "A run is in progress. Wait for it or cancel it first.")
+            return {"CANCELLED"}
+        path = lambda text: bpy.path.abspath(text) if text.startswith("//") else text  # noqa: E731  only a Blender-relative path changes
+        try:
+            made = asset.open_scene(context, path(self.store), self.revision.strip(), self.store_id.strip(), path(self.source))
+        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        SESSION.reset()  # the scene is new: the status of a run on the one before it is not this scene's
+        hidden = context.scene.asrp_asset_hidden
+        self.report({"INFO"}, f"Opened {len(made)} objects: {', '.join(made)}" + (f"; hid {hidden}" if hidden else ""))
+        return {"FINISHED"}
+
+
 class ASRP_OT_pick_motion(bpy.types.Operator):
     bl_idname = "asrp.pick_motion"
     bl_label = "Motion"
@@ -794,6 +821,9 @@ class ASRP_OT_run_motion(bpy.types.Operator):
             asset.asset_objects(scene)
         except ValueError as exc:
             self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        if not scene.asrp_asset_scene:
+            self.report({"ERROR"}, "This scene was opened from a store. Run on it comes later; press Open asset to run a motion.")
             return {"CANCELLED"}
         problem = asset.files_problem(scene)
         if scene.asrp_asset_scene and not Path(scene.asrp_asset_scene).is_file():
@@ -895,18 +925,17 @@ class ASRP_OT_highlight(bpy.types.Operator):
                       "vertices on the lips. A result on the asset is not touched")
 
     kind: bpy.props.StringProperty()  # "part" (a tissue or a bone) or "attachment"
-    target: bpy.props.StringProperty()  # the object's role, or the attachment's name
+    target: bpy.props.StringProperty()  # the id of the object ("bone.jaw") or of the attachment ("attachment.lips_to_jaw")
 
     def execute(self, context):
         scene = context.scene
         try:
             if self.kind == "part":
-                obj = asset.asset_objects(scene).get(self.target)
-                if obj is None:
-                    raise ValueError(f"{self.target} is not an object of the asset. Press Open asset again.")
-                asset.select_part(context, obj)
-            else:
+                asset.select_part(context, asset.part_object(scene, self.target))  # found by its marks, never by its name
+            elif self.kind == "attachment":
                 asset.highlight_attachment(context, self.target)
+            else:
+                raise ValueError(f"Cannot highlight a {self.kind!r}")
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -1021,15 +1050,18 @@ class ASRP_OT_remove_result(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def wrapped(context, layout, text: str, icon: str = "NONE", alert: bool = False, reserve: int = 0, small: bool = False) -> None:
+def wrapped(context, layout, text: str, icon: str = "NONE", alert: bool = False, reserve: int = 0, small: bool = False, keep=()) -> None:
     """A label that wraps to the width of the side bar (`reserve` characters narrower, when a button sits beside it).
-    `small`: a smaller line (70 % of a row) for what is secondary, so the panel stays short."""
+    `small`: a smaller line (70 % of a row) for what is secondary, so the panel stays short. `keep`: names the line must not
+    break inside (a name the user typed may hold a space)."""
     width = max(16, int(getattr(context.region, "width", 280) / 8.5) - reserve)  # about 32 characters at the default 280 px
     col = layout.column(align=True)
     col.alert = alert
     if small:
         col.scale_y = SMALL_ROW
-    for i, line in enumerate(textwrap.wrap(text, width=width) or [""]):
+    for name in keep:
+        text = text.replace(name, name.replace(" ", "\x00"))  # one word for the wrap, a space again below
+    for i, line in enumerate([x.replace("\x00", " ") for x in textwrap.wrap(text, width=width)] or [""]):
         col.label(text=line, icon=icon if i == 0 else "BLANK1")
 
 
@@ -1138,13 +1170,14 @@ class ASRP_PT_asset_details(bpy.types.Panel):
                                      "The eye icon in the outliner shows it again.", "HIDE_ON")
 
 
-def part_row(context, layout, line: str, kind: str, target: str, icon: str = "RESTRICT_SELECT_OFF", extra: str = "") -> None:
-    """A row of the Physics setup: the sentence (wrapped), and a small button that highlights it in the 3D view."""
+def part_row(context, layout, line: str, kind: str, target: str, icon: str = "RESTRICT_SELECT_OFF", extra: str = "", keep=()) -> None:
+    """A row of the Physics setup: the sentence (wrapped), and a small button that highlights it in the 3D view. `target` is
+    the id of the object or of the attachment, never its name."""
     row = layout.row()
     col = row.column()
-    wrapped(context, col, line, reserve=4)
+    wrapped(context, col, line, reserve=4, keep=keep)
     if extra:
-        wrapped(context, col, extra, reserve=4)
+        wrapped(context, col, extra, reserve=4, keep=keep)
     op = row.operator(ASRP_OT_highlight.bl_idname, text="", icon=icon)
     op.kind, op.target = kind, target
 
@@ -1169,16 +1202,20 @@ class ASRP_PT_setup(bpy.types.Panel):
         if rows.get("error") or not rows:
             wrapped(context, layout, rows.get("error") or "The physics setup is empty. Press Open asset again.", "ERROR", alert=True)
             return
+        if not isinstance(rows.get("binding"), dict):  # a .blend saved before scenes were opened from a store: open it again, never patch it
+            wrapped(context, layout, "This setup is from an older version. Press Open asset again.", "ERROR", alert=True)
+            return
+        keep = sorted({r["name"] for key in ("tissues", "bones") for r in rows[key] if " " in r["name"]}, key=len, reverse=True)
         layout.label(text="Soft tissue")
         for t in rows["tissues"]:
-            part_row(context, layout, t["line"], "part", t["name"], extra=t["material"])
+            part_row(context, layout, t["line"], "part", t["id"], extra=t["material"], keep=keep)
         layout.label(text="Bones")
         for b in rows["bones"]:
-            part_row(context, layout, b["line"], "part", b["name"])
+            part_row(context, layout, b["line"], "part", b["id"], keep=keep)
         layout.label(text="Attachments")
         for a in rows["attachments"]:
-            on = scene.asrp_highlight == a["name"]
-            part_row(context, layout, a["line"], "attachment", a["name"], icon="COLOR" if on else "VERTEXSEL")
+            on = scene.asrp_highlight == a["id"]
+            part_row(context, layout, a["line"], "attachment", a["id"], icon="COLOR" if on else "VERTEXSEL", keep=keep)
         row = layout.row()
         row.enabled = bool(scene.asrp_highlight)
         row.operator(ASRP_OT_clear_highlight.bl_idname, icon="X")
@@ -1471,7 +1508,7 @@ class ASRP_PT_advanced(bpy.types.Panel):
 
 
 classes = (ASRP_Preferences, ASRP_OT_choose_project, ASRP_OT_choose_ziva, ASRP_OT_compare, ASRP_OT_check_backend, ASRP_OT_load_playback, ASRP_Result, ASRP_Motion,
-           ASRP_AssetObject, ASRP_OT_run, ASRP_OT_open_asset, ASRP_OT_pick_motion, ASRP_OT_run_motion, ASRP_OT_set_layer,
+           ASRP_AssetObject, ASRP_OT_run, ASRP_OT_open_asset, ASRP_OT_open_scene, ASRP_OT_pick_motion, ASRP_OT_run_motion, ASRP_OT_set_layer,
            ASRP_OT_cancel_run, ASRP_OT_load_run_folder, ASRP_OT_show_result, ASRP_OT_remove_result,
            ASRP_OT_highlight, ASRP_OT_clear_highlight, ASRP_OT_check_setup,
            ASRP_PT_main, ASRP_PT_asset, ASRP_PT_asset_details, ASRP_PT_setup, ASRP_PT_motion, ASRP_PT_run, ASRP_PT_results, ASRP_PT_compare, ASRP_PT_checks, ASRP_PT_advanced,
