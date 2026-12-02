@@ -798,6 +798,9 @@ def clear_result(scene) -> None:
         for mod in [m for m in obj.modifiers if m.name == "ASRP result"]:
             obj.modifiers.remove(mod)
         clear_motion(obj)
+    for obj in scene_view.marked_meshes(scene):  # a mark of an attached result goes with it (ruling 46)
+        if scene_view.MARK_SCOPE in obj.data:
+            del obj.data[scene_view.MARK_SCOPE]
     scene.asrp_asset_run = ""
     scene.asrp_asset_layer = ""
     scene.asrp_attached = scene.asrp_source_result = scene.asrp_source_open = ""  # an attached result goes with the scene it was on

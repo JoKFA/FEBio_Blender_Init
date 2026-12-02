@@ -276,17 +276,11 @@ def view_surface(view: dict, object_id: str, surface_id: str, reference: str, ro
 
 
 def check_mesh(obj, name: str, sources: list, face_sources: list) -> None:
-    """The unevaluated mesh against every source: the row attribute, every coordinate bit for bit and every face. `sources`
-    are (label, rows), `face_sources` (label, faces). A refusal names the first row or face."""
+    """The unevaluated mesh against every source: every coordinate bit for bit and every face (the row attribute was checked by
+    `scene_view.verified_instance` on this very object). `sources` are (label, rows), `face_sources` (label, faces). A refusal
+    names the first row or face."""
     mesh = obj.data
     n = len(mesh.vertices)
-    attr = mesh.attributes.get(scene_view.ROW_ATTR)
-    rows = [0] * n
-    if attr is None or attr.domain != "POINT" or attr.data_type != "INT":
-        raise AttachRefused(f"{name} has no per-point source row attribute. Press Open asset again.")
-    attr.data.foreach_get("value", rows)
-    if rows != list(range(n)):
-        raise AttachRefused(f"The row numbers of {name} are not the source rows. Press Open asset again.")
     co = [0.0] * (3 * n)
     mesh.vertices.foreach_get("co", co)
     have = struct.pack(f"<{3 * n}f", *co)
@@ -304,6 +298,14 @@ def check_mesh(obj, name: str, sources: list, face_sources: list) -> None:
             where = next((i for i, (a, b) in enumerate(zip(polygons, wanted, strict=False)) if a != b), min(len(polygons), len(wanted)))
             raise AttachRefused(f"The faces of {name} are not those of {label} (face {where}: corner order, first corner or "
                                 "winding, or another number of faces). Press Open asset again.")
+
+
+def bound_bones(scene) -> list:
+    """The ids of the bones of the open scene (the setup rows the scene keeps), whether or not the result moves them."""
+    try:
+        return [b["id"] for b in json.loads(scene.asrp_asset_setup or "{}")["bones"]]
+    except (ValueError, KeyError, TypeError):
+        return []
 
 
 def checked_tracks(want: dict, scene, binding: dict, open_view: dict, result_view: dict, notes: list) -> list:
@@ -349,11 +351,20 @@ def export_folder(runs: Path, digest: str, object_id: str, surface_id: str, laye
     return runs / EXPORT_FOLDER / f"{digest[:16]}-{key[:16]}"
 
 
-def ask_core(what: str, *args: str) -> dict:
+def names_folder(text: str, folder: Path | None) -> bool:
+    """Whether the core's refusal names the export folder (or a file in it): only then is the folder what is wrong."""
+    if folder is None:
+        return False
+    have = os.path.normcase(str(folder))
+    return have in text or have in os.path.normcase(text)
+
+
+def ask_core(what: str, *args: str, folder: Path | None = None) -> dict:
     try:
         return scene_view.run_core_json(*args)
     except scene_view.CoreError as exc:
-        hint = " Delete that export folder and attach again." if exc.code in ("digest_mismatch", "conflict") and what == "export" else ""
+        hint = (" Delete that export folder and attach again."
+                if exc.code in ("digest_mismatch", "conflict") and names_folder(str(exc), folder) else "")
         raise AttachRefused(f"The {what} was refused by the core: {exc}.{hint}") from exc
     except ValueError as exc:
         raise AttachRefused(f"The {what} did not give a usable answer: {exc}") from exc
@@ -398,7 +409,7 @@ def prepare(scene, binding: dict, store: str, runs: Path, results: str, object_i
 
     folder = export_folder(runs, digest, object_id, surface_id, layer)
     returned = ask_core("export", "results", "export-playback", results, "--object", object_id, "--surface", surface_id,
-                        "--layer", layer, "--out", str(folder), "--expect-sha256", digest)
+                        "--layer", layer, "--out", str(folder), "--expect-sha256", digest, folder=folder)
     try:
         raw = (folder / RECEIPT_NAME).read_bytes()
     except OSError as exc:
@@ -412,10 +423,13 @@ def prepare(scene, binding: dict, store: str, runs: Path, results: str, object_i
                [("the open scene", faces), ("the receipt", receipt["faces"])])
     notes: list = []
     bones = checked_tracks(want, scene, binding, open_view, result_view, notes)
+    moved = [b for b, _t in bones]
+    idle = [o for oid in bound_bones(scene) for o in scene_view.instances(scene, oid) if o not in moved]
     fps, base = display_rate(want["fps"])
     frames = want["frames"]
     return Plan(obj=obj, want=want, receipt=receipt, cache_path=cache_path, cache_sha256=receipt["cache"]["sha256"], bones=bones,
                 notes=notes, fps=fps, fps_base=base, first=frames[0], last=frames[-1], results=results,
+                idle=idle,
                 selection={"results": results, "results_sha256": digest, "subject_kind": want["subject_kind"],
                            "subject_id": want["subject_id"], "revision": want["revision"], "object_id": object_id,
                            "surface_id": surface_id, "layer": layer, "layers": want["layers"],
@@ -455,7 +469,8 @@ def snapshot(scene, plan: Plan) -> dict:
                           if m.type == "MESH_CACHE" and m.name == MODIFIER_NAME],
             "scope": obj.data.get(scene_view.MARK_SCOPE), "frame": (scene.frame_current, scene.frame_start, scene.frame_end),
             "rate": (render.fps, render.fps_base), "props": {k: getattr(scene, k) for k in SELECTION_PROPS},
-            "bones": [(bone, motion_state(bone)) for bone, _rows in plan.bones]}
+            "bones": [(bone, motion_state(bone)) for bone in [b for b, _rows in plan.bones] + plan.idle],
+            "result": (scene.asrp_asset_run, scene.asrp_asset_layer)}
 
 
 def restore(scene, plan: Plan, before: dict) -> None:
@@ -474,6 +489,7 @@ def restore(scene, plan: Plan, before: dict) -> None:
         obj.data[scene_view.MARK_SCOPE] = before["scope"]
     for bone, state in before["bones"]:
         restore_motion(bone, state)
+    scene.asrp_asset_run, scene.asrp_asset_layer = before["result"]
     scene.render.fps, scene.render.fps_base = before["rate"]
     _current, scene.frame_start, scene.frame_end = before["frame"]
     for key, value in before["props"].items():
@@ -504,11 +520,12 @@ def commit(context, plan: Plan) -> None:
     try:
         install_modifier(plan.obj, plan)
         plan.obj.data[scene_view.MARK_SCOPE] = plan.receipt["order_scope"]
-        again = read_cache(plan.cache_path, plan.receipt, plan.want)  # the file the modifier now reads, read again
-        if sha256(again) != plan.cache_sha256:
-            raise AttachRefused("The cache file changed while it was being attached")
+        read_cache(plan.cache_path, plan.receipt, plan.want)  # the file the modifier now reads, read again: it checks its sha256
         for bone, transforms in plan.bones:
             asset.key_bone(bone, transforms, plan.want["frames"])
+        for bone in plan.idle:  # a bone this result does not move keeps nothing of the previous result
+            scene_view.clear_motion(bone)
+        scene.asrp_asset_run = scene.asrp_asset_layer = ""  # the old Load path's result is not on this mesh any more
         scene.render.fps, scene.render.fps_base = plan.fps, plan.fps_base
         scene.frame_start, scene.frame_end = plan.first, plan.last
         scene.asrp_attached = json.dumps(plan.selection)
