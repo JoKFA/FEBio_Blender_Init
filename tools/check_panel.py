@@ -908,16 +908,35 @@ def case_file_load_mid_run(box, runs, tmp):
         wait_for_folder()
         run_c = SESSION.run_dir
         drive()
+        h_c = hashlib.sha256((run_c / "results.json").read_bytes()).hexdigest()
+        got = receipts_of_lips()
+        need(len(got) == 1 and got[0] is not None and got[0].get("results_sha256") == h_c, "follow-up",
+             f"with playback refused the run was not delivered: receipts {[r and r.get('results_sha256') for r in got]}, H {h_c}")
+        lines = labels_of(draw_panel(asrp_blender.ASRP_PT_run))
+        need(says_done(lines) and not [t for t in lines if "not loaded" in t.lower()], "follow-up",
+             f"a failure after the attach turned the delivery into 'not loaded': {lines}")
+        # Ruling 105: Play/Pause of a result "3 Run" delivered does not depend on the legacy scene.json (still moved away)
+        ops = [r for r in draw_panel(asrp_blender.ASRP_PT_run) if r[0] == "op" and r[1] == "screen.animation_play"]
+        need(ops, "play-button", "no Play/Pause is drawn for the delivered result while the legacy scene.json is away")
+        # Ruling 104: a playback that Blender cancels is a note, the delivery stands
+        bpy.ops.screen.animation_play = lambda *_a, **_k: {"CANCELLED"}
+        if SESSION.state == "complete":
+            time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - SESSION.ended_at)))
+        pick("head_shake.json")
+        assert bpy.ops.asrp.run_motion() == {"FINISHED"} and SESSION.state == "running"
+        wait_for_folder()
+        run_d = SESSION.run_dir
+        drive()
+        h_d = hashlib.sha256((run_d / "results.json").read_bytes()).hexdigest()
+        got = receipts_of_lips()
+        need(len(got) == 1 and got[0] is not None and got[0].get("results_sha256") == h_d, "cancelled-play",
+             f"with playback cancelled the run was not delivered: {[r and r.get('results_sha256') for r in got]}, H {h_d}")
+        lines = labels_of(draw_panel(asrp_blender.ASRP_PT_run))
+        need(says_done(lines) and not [t for t in lines if "not loaded" in t.lower()], "cancelled-play",
+             f"a cancelled playback turned the delivery into 'not loaded': {lines}")
     finally:
         bpy.ops.screen.animation_play = real_play
         os.replace(aside, legacy)
-    h_c = hashlib.sha256((run_c / "results.json").read_bytes()).hexdigest()
-    got = receipts_of_lips()
-    need(len(got) == 1 and got[0] is not None and got[0].get("results_sha256") == h_c, "follow-up",
-         f"with playback refused the run was not delivered: receipts {[r and r.get('results_sha256') for r in got]}, H {h_c}")
-    lines = labels_of(draw_panel(asrp_blender.ASRP_PT_run))
-    need(says_done(lines) and not [t for t in lines if "not loaded" in t.lower()], "follow-up",
-         f"a failure after the attach turned the delivery into 'not loaded': {lines}")
     print(f"case 5 file load mid-run (real asset, 3 Run): B kept {len(before_b['caches'])} cache(s), frame {before_b['frame']}, its Run and "
           f"Results text and its bytes while A's run {run_a.name} went and ended; back in A the lips play it once ({h[:12]}), the Run "
           f"section says {said[0]!r}; B's own run was {Path(run_b).name}")

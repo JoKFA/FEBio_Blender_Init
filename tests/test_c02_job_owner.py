@@ -1909,3 +1909,439 @@ def test_C02_job_owner_r100_unreadable_records_are_told_as_a_count(base, r100_un
     s = r100_unreadable.need("run")["s"]
     new = [t for t in run_texts(s["p1"]) if t not in run_texts(s["p0"])]
     assert [t for t in new if re.search(r"\b2\b", t)], f"no count of the 2 unreadable records: {run_texts(s['p1'])}"
+
+
+# --- second review of ticket 016: rulings 101 to 105 ------------------------------------------------------------------
+
+
+def caches_in(memory: dict, scene: str) -> list:
+    return [m for m in caches(memory) if scene in m["scenes"]]
+
+
+def run_ops(panel_step: dict) -> list:
+    """The operators the Run panels draw, with whether each is enabled."""
+    p = ok(panel_step)["panel"]
+    return [o for o in p["ops"] if o[0].startswith("ASRP_PT_run")]
+
+
+ELSEWHERE = re.compile(r"(?i)(elsewhere|another|other)\b.*\b(still|going|running)")  # ruling 105's refusal
+
+
+# ruling 101: a Blender copy of a bound Scene neither starts nor receives a job
+
+
+@pytest.fixture(scope="module")
+def r101(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r101"), Box()
+
+    def run():
+        src = source_run(base, main)
+        a = copy_of(base, "R101.blend")
+        saved = base["files"] / "R101 with a copy.blend"
+        h = hold(tmp, "copy")
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("copy1", {"do": "scene_copy", "type": "FULL_COPY", "rename": "AA copy", "stay": True}),
+            ("c_run", {"do": "run", "trajectory": str(base["motion"]), "runs_dir": str(tmp / "runs")}),
+            ("c_end", {"do": "settle", "ticks": 600}),
+            ("reopen", {"do": "open_file", "filepath": str(a)}),
+            ("h_run", runner(base, tmp, "copy", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("copy2", {"do": "scene_copy", "type": "FULL_COPY", "rename": "AA copy", "stay": True}),
+            ("c_mem0", {"do": "memory"}), ("c_panel0", {"do": "panel"}),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("c_mem1", {"do": "memory"}), ("c_panel1", {"do": "panel"}),
+            ("save", {"do": "save", "how": "as", "filepath": str(saved)}),
+            ("to_source", {"do": "switch_scene", "name": "Scene"}),
+            ("p", plant_step(base, src, tmp / "planted for the source")),
+            ("load", {"do": "open_file", "filepath": str(saved)}), ("load_settle", {"do": "settle"}),
+            ("l_mem", {"do": "memory"})])
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r101_a_full_copy_of_the_bound_scene_cannot_start_a_job(base, r101):
+    s = r101.need("run")["s"]
+    copy = done(s["copy1"], "Blender's Full Copy of the Scene")
+    assert copy["order"][0] == "AA copy", copy["order"]
+    run = ok(s["c_run"])
+    assert not run["finished"] and not runs_spawned(run), f"the copy started a job: {run['spawned_during']} {run['error']}"
+
+
+def test_C02_job_owner_r101_the_job_of_the_source_reaches_the_source_only_not_a_copy_listed_first(base, r101):
+    s = r101.need("run")["s"]
+    line = held_line(s["held"], "Run in the source")
+    copy = done(s["copy2"], "the copy made while the job was held")
+    assert copy["order"][0] == "AA copy", copy["order"]
+    H = sha((Path(line["path"]) / "results.json").read_bytes())
+    before, after = ok(s["c_mem0"])["memory"], ok(s["c_mem1"])["memory"]
+    assert caches_in(after, "AA copy") == caches_in(before, "AA copy"), f"the copy's caches changed: {caches_in(after, 'AA copy')}"
+    assert scene_of(after, "AA copy")["objects"] == scene_of(before, "AA copy")["objects"]
+    assert run_texts(s["c_panel1"]) == run_texts(s["c_panel0"]), "the copy's Run panel changed"
+    src = caches_in(after, "Scene")
+    assert len(src) == 1 and src[0]["receipt"]["results_sha256"] == H, f"the source did not receive its job: {src}"
+
+
+def test_C02_job_owner_r101_at_load_a_saved_copy_does_not_take_the_sources_job(base, r101):
+    s = r101.need("run")["s"]
+    done(s["save"], "saving the file with the copy")
+    P = ok(s["p"])["H"]
+    mem = ok(s["l_mem"])["memory"]
+    src = caches_in(mem, "Scene")
+    assert len(src) == 1 and src[0]["receipt"]["results_sha256"] == P, f"the source: {src}"
+    assert not [m for m in caches_in(mem, "AA copy") if (m["receipt"] or {}).get("results_sha256") == P], \
+        "the saved copy received the source's job"
+
+
+# ruling 102: the old path and run sessions
+
+
+@pytest.fixture(scope="module")
+def r102(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r102"), Box()
+
+    def run():
+        src = source_run(base, main)
+        a2 = copy_of(base, "R102 two scenes.blend", "A2")
+        out = {}
+        out["a"] = run_blender(tmp / "a", [
+            ("open", {"do": "open_file", "filepath": str(a2)}),
+            ("p", plant_step(base, src, tmp / "earlier job")),
+            ("load", {"do": "open_file", "filepath": str(a2)}), ("settle", {"do": "settle"}),
+            ("p_scene0", {"do": "panel"}),
+            ("second", {"do": "switch_scene", "name": "Second"}), ("p_second0", {"do": "panel"}),
+            ("first", {"do": "switch_scene", "name": "Scene"}),
+            ("fail", {"do": "run", "trajectory": str(base["motion"]), "runs_dir": str(tmp / "runs_a"),
+                      "hold": {"fail_start": True}}),
+            ("second2", {"do": "switch_scene", "name": "Second"}), ("p_second1", {"do": "panel"}),
+            ("first2", {"do": "switch_scene", "name": "Scene"}), ("p_scene1", {"do": "panel"})])
+        out["b"] = run_blender(tmp / "b", [
+            ("mem0", {"do": "memory"}), ("panel0", {"do": "panel"}),
+            ("raw", {"do": "raw_start", "scene": str(S1 / "scene.json"), "trajectory": str(base["motion"]),
+                     "runs_dir": str(tmp / "runs_b")}),
+            ("settle", {"do": "settle", "ticks": 600}), ("mem1", {"do": "memory"}), ("panel1", {"do": "panel"})])
+        e1, e2 = base["files"] / "R102c first.blend", base["files"] / "R102c saved as.blend"
+        h = hold(tmp, "old")
+        out["c"] = run_blender(tmp / "c", [
+            ("save1", {"do": "save", "how": "as", "filepath": str(e1)}), ("mem0", {"do": "memory"}),
+            ("run", {"do": "run", "scene": str(S1 / "scene.json"), "trajectory": str(base["motion"]),
+                     "runs_dir": str(tmp / "runs_c"), "hold": h}),
+            ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("save2", {"do": "save", "how": "as", "filepath": str(e2)}),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("mem1", {"do": "memory"})])
+        out["d"] = run_blender(tmp / "d", [
+            ("damaged", {"do": "set_custom", "name": "asrp_ref", "value": "{not json"}),
+            ("d_run", {"do": "run", "scene": str(S1 / "scene.json"), "trajectory": str(base["motion"]),
+                       "runs_dir": str(tmp / "runs_d")}),
+            ("d_end", {"do": "settle", "ticks": 600}),
+            ("setup_scene", {"do": "new_scene", "name": "Setup only"}),
+            ("rows", {"do": "set_prop", "name": "asrp_asset_setup", "value": json.dumps({"rows": [["tissue", "x"]]})}),
+            ("s_run", {"do": "run", "scene": str(S1 / "scene.json"), "trajectory": str(base["motion"]),
+                       "runs_dir": str(tmp / "runs_d2")}),
+            ("s_end", {"do": "settle", "ticks": 600})])
+        a = copy_of(base, "R102d field removed.blend")
+        out["e"] = run_blender(tmp / "e", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("drop", {"do": "drop_ref_field", "field": "binding_id"}),
+            ("run", {"do": "run", "trajectory": str(base["motion"]), "runs_dir": str(tmp / "runs_e")}),
+            ("end", {"do": "settle", "ticks": 600})])
+        out["e_log"] = (tmp / "e" / "blender.log").read_text(encoding="utf-8", errors="replace")
+        return out
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r102_a_failed_start_is_told_only_in_its_scene_and_clears_its_earlier_notes(base, r102):
+    s = r102.need("run")["a"]
+    assert success_texts(run_texts(s["p_scene0"])), f"no earlier job note in Scene: this proves nothing {run_texts(s['p_scene0'])}"
+    fail = ok(s["fail"])
+    assert not fail["finished"] and runs_spawned(fail), f"the start did not fail at the process: {fail}"
+    assert run_texts(s["p_second1"]) == run_texts(s["p_second0"]), \
+        f"the other Scene draws the failure: {run_texts(s['p_second1'])} (before {run_texts(s['p_second0'])})"
+    now = run_texts(s["p_scene1"])
+    assert not success_texts(now), f"Scene still shows the earlier job's notes: {now}"
+    assert [t for t in now if t not in run_texts(s["p_scene0"])], f"Scene does not say its start failed: {now}"
+
+
+def test_C02_job_owner_r102_a_run_session_started_without_the_product_delivers_and_draws_nothing(base, r102):
+    s = r102.need("run")["b"]
+    raw = ok(s["raw"])
+    assert raw["started"] and raw["spawned"], f"the session did not start: {raw}"
+    before, after = ok(s["mem0"])["memory"], ok(s["mem1"])["memory"]
+    assert scene_of(after, "Scene")["objects"] == scene_of(before, "Scene")["objects"] and caches(after) == caches(before), \
+        f"a session with no recorded origin delivered: {scene_of(after, 'Scene')['objects']}"
+    assert run_texts(s["panel1"]) == run_texts(s["panel0"]), f"it is drawn: {run_texts(s['panel1'])}"
+
+
+def test_C02_job_owner_r102_an_old_path_run_still_goes_to_its_scene_after_a_save_as(base, r102):
+    s = r102.need("run")["c"]
+    done(s["run"], "the old-path Run")
+    held_line(s["held"], "the old-path run")
+    done(s["save2"], "Save As while the run was held")
+    assert ok(s["settle"])["exit"] is not None
+    before, after = ok(s["mem0"])["memory"], ok(s["mem1"])["memory"]
+    new = sorted(set(scene_of(after, "Scene")["objects"]) - set(scene_of(before, "Scene")["objects"]))
+    assert real(after["filepath"]) == real(base["files"] / "R102c saved as.blend")
+    assert [n for n in new if n.startswith("ASRP")], f"the result did not reach the Scene saved under the new path: {new}"
+
+
+@pytest.mark.parametrize("key", ["d_run", "s_run"])
+def test_C02_job_owner_r102_a_scene_with_a_trace_of_an_open_never_takes_the_old_path(base, r102, key):
+    """d_run: an asrp_ref property that cannot be read, no asset objects; s_run: setup rows, no reference."""
+    s = r102.need("run")["d"]
+    run = ok(s[key])
+    assert not run["finished"] and not runs_spawned(run), f"{key}: the old path ran: {run['spawned_during']}"
+
+
+def test_C02_job_owner_r102_a_binding_missing_a_field_refuses_in_english_without_a_traceback(base, r102):
+    out = r102.need("run")
+    s = out["e"]
+    ok(s["drop"])
+    run = ok(s["run"])
+    assert not run["finished"] and not runs_spawned(run), f"a job started from a binding without binding_id: {run}"
+    assert run["error"].isascii() and re.search(r"[A-Za-z]{3,}", run["error"]), run["error"]
+    assert "Traceback" not in out["e_log"], out["e_log"][-3000:]
+
+
+# ruling 103: the end of a child
+
+
+@pytest.fixture(scope="module")
+def r103(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r103"), Box()
+
+    def run():
+        src = source_run(base, main)
+        out = {}
+        a = copy_of(base, "R103 unconfirmed.blend")
+        runs = {"do": "run", "trajectory": str(base["motion"])}
+        out["a"] = run_blender(tmp / "a", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("fail", {"do": "fault", "jobs_list": "fail"}), ("run_i", dict(runs, runs_dir=str(tmp / "runs_i"))),
+            ("end_i", {"do": "settle", "ticks": 600}), ("panel_i", {"do": "panel"}), ("mem_i", {"do": "memory"}),
+            ("empty", {"do": "fault", "jobs_list": "empty"}), ("run_ii", dict(runs, runs_dir=str(tmp / "runs_ii"))),
+            ("end_ii", {"do": "settle", "ticks": 600}), ("panel_ii", {"do": "panel"}), ("mem_ii", {"do": "memory"}),
+            ("clear", {"do": "fault", "jobs_list": None})])
+        k = copy_of(base, "R103 killed.blend")
+        h = hold(tmp, "killed", "results_committed")
+        out["k"] = run_blender(tmp / "k", [
+            ("open", {"do": "open_file", "filepath": str(k)}),
+            ("run", runner(base, tmp, "killed", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("kill", {"do": "kill", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("mem", {"do": "memory"}), ("panel", {"do": "panel"})])
+        wfile = copy_of(base, "R103 waiting.blend")
+        x1, x2 = str(uuid.uuid4()), str(uuid.uuid4())
+        aside = tmp / f"{x2}.json.aside"
+        out["w"] = run_blender(tmp / "w", [
+            ("open", {"do": "open_file", "filepath": str(wfile)}),
+            ("p1", plant_step(base, src, tmp / "waiting 1", job_id=x1)),
+            ("p2", plant_step(base, src, tmp / "waiting 2", job_id=x2)),
+            ("load", {"do": "open_file", "filepath": str(wfile)}), ("settle0", {"do": "settle"}), ("panel0", {"do": "panel"}),
+            ("hide", {"do": "rename", "src": str(base["store"] / "jobs" / f"{x2}.json"), "dst": str(aside)}),
+            ("run", dict(runs, runs_dir=str(tmp / "runs_w"))), ("end", {"do": "settle", "ticks": 600}),
+            ("panel1", {"do": "panel"}), ("mem1", {"do": "memory"}),
+            ("back", {"do": "rename", "src": str(aside), "dst": str(base["store"] / "jobs" / f"{x2}.json")})])
+        n = base["files"] / "R103 first saved.blend"
+        out["n"] = run_blender(tmp / "n", [
+            ("open", {"do": "open", "store": str(base["store"]), "revision": base["R"], "store_id": base["U"]}),
+            ("first", {"do": "save", "how": "as", "filepath": str(n)}),
+            ("u", plant_step(base, src, tmp / "unnamed starter's", owner="none")),
+            ("load", {"do": "open_file", "filepath": str(n)}), ("settle0", {"do": "settle"}), ("mem0", {"do": "memory"}),
+            ("save0", {"do": "save", "how": "save"}),
+            ("run", dict(runs, runs_dir=str(tmp / "runs_n"))), ("end", {"do": "settle", "ticks": 600}),
+            ("mem1", {"do": "memory"}), ("save1", {"do": "save", "how": "save"}),
+            ("reload", {"do": "open_file", "filepath": str(n)}), ("settle2", {"do": "settle"}), ("mem2", {"do": "memory"})])
+        return out
+
+    w.step("run", run)
+    return w
+
+
+UNCONFIRMED = re.compile(r"(?i)could not be confirmed|not confirmed|cannot be confirmed")
+AGAIN = re.compile(r"(?i)open .*again|again")
+
+
+@pytest.mark.parametrize("case", ["i", "ii"])
+def test_C02_job_owner_r103_a_successful_child_whose_job_is_not_confirmed_says_so_and_no_success(base, r103, case):
+    """i: the listing fails; ii: the listing holds no complete record of the job (the child exited 0 in both)."""
+    s = r103.need("run")["a"]
+    run = done(s[f"run_{case}"], f"Run ({case})")
+    texts_ = run_texts(s[f"panel_{case}"])
+    joined = " ".join(texts_)
+    assert UNCONFIRMED.search(joined) and AGAIN.search(joined), f"the Run panel does not say the result was not confirmed: {texts_}"
+    assert not success_texts(texts_), texts_
+    assert caches(ok(s[f"mem_{case}"])["memory"]) == []
+    job = runs_spawned(run)[0]["job_file"]
+    assert job and not Path(job).exists(), f"the request file stayed: {job}"
+
+
+def test_C02_job_owner_r103_a_job_killed_after_its_results_were_committed_shows_received_only(base, r103):
+    s = r103.need("run")["k"]
+    line = held_line(s["held"], "Run killed after results_committed", "results_committed")
+    ex = ok(s["settle"])["exit"]
+    assert ex is not None and ex["killed"] and ex["code"] != 0, ex
+    plays(ok(s["mem"])["memory"], sha((Path(line["path"]) / "results.json").read_bytes()), "the recovered job")
+    texts_ = run_texts(s["panel"])
+    assert success_texts(texts_) and not [t for t in texts_ if re.search(r"(?i)not loaded|failed|error", t)], texts_
+    checks = [t for name, t in ok(s["panel"])["panel"]["texts"] if name.startswith("ASRP_PT_checks")]
+    assert [t for t in checks if re.search(r"(?i)exit|ended|stopped|killed|terminated", t)], \
+        f"Checks does not carry the process's diagnostic: {checks}"
+
+
+def test_C02_job_owner_r103_the_waiting_count_is_made_again_from_the_child_end_listing(base, r103):
+    s = r103.need("run")["w"]
+    assert waiting_text(s["panel0"], 2), f"the load did not see two waiting: {run_texts(s['panel0'])}"
+    ok(s["hide"])
+    done(s["run"], "the Run after the load")
+    mem = ok(s["mem1"])["memory"]
+    assert len(caches(mem)) == 1, "the child's own job was not delivered"
+    assert waiting_text(s["panel1"], 1) and not waiting_text(s["panel1"], 2), \
+        f"the waiting count is not the child-end listing's (one): {run_texts(s['panel1'])}"
+
+
+def test_C02_job_owner_r103_received_ids_of_the_unnamed_starter_survive_a_child_end_listing(base, r103):
+    s = r103.need("run")["n"]
+    plays(ok(s["mem0"])["memory"], ok(s["u"])["H"], "the unnamed starter's job at load")
+    mem1 = ok(s["mem1"])["memory"]
+    assert len(caches(mem1)) == 1
+    J = receipt_hs(mem1)[0]
+    assert J != ok(s["u"])["H"], "the child's own job was not delivered"
+    plays(ok(s["mem2"])["memory"], J, "reloaded: the unnamed starter's job must still count as received")
+
+
+# ruling 104: an exception after the attach committed
+
+
+@pytest.fixture(scope="module")
+def r104(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r104"), Box()
+
+    def run():
+        src = source_run(base, main)
+        a = copy_of(base, "R104.blend")
+        h = hold(tmp, "eq")
+        s = run_blender(tmp / "p", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            ("run", runner(base, tmp, "eq", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("arm", {"do": "arm_eq"}),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]}),
+            ("mem", {"do": "memory"}), ("panel", {"do": "panel"}), ("disarm", {"do": "disarm_eq"}),
+            ("save", {"do": "save", "how": "save"}),
+            ("p", plant_step(base, src, tmp / "after the job")),
+            ("load", {"do": "open_file", "filepath": str(a)}), ("settle2", {"do": "settle"}), ("mem2", {"do": "memory"})])
+        return {"s": s}
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r104_an_exception_after_the_attach_committed_is_a_note_and_the_job_is_received(base, r104):
+    """Injection: a handler appended to Blender's own `bpy.app.handlers.frame_change_post` that raises TypeError when it is
+    compared; the attach's last step after its commit tests that list for its own handler."""
+    s = r104.need("run")["s"]
+    line = held_line(s["held"], "Run in R104")
+    ok(s["arm"]), ok(s["disarm"])
+    H = sha((Path(line["path"]) / "results.json").read_bytes())
+    plays(ok(s["mem"])["memory"], H, "after the attach raised past its commit")
+    texts_ = run_texts(s["panel"])
+    assert success_texts(texts_) and not [t for t in texts_ if "not loaded" in t.lower()], texts_
+    # received: with one more finished job planted, the reload delivers that one (two unreceived would deliver none)
+    plays(ok(s["mem2"])["memory"], ok(s["p"])["H"], "reloaded after one more job")
+
+
+# ruling 105: small things of the Run panel
+
+
+def make_revision(base, tmp: Path) -> str:
+    """A second revision of the store through the core's own `scene edit` (a rename), for jobs of another revision."""
+    patch = tmp / "patch.json"
+    patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [
+        {"op": "rename", "id": "tissue.tissue", "display_name": "tissue R2"}]}), encoding="utf-8")
+    proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "scene", "edit", base["R"], "--store", str(base["store"]),
+                           "--expect-store-id", base["U"], "--patch", str(patch)], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300, cwd=tmp)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return json.loads(proc.stdout)["revision"]
+
+
+@pytest.fixture(scope="module")
+def r105(base, main, tmp_path_factory):
+    tmp, w = tmp_path_factory.mktemp("r105"), Box()
+
+    def run():
+        src = source_run(base, main)
+        r2 = make_revision(base, tmp)
+        out = {"R2": r2}
+        a = copy_of(base, "R105 others.blend")
+        names = [f"other run {i}" for i in range(1, 5)]
+        out["names"] = names
+        out["a"] = run_blender(tmp / "a", [
+            ("open", {"do": "open_file", "filepath": str(a)}),
+            *[(f"o{i}", plant_step(base, src, tmp / n, revision=r2)) for i, n in enumerate(names)],
+            ("load", {"do": "open_file", "filepath": str(a)}), ("settle", {"do": "settle"}), ("panel", {"do": "panel"}),
+            ("long", {"do": "fault", "jobs_list": "long"}),
+            ("load2", {"do": "open_file", "filepath": str(a)}), ("settle2", {"do": "settle"}), ("panel2", {"do": "panel"}),
+            ("clear", {"do": "fault", "jobs_list": None})])
+        c = copy_of(base, "R105 new open.blend")
+        out["c"] = run_blender(tmp / "c", [
+            ("open", {"do": "open_file", "filepath": str(c)}),
+            ("p", plant_step(base, src, tmp / "for the notes")),
+            ("load", {"do": "open_file", "filepath": str(c)}), ("settle", {"do": "settle"}), ("panel0", {"do": "panel"}),
+            ("reopen", {"do": "open", "store": str(base["store"]), "revision": base["R"], "store_id": base["U"]}),
+            ("panel1", {"do": "panel"})])
+        base.need("prep_b")
+        two = copy_of(base, "R105 two scenes.blend", "A2")
+        h = hold(tmp, "elsewhere")
+        press = {"do": "run", "trajectory": str(base["motion"]), "runs_dir": str(tmp / "runs_press")}
+        out["d"] = run_blender(tmp / "d", [
+            ("b_open", {"do": "open_file", "filepath": str(base["B"])}), ("b_panel0", {"do": "panel"}),
+            ("open", {"do": "open_file", "filepath": str(two)}),
+            ("second", {"do": "switch_scene", "name": "Second"}), ("s_panel0", {"do": "panel"}),
+            ("first", {"do": "switch_scene", "name": "Scene"}),
+            ("run", runner(base, tmp, "elsewhere", h)), ("held", {"do": "wait_hold", "dir": h["dir"]}),
+            ("second2", {"do": "switch_scene", "name": "Second"}), ("s_panel1", {"do": "panel"}),
+            ("s_press", dict(press)),
+            ("b_open2", {"do": "open_file", "filepath": str(base["B"])}), ("b_panel1", {"do": "panel"}),
+            ("b_press", dict(press)),
+            ("release", {"do": "release", "dir": h["dir"]}), ("settle", {"do": "settle", "dir": h["dir"]})])
+        return out
+
+    w.step("run", run)
+    return w
+
+
+def test_C02_job_owner_r105_four_runs_of_another_revision_are_told_as_three_names_and_one_more(base, r105):
+    out = r105.need("run")
+    s = out["a"]
+    joined = " ".join(run_texts(s["panel"]))
+    shown = [n for n in out["names"] if n in joined]
+    assert "A run of another revision ended." in joined or "another revision" in joined, joined
+    assert len(shown) == 3 and "and 1 more" in joined, f"names shown {shown}: {joined}"
+
+
+def test_C02_job_owner_r105_a_note_quoting_a_long_error_draws_at_most_three_lines_of_it(base, r105):
+    s = r105.need("run")["a"]
+    lines = [t for t in run_texts(s["panel2"]) if "QQQ" in t]
+    assert 1 <= len(lines) <= 3, f"{len(lines)} lines of the long error are drawn: {lines}"
+
+
+def test_C02_job_owner_r105_a_new_open_clears_the_scenes_job_notes(base, r105):
+    s = r105.need("run")["c"]
+    assert success_texts(run_texts(s["panel0"])), f"no job note before the Open: this proves nothing {run_texts(s['panel0'])}"
+    done(s["reopen"], "Open of R again in the Scene")
+    assert not success_texts(run_texts(s["panel1"])), f"the job notes stayed after a new Open: {run_texts(s['panel1'])}"
+
+
+@pytest.mark.parametrize("where", ["s", "b"])
+def test_C02_job_owner_r105_while_a_run_goes_other_scenes_and_files_keep_their_run_buttons_and_refuse_it(base, r105, where):
+    """s: another Blender Scene of the file; b: a file opened while the run is held."""
+    s = r105.need("run")["d"]
+    held_line(s["held"], "Run in Scene")
+    assert run_ops(s[f"{where}_panel1"]) == run_ops(s[f"{where}_panel0"]), \
+        f"the Run buttons changed: {run_ops(s[f'{where}_panel1'])} (before {run_ops(s[f'{where}_panel0'])})"
+    press = ok(s[f"{where}_press"])
+    assert not press["finished"] and not runs_spawned(press), f"a second run started: {press['spawned_during']}"
+    assert ELSEWHERE.search(press["error"]), f"the refusal does not say a run started elsewhere is going: {press['error']!r}"
