@@ -922,6 +922,33 @@ def test_the_missing_store_shows_locate_store_on_the_open_line_and_under_advance
     assert set(healthy) <= advanced_panels(p6) and healthy, f"store found: Locate store is drawn in {sorted(healthy)}"
 
 
+def test_after_locate_the_file_reference_panel_no_longer_tells_the_store_problem(moved):
+    """Ticket 014 (mutation check): while A's store is missing the File reference panel tells it; after a successful
+    Locate that restored the saved result, the panel says nothing at all (its poll fails or it draws no text)."""
+    s = moved["s"]
+    before = ok(s[1])["panel"]["panels"].get("ASRP_PT_file_reference", {})
+    assert before.get("poll") and [i for i in before["items"] if i["text"]], (
+        f"SET-UP: the File reference panel says nothing while the store is missing: {before}")
+    done(s[2], "Locate store")
+    assert tissue(s[4])["row2"] == PLAYS, "SET-UP: the saved result was not shown again"
+    after = ok(s[6])["panel"]["panels"].get("ASRP_PT_file_reference", {})
+    texts = [i["text"] for i in after.get("items", []) if i["text"]]
+    assert not (after.get("poll") and texts), f"after Locate the File reference panel still says: {texts}"
+
+
+def test_a_successful_locate_marks_the_file_changed_and_a_refused_one_does_not(moved, refusals, interrupted):
+    """Ticket 014 (mutation check): a successful Locate sets bpy.data.is_dirty, so Blender asks before the new place is
+    lost: for a Scene refused for its store (case (a), the moved store) and for a working Scene moved to another copy
+    (case (b)); each was clean just before. A refused Locate leaves the flag as it was."""
+    for what, step in (("case (a)", moved["s"][2]), ("case (b)", interrupted["clean"][1])):
+        done(step, f"Locate store, {what}")
+        assert step["dirty_before"] is False, f"SET-UP {what}: the file was already marked changed before Locate"
+        assert step["dirty"] is True, f"{what}: a successful Locate did not mark the file changed"
+    for case, (step, _panel) in refusals["by_case"].items():
+        ok(step)
+        assert not step["finished"] and step["dirty"] == step["dirty_before"], f"{case}: a refused Locate changed is_dirty"
+
+
 @pytest.mark.parametrize("which", ["missing", "located"])
 def test_panel_text_is_english_and_fits(moved, which):
     """Check 3 / ruling 25: in both states every drawn line is English (printable ASCII) and at most 34 characters,
@@ -1586,6 +1613,7 @@ def test_the_open_step_offers_locate_beside_open_asset_and_grows_two_rows_at_mos
     assert missing.get(LOCATE_OP) is True and missing.get("asrp.open_asset") is True, missing
     done(s[2], "Locate store")
     assert LOCATE_OP not in ops(s[6]), "the Open step still offers Locate store after a successful Locate"
+    assert not offered_in_open_step(s[6]), f"after Locate the Open step still says: {offered_in_open_step(s[6])}"
     rows_missing = ok(s[1])["panel"]["panels"]["ASRP_PT_asset"]["rows"]
     rows_located = ok(s[6])["panel"]["panels"]["ASRP_PT_asset"]["rows"]
     assert rows_missing <= rows_located + 2, f"the Open step has {rows_missing} rows missing, {rows_located} located"

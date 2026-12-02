@@ -12,7 +12,8 @@ observed and the next step goes on whatever happened (an exception is recorded, 
     {"do": "attach", "results", "object_id", "surface_id", "layer"}
                                                        bpy.ops.asrp.attach_result(...)                    (ticket 010)
     {"do": "locate", "store"}                          bpy.ops.asrp.locate_store(store=)  (ticket 014, the assumed
-                                                       entry point: the candidate store folder as an opaque path)
+                                                       entry point: the candidate store folder as an opaque path);
+                                                       records bpy.data.is_dirty before and after the call
     {"do": "has_locate"}                               whether bpy.ops.asrp.locate_store exists, its label and the
                                                        names of its properties
     {"do": "frame", "frame"}                           scene.frame_set(frame)
@@ -472,8 +473,9 @@ def run(step: dict, asrp_blender) -> dict:
         return press(lambda: bpy.ops.asrp.attach_result(results=step["results"], object_id=step["object_id"],
                                                         surface_id=step["surface_id"], layer=step["layer"]))
     if do == "locate":
+        dirty_before = bpy.data.is_dirty
         out = press(lambda: bpy.ops.asrp.locate_store(store=step["store"]))
-        out["memory"] = memory()
+        out.update(memory=memory(), dirty_before=dirty_before, dirty=bpy.data.is_dirty)
         return out
     if do == "has_locate":
         return has_locate()
