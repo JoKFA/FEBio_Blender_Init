@@ -11,7 +11,8 @@ from pathlib import Path
 import bpy
 from bpy.app.handlers import persistent
 
-from . import asset, compare, session
+from . import asset, attach_panel, compare, session
+from .attach_panel import ASRP_OT_attach_result, ASRP_PT_results_source
 from .session import (
     ENDED,
     EXIT_WAIT_S,
@@ -1354,8 +1355,11 @@ class ASRP_PT_results(bpy.types.Panel):
 
     def draw(self, context):
         layout, scene = self.layout, context.scene
+        sel = attach_panel.attached_selection(scene)
         shown = scene.asrp_shown if shown_entry(scene) is not None else -1  # a deleted object is not "shown"
         run = Path(scene.asrp_asset_run) if scene.asrp_asset_run and asset_open(scene) else None
+        if sel is not None:
+            attach_panel.draw_attached(context, layout, scene, sel)
         if run is not None and not (run / "playback.json").is_file():
             wrapped(context, layout, f"The files of the result on the asset ({run.name}) are gone. Run the motion again.", "ERROR", alert=True)
         elif run is not None:
@@ -1366,7 +1370,7 @@ class ASRP_PT_results(bpy.types.Panel):
                 op = layout.operator(ASRP_OT_set_layer.bl_idname, text=asset.LAYER_WORDS[layer], depress=on,
                                      icon="HIDE_OFF" if on else "HIDE_ON")
                 op.layer = layer
-        if shown < 0 and run is None:
+        if shown < 0 and run is None and sel is None:
             layout.label(text="No result is shown", icon="HIDE_ON")
         for indexes in result_groups(scene):
             wrapped(context, layout, scene.asrp_results[indexes[0]].run_name)  # the run's name once, then its versions
@@ -1509,9 +1513,9 @@ class ASRP_PT_advanced(bpy.types.Panel):
 
 classes = (ASRP_Preferences, ASRP_OT_choose_project, ASRP_OT_choose_ziva, ASRP_OT_compare, ASRP_OT_check_backend, ASRP_OT_load_playback, ASRP_Result, ASRP_Motion,
            ASRP_AssetObject, ASRP_OT_run, ASRP_OT_open_asset, ASRP_OT_open_scene, ASRP_OT_pick_motion, ASRP_OT_run_motion, ASRP_OT_set_layer,
-           ASRP_OT_cancel_run, ASRP_OT_load_run_folder, ASRP_OT_show_result, ASRP_OT_remove_result,
+           ASRP_OT_attach_result, ASRP_OT_cancel_run, ASRP_OT_load_run_folder, ASRP_OT_show_result, ASRP_OT_remove_result,
            ASRP_OT_highlight, ASRP_OT_clear_highlight, ASRP_OT_check_setup,
-           ASRP_PT_main, ASRP_PT_asset, ASRP_PT_asset_details, ASRP_PT_setup, ASRP_PT_motion, ASRP_PT_run, ASRP_PT_results, ASRP_PT_compare, ASRP_PT_checks, ASRP_PT_advanced,
+           ASRP_PT_main, ASRP_PT_asset, ASRP_PT_asset_details, ASRP_PT_setup, ASRP_PT_motion, ASRP_PT_run, ASRP_PT_results, ASRP_PT_results_source, ASRP_PT_compare, ASRP_PT_checks, ASRP_PT_advanced,
            ASRP_PT_run_files)
 
 
@@ -1534,6 +1538,9 @@ def register():
     S.asrp_asset_hidden = bpy.props.StringProperty(description="Objects Open asset hid because the asset was inside them")
     S.asrp_asset_run = bpy.props.StringProperty(description="The run folder whose result is on the asset's objects")
     S.asrp_asset_layer = bpy.props.StringProperty(description="physics or final: the layer on the asset's lips")
+    S.asrp_attached = bpy.props.StringProperty(description="The result attached through Attach result (JSON): what the Results panel draws")
+    S.asrp_source_result = bpy.props.StringProperty(description="The revision an attached result was made on (full digest, to copy)")
+    S.asrp_source_open = bpy.props.StringProperty(description="The revision that was open when the result was attached (full digest, to copy)")
     S.asrp_asset_landmarks = bpy.props.PointerProperty(type=bpy.types.Object, description="The landmark dots (the sixth object of Open asset)")
     S.asrp_tet_choice = bpy.props.EnumProperty(items=asset.TET_CHOICES, default="coarse", name="Tet mesh",
                                                description="Which tet mesh Open asset imports with")
@@ -1582,7 +1589,7 @@ def unregister():
         _exit_handler = None
     S = bpy.types.Scene
     session.preference_project = lambda: ""
-    for name in ("asrp_highlight_object", "asrp_ziva_object", "asrp_show_heat", "asrp_show_ziva", "asrp_asset_tet", "asrp_tet_choice", "asrp_show_landmarks", "asrp_highlight", "asrp_setup_check", "asrp_asset_setup", "asrp_asset_report", "asrp_asset_units",
+    for name in ("asrp_attached", "asrp_source_result", "asrp_source_open", "asrp_highlight_object", "asrp_ziva_object", "asrp_show_heat", "asrp_show_ziva", "asrp_asset_tet", "asrp_tet_choice", "asrp_show_landmarks", "asrp_highlight", "asrp_setup_check", "asrp_asset_setup", "asrp_asset_report", "asrp_asset_units",
                  "asrp_asset_landmarks", "asrp_asset_material", "asrp_motion_index", "asrp_motions", "asrp_asset_layer", "asrp_asset_run", "asrp_asset_export", "asrp_asset_hidden",
                  "asrp_asset_scene", "asrp_asset_objects", "asrp_show_messages", "asrp_shown", "asrp_results", "asrp_run_name", "asrp_runs_dir",
                  "asrp_trajectory_path", "asrp_scene_path"):

@@ -124,6 +124,10 @@ def generator_settings(model: generate.Model | None = None) -> list[tuple]:
 class SceneRunError(Exception):
     """The scene could not be run; nothing was started. The message says what to do."""
 
+    def __init__(self, message: str, at: str | None = None):
+        super().__init__(message)
+        self.at = at
+
 
 @dataclass
 class SceneRun:
@@ -133,19 +137,33 @@ class SceneRun:
     passed: bool  # complete and every plausibility check passed
 
 
-def _inputs(model: generate.Model, trajectory_path: Path) -> dict[str, Path]:
+def _dependency_names(scene: scene_module.Scene) -> list[str]:
+    names = [t.mesh.path for t in scene.soft_tissues] + [t.tet_mesh.path for t in scene.soft_tissues]
+    names += [b.mesh.path for b in scene.bones]
+    if scene.landmarks is not None:
+        names.append(scene.landmarks.weights.path)
+    return names
+
+
+def _inputs(model: generate.Model, trajectory_path: Path,
+            revision_inputs: tuple[str, ...] | None = None) -> dict[str, Path]:
     """The files the run folder needs to be run again: scene.json, the trajectory, every file it refers to."""
     base = model.scene_path.parent
-    names = [t.mesh.path for t in model.scene.soft_tissues] + [t.tet_mesh.path for t in model.scene.soft_tissues]
-    names += [b.mesh.path for b in model.scene.bones]
-    if model.scene.landmarks is not None:
-        names.append(model.scene.landmarks.weights.path)
     out = {"scene.json": model.scene_path, "trajectory.json": trajectory_path}
-    for n in names:
-        if Path(n).is_absolute() or ".." in Path(n).parts:
-            raise SceneRunError(f"scene.json refers to {n}, outside its own folder; a run folder can only copy files "
-                                "below the scene's folder")
-        out[n] = base / n
+    if revision_inputs is not None:
+        # The verified revision's closure already has one entry per logical name.
+        out.update((name, base / name) for name in revision_inputs)
+        return out
+
+    from asrp_core import v1_revision
+    from asrp_core.revision_store import RevisionError, resolved_under
+
+    root = base.resolve()
+    for n in _dependency_names(model.scene):
+        try:
+            out[n] = resolved_under(root, v1_revision.logical_path(n))
+        except RevisionError as exc:
+            raise SceneRunError(str(exc)) from exc
     return out
 
 
@@ -367,13 +385,25 @@ def _outputs(settle: int | None, final: bool = False) -> list[str]:
 
 
 def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str | None = None,
-              on_progress=None, cancel=None, timeout: float = 3600, threads: int = febio.DEFAULT_THREADS, on_start=None) -> SceneRun:
+              on_progress=None, cancel=None, timeout: float = 3600, threads: int = febio.DEFAULT_THREADS,
+              on_start=None, *, revision_inputs: tuple[str, ...] | None = None) -> SceneRun:
     """on_start(run_dir), if given, is called as soon as the run folder exists, before FEBio starts."""
     scene_path, trajectory_path = Path(scene_path), Path(trajectory_path)
     t0 = time.perf_counter()
     try:
         model = generate.build(scene_path, trajectory_path)
-    except (generate.GenerateError, ValueError) as e:
+    except generate.GenerateError as e:
+        message = str(e)
+        # Match the diagnostics that generate.build and scene._check_trajectory emit for motion.
+        motion_error = (": trajectory: " in message or "; trajectory: " in message
+                        or message.startswith(("the trajectory needs ", "driver ", "a driver turns ")))
+        raise SceneRunError(message, trajectory_path.name if motion_error else None) from e
+    except (ValueError, TypeError, OverflowError, RecursionError) as e:
+        # Some trajectory decoding errors escape the legacy checker without its trajectory: prefix.
+        try:
+            trajectory.read(trajectory_path)
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            raise SceneRunError(str(e), trajectory_path.name) from e
         raise SceneRunError(str(e)) from e
     generated_s = time.perf_counter() - t0
     with tempfile.TemporaryDirectory() as tmp:
@@ -383,12 +413,21 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
             feb, "generated", ["asrp", "run", scene_path.name, trajectory_path.name],
             {"generator": {w.split(".", 1)[1]: v for w, v, _ in generator_settings(model) if w.startswith("generator.")}
              | {"spring_offset_delta_febio_mm": model.delta}},
-            _inputs(model, trajectory_path), length_scale=model.k)
+            _inputs(model, trajectory_path, revision_inputs), length_scale=model.k)
         result = run.execute(prepared, runs_dir, exe, name or trajectory_path.stem, on_progress, cancel, timeout, threads,
                               on_start)
     run_dir = result.run_dir
     t1 = time.perf_counter()
     record = provenance.read(run_dir)
+    if revision_inputs is not None:
+        # Copy each logical file once, while retaining the keys used by v1 provenance and sealed baselines.
+        from asrp_core.revision_store import logical_path
+
+        inputs = record["inputs"]
+        dependencies = {name: inputs[logical_path(name)] for name in _dependency_names(model.scene)}
+        for name in revision_inputs:
+            del inputs[name]
+        inputs.update(dependencies)
     retries = _retries(run_dir / run.LOG_NAME)
     report = {
         "format": "asrp-run-report/1",

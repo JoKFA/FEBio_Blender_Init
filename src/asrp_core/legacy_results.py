@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import io
 import os
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -43,14 +44,17 @@ from asrp_core.revision_store import (
     HEX64,
     RevisionError,
     canonical,
+    is_uuid4,
     logical_path,
     sha256,
     strict_json,
+    verify_digest,
 )
 
 SCENE = "scene.json"
 TRAJECTORY = "trajectory.json"
-BINDING = "scene-binding.json"
+BINDING = results.BINDING_NAME
+JOB_BINDING = results.JOB_BINDING_NAME
 PLAYBACK, PHYSICS_CACHE = simulate.PLAYBACK_FILES
 GENERATED = "generated"
 COMPLETE = "complete"
@@ -60,6 +64,7 @@ LAYERS = {
     "physics": (simulate.DISPLAY, simulate.DISPLAY_ARRAY, PHYSICS_CACHE, "v1.embed"),
     "final": (simulate.FINAL_DISPLAY, simulate.FINAL_ARRAY, simulate.FINAL_PLAYBACK, "v1.landmark_skinning"),
 }
+DISPLAY_HEADERS = frozenset(layer[0] for layer in LAYERS.values())
 VERSIONS = {"physics": PHYSICS_CACHE, "final": simulate.FINAL_PLAYBACK}
 NOT_APPLIED = "landmark_layer_not_applied"
 BONE_REASONS = {"physics": "legacy_no_vertex_array", "final": "no_display_postprocess"}
@@ -89,8 +94,8 @@ def file_format(path: str, data: bytes) -> str:
     except RevisionError:
         return OPAQUE
     if isinstance(value, dict):
-        if value.get("format") == tetmesh.FORMAT and is_index(value.get("format_version")):
-            return f"{tetmesh.FORMAT}/{value['format_version']}"
+        if value.get("format") == tetmesh.FORMAT and value.get("format_version") == tetmesh.FORMAT_VERSION:
+            return v1_revision.TET[1]
         for key in ("format", "format_version"):
             if isinstance(value.get(key), str):
                 return value[key]
@@ -118,6 +123,8 @@ def _records(prov: dict) -> tuple[dict[str, dict], set[str]]:
                 except RevisionError as exc:
                     raise _invalid("A recorded file name is not a plain relative path inside the run folder", at,
                                    actual=name) from exc
+            if path.casefold() in {provenance.FILE, BINDING, JOB_BINDING, results.RESULTS_NAME, results.REQUIRED_NAME}:
+                raise _invalid("Run metadata cannot appear in the provenance file table", at)
             if (not isinstance(record, dict) or set(record) != {"sha256", "bytes"}
                     or not isinstance(record["sha256"], str) or not HEX64.fullmatch(record["sha256"])
                     or not is_index(record["bytes"]) or record["bytes"] < 0):
@@ -132,16 +139,17 @@ def _records(prov: dict) -> tuple[dict[str, dict], set[str]]:
     return recorded, inputs
 
 
-def _read_recorded(root: Path, recorded: dict[str, dict]) -> dict[str, bytes]:
+def _read_recorded(read: Callable[[str], bytes], recorded: dict[str, dict]) -> dict[str, bytes]:
     files = {}
-    for path in sorted(recorded):
-        data = results.read_member(root, path)
+    for path in sorted(recorded, key=display_header_first):
+        data = read(path)
         expected = recorded[path]
         if sha256(data) != expected["sha256"]:
             raise RevisionError("digest_mismatch", "The file differs from its provenance record", path,
                                 expected["sha256"], sha256(data))
         if len(data) != expected["bytes"]:
             raise _invalid("The recorded length contradicts the recorded digest", path, expected["bytes"], len(data))
+        check_display_format(path, data)
         files[path] = data
     return files
 
@@ -165,14 +173,17 @@ def _provenance(prov) -> str:
     return prov["run_id"]
 
 
-def _check_header_formats(files: dict[str, bytes]) -> None:
-    """A display header of another format version is reported as that before the files it describes are demanded."""
-    for header_path, *_ in LAYERS.values():
-        if header_path in files:
-            header = _object(strict_json(files[header_path], header_path), header_path)
-            if header.get("format") != simulate.DISPLAY_FORMAT:
-                raise RevisionError("unsupported_format", "Unknown display header format", f"{header_path}#/format",
-                                    simulate.DISPLAY_FORMAT, header.get("format"))
+def display_header_first(path: str) -> tuple[bool, str]:
+    """A display header is dispatched before the files it describes are demanded."""
+    return path not in DISPLAY_HEADERS, path
+
+
+def check_display_format(path: str, data: bytes) -> None:
+    if path in DISPLAY_HEADERS:
+        header = _object(strict_json(data, path), path)
+        if header.get("format") != simulate.DISPLAY_FORMAT:
+            raise RevisionError("unsupported_format", "Unknown display header format", f"{path}#/format",
+                                simulate.DISPLAY_FORMAT, header.get("format"))
 
 
 def _report(data: bytes, run_id: str) -> tuple[bool, bool, int | None]:
@@ -191,54 +202,69 @@ def _report(data: bytes, run_id: str) -> tuple[bool, bool, int | None]:
     if not isinstance(report.get("passed"), bool):
         raise _invalid("passed must be true or false", f"{at}#/passed", actual=report.get("passed"))
     checks = report.get("checks")
-    if (not isinstance(checks, dict) or "a" not in checks
-            or not all(isinstance(c, dict) and c.get("passed") in (True, False, None) for c in checks.values())):
-        raise _invalid("checks must hold check (a) and each check's passed as true, false or null", f"{at}#/checks")
-    by_rule = checks["a"]["passed"] is True and all(c["passed"] is not False for c in checks.values())
+    if not isinstance(checks, dict) or "a" not in checks:
+        raise _invalid("checks must include check (a)", f"{at}#/checks")
+    for name, check in checks.items():
+        if (not isinstance(check, dict) or "passed" not in check
+                or (check["passed"] is not None and not isinstance(check["passed"], bool))):
+            raise _invalid("Each check must declare passed as true, false or null", f"{at}#/checks/{name}/passed")
+    if checks["a"]["passed"] is not True:
+        raise _invalid("Check (a) must pass in a complete run", f"{at}#/checks/a/passed", True, checks["a"]["passed"])
+    by_rule = all(c["passed"] is not False for c in checks.values())
     if report["passed"] != by_rule:
         raise _invalid("passed contradicts the report's own checks", f"{at}#/passed", by_rule, report["passed"])
     layer = report.get("landmark_layer")
     if not isinstance(layer, dict) or not isinstance(layer.get("applied"), bool):
         raise _invalid("landmark_layer.applied must be true or false", f"{at}#/landmark_layer")
     settled = report.get("settled_shape")
-    settle = settled.get("frame") if isinstance(settled, dict) and settled.get("available") is True else None
-    if settle is not None and (not is_index(settle) or settle < 1):
-        raise _invalid("settled_shape.frame must be a frame after the rest pose", f"{at}#/settled_shape/frame",
-                       actual=settle)
+    settle = None
+    if isinstance(settled, dict) and settled.get("available") is True:
+        settle = settled.get("frame")
+        if not is_index(settle) or settle < 1:
+            raise _invalid("settled_shape.frame must be a frame after the rest pose", f"{at}#/settled_shape/frame",
+                           actual=settle)
     return report["passed"], layer["applied"], settle
 
 
-def _scene(files: dict[str, bytes], inputs: set[str]) -> tuple[v1_revision.V1Revision, scene_module.Scene]:
-    """The revision of the archived scene, in memory, and the scene as the v1 reader parses it, with the tet mesh's
-    content digests checked against the scene's declaration."""
+def _scene(files: dict[str, bytes], inputs: set[str],
+           labels: dict | None) -> tuple[v1_revision.V1Revision, scene_module.Scene]:
+    """The in-memory revision and parsed scene, with its preferred tet meshes checked against it."""
     def read_files(names):
         for name in names:
             if name not in inputs:
                 raise _invalid("scene.json refers to a file the run did not record as an input", SCENE, name)
         return {name: files[name] for name in names}
 
-    frozen = v1_revision.assemble_v1(files[SCENE], read_files, SCENE)
+    frozen = v1_revision.assemble_v1(files[SCENE], read_files, SCENE, display_names=labels)
     parsed = scene_module.parse(strict_json(files[SCENE], SCENE))
     if not parsed.ok:
         raise _invalid("; ".join(parsed.errors), SCENE)
     scene = parsed.scene
     for index, tissue in enumerate(scene.soft_tissues):
         path = v1_revision.logical_path(tissue.tet_mesh.path)
-        mesh = _object(strict_json(files[path], path), path)
-        if mesh.get("format") != tetmesh.FORMAT or mesh.get("format_version") != tetmesh.FORMAT_VERSION:
-            raise RevisionError("unsupported_format", "Unknown tet mesh format", path,
-                                f"{tetmesh.FORMAT}/{tetmesh.FORMAT_VERSION}", [mesh.get("format"),
-                                                                              mesh.get("format_version")])
+        document = tetmesh.TetMeshDocument(path, _object(strict_json(files[path], path), path))
+        checked = scene_module.Report()
         try:
-            content = tetmesh.content_sha256(np.array(mesh.get("nodes"), dtype=np.float64).reshape(-1, 3),
-                                             np.array(mesh.get("tets"), dtype=np.int64).reshape(-1, 4))
+            # Use the loader's tet-only check with sealed bytes in place of a disk path.
+            scene_module._check_tet_mesh(Path("."), lambda _, document=document: document,
+                                         tissue, scene.units, checked)
+            if not checked.errors:
+                continue
+            # Recover full digests for the structured error; the scene checker reports shortened digests.
+            _, meta = tetmesh.load(document)
+        except tetmesh.ContentMismatch as exc:
+            raise RevisionError("digest_mismatch", "The tet mesh differs from its recorded content digest",
+                                path, exc.expected, exc.actual) from exc
         except (ValueError, TypeError, OverflowError) as exc:
-            raise _invalid(f"Tet mesh arrays are malformed: {exc}", path) from exc
+            raise _invalid(f"Invalid tet mesh: {exc}", path) from exc
         declared = f"{SCENE}#/soft_tissues/{index}/tet_mesh/content_sha256"
-        for expected, at in ((tissue.tet_mesh.content_sha256, declared), (mesh.get("content_sha256"), path)):
-            if expected != content:
-                raise RevisionError("digest_mismatch", "The tet mesh content differs from its declared digest", at,
-                                    expected, content)
+        if tissue.tet_mesh.content_sha256 != meta["content_sha256"]:
+            raise RevisionError("digest_mismatch", "The tet mesh content differs from its declared digest", declared,
+                                tissue.tet_mesh.content_sha256, meta["content_sha256"])
+        if tissue.source_obj.sha256 != meta["source"]["sha256"]:
+            raise RevisionError("digest_mismatch", "The tet mesh was made from another surface", path,
+                                tissue.source_obj.sha256, meta["source"]["sha256"])
+        raise _invalid("; ".join(checked.errors), path)
     return frozen, scene
 
 
@@ -290,8 +316,10 @@ def _landmark_layer(root: Path, scene: scene_module.Scene, traj: trajectory.Traj
     # skinning.load reads a path; the name was confined to the run folder and its bytes verified a moment ago
     try:
         skin = skinning.load(root / path)
-    except skinning.SkinError as exc:
+    except (ValueError, TypeError, IndexError, OverflowError) as exc:
         raise _invalid(run.scrub_paths(str(exc), root), path) from exc
+    except OSError as exc:
+        raise RevisionError("io", f"Cannot read landmark weights: {exc.strerror or type(exc).__name__}", path) from exc
     if skin.weights.shape[0] != points:
         raise _invalid("The landmark weights have another row count than the display surface", path, points,
                        skin.weights.shape[0])
@@ -325,7 +353,7 @@ def _check_playback(data: bytes, fps: float, frames: int, tissue: scene_module.S
         raise _invalid(f"The polygons differ from the archived {mesh}", f"{at}#/faces", mesh)
     written = {"node_ids": None, "materials": [tissue.name], "face_materials": [0] * len(faces)}
     for key, value in written.items():
-        if canonical(pb.get(key)) != canonical(value):
+        if key not in pb or canonical(pb[key]) != canonical(value):
             raise _invalid(f"{key} is not what the writer writes for this run", f"{at}#/{key}", value, pb.get(key))
     source = pb.get("source")
     if not isinstance(source, dict) or source.get("feb") != run.FEB_NAME or source.get("surface") != mesh:
@@ -342,7 +370,7 @@ def _check_playback(data: bytes, fps: float, frames: int, tissue: scene_module.S
                        pb.get("versions"))
 
 
-def _array(data: bytes, at: str, shape: tuple[int, int, int]) -> np.ndarray:
+def read_npy(data: bytes, at: str, shape: tuple[int, int, int]) -> np.ndarray:
     """A .npy file strictly: the npy format only, no pickle, no trailing bytes, little-endian float64 of the given
     shape, finite."""
     stream = io.BytesIO(data)
@@ -375,7 +403,7 @@ def _check_layer(layer: str, files: dict[str, bytes], fps: float, frames: int, m
                            value, header.get(key))
     if not _same_number(header.get("fps"), fps):
         raise _invalid("fps differs from the trajectory", f"{header_path}#/fps", fps, header.get("fps"))
-    array = _array(files[array_path], array_path, (frames, points, 3))
+    array = read_npy(files[array_path], array_path, (frames, points, 3))
     cache = read_pc2(files[cache_path], cache_path)
     if cache.shape != array.shape:
         raise _invalid("The cache's frames or points differ from the array", cache_path, list(array.shape),
@@ -432,13 +460,36 @@ def _rigid_tracks(scene: scene_module.Scene, traj: trajectory.Trajectory) -> lis
     return tracks
 
 
-def read_run_folder(root: Path) -> results.ResultsRead:
-    """The manifest of a run folder that holds provenance.json or run_report.json (the dispatch looked)."""
-    if not os.path.lexists(root / provenance.FILE):  # name the record that is there (ruling 10)
+def _binding(data: bytes, scene: bytes) -> dict:
+    binding = _object(strict_json(data, BINDING), BINDING)
+    if binding.get("format") != results.BINDING_FORMAT:
+        raise RevisionError("unsupported_format", "Unknown run binding format", BINDING,
+                            results.BINDING_FORMAT, binding.get("format"))
+    if (set(binding) != {"format", "store_id", "revision", "display_names", "scene_input_sha256"}
+            or not is_uuid4(binding["store_id"]) or not isinstance(binding["display_names"], dict)):
+        raise _invalid("Invalid scene binding fields", BINDING)
+    for field in ("revision", "scene_input_sha256"):
+        if not isinstance(binding[field], str) or not HEX64.fullmatch(binding[field]):
+            raise _invalid("Expected a lowercase SHA-256 digest", f"{BINDING}#/{field}")
+    verify_digest(scene, binding["scene_input_sha256"], SCENE)
+    return binding
+
+
+def read_run_folder(root: Path, *, allow_binding: bool = False,
+                    sealed_files: dict[str, bytes] | None = None) -> results.ResultsRead:
+    """Reconstruct a complete run's manifest. New runs may supply a binding and already-read evidence."""
+    def read(path: str) -> bytes:
+        if sealed_files is not None and path in sealed_files:
+            return sealed_files[path]
+        return results.read_member(root, path)
+
+    has_binding = (sealed_files is not None and BINDING in sealed_files) or os.path.lexists(root / BINDING)
+    if has_binding and not allow_binding:
+        raise RevisionError("unsupported_format", "A run binding requires the results-required marker", BINDING)
+    if (sealed_files is None or provenance.FILE not in sealed_files) and not os.path.lexists(root / provenance.FILE):
+        # Name the record that is there (ruling 10).
         raise RevisionError("missing", "The run report has no provenance.json beside it", simulate.REPORT)
-    if os.path.lexists(root / BINDING):  # its reader arrives with ticket 007; never accepted unread
-        raise RevisionError("unsupported_format", "A run bound to a store revision cannot be read yet", BINDING)
-    prov_raw = results.read_member(root, provenance.FILE)
+    prov_raw = read(provenance.FILE)
     prov = strict_json(prov_raw, provenance.FILE)
     run_id = _provenance(prov)
     recorded, inputs = _records(prov)
@@ -446,9 +497,8 @@ def read_run_folder(root: Path) -> results.ResultsRead:
     for path in (SCENE, TRAJECTORY, run.FEB_NAME):
         if path not in inputs:
             raise _invalid("A complete run records the inputs it was run from", provenance.FILE, path)
-    files = _read_recorded(root, recorded)
+    files = _read_recorded(read, recorded)
     files[provenance.FILE] = prov_raw
-    _check_header_formats(files)
     if simulate.REPORT not in outputs:
         raise _invalid("A complete run records its report", provenance.FILE, simulate.REPORT)
     passed, final, settle = _report(files[simulate.REPORT], run_id)
@@ -459,15 +509,41 @@ def read_run_folder(root: Path) -> results.ResultsRead:
                                "record its output", simulate.REPORT, path)
     else:
         _final_files_absent(root, recorded)
-    for path in (*simulate._outputs(settle, final), simulate.REPORT):  # what the writer always records
-        if path not in outputs:
-            raise _invalid("The writer records this output for every complete run", provenance.FILE, path)
-
-    frozen, scene = _scene(files, inputs)
+    binding = None
+    if has_binding:
+        files[BINDING] = read(BINDING)
+        binding = _binding(files[BINDING], files[SCENE])
+    if (sealed_files is not None and JOB_BINDING in sealed_files) or os.path.lexists(root / JOB_BINDING):
+        if binding is None:
+            raise _invalid("A job binding requires a scene binding", JOB_BINDING)
+        data = read(JOB_BINDING)
+        job = _object(strict_json(data, JOB_BINDING), JOB_BINDING)
+        if job.get("format") != results.JOB_BINDING_FORMAT:
+            raise RevisionError("unsupported_format", "Unknown job binding format", JOB_BINDING,
+                                results.JOB_BINDING_FORMAT, job.get("format"))
+        if (set(job) != {"format", "job_id", "request_sha256"} or not is_uuid4(job["job_id"])
+                or not isinstance(job["request_sha256"], str) or not HEX64.fullmatch(job["request_sha256"])):
+            raise _invalid("Invalid job binding fields", JOB_BINDING)
+        files[JOB_BINDING] = data
+    labels = binding["display_names"] if binding is not None else None
+    frozen, scene = _scene(files, inputs, labels)
+    revision = canonical(frozen.manifest)
+    scene_identity = {"store_id": None, "revision": sha256(revision), "verification": "archived_v1"}
+    if binding is not None:
+        if labels.keys() != {row["id"] for row in frozen.manifest["entities"]}:
+            raise _invalid("The binding must name every scene entity", f"{BINDING}#/display_names")
+        verify_digest(revision, binding["revision"], f"{BINDING}#/revision")
+        scene_identity.update(store_id=binding["store_id"], verification="bound_revision")
     if len(scene.soft_tissues) != 1:
         raise _invalid("A v1 run displays exactly one soft tissue", f"{SCENE}#/soft_tissues", 1,
                        len(scene.soft_tissues))
     traj, fps = _timeline(files[TRAJECTORY], scene)
+    if settle is not None and settle >= traj.frames:
+        raise _invalid("settled_shape.frame is outside the trajectory", f"{simulate.REPORT}#/settled_shape/frame",
+                       actual=settle)
+    for path in simulate._outputs(settle, final):  # what the writer always records
+        if path not in outputs:
+            raise _invalid("The writer records this output for every complete run", provenance.FILE, path)
 
     surfaces, rests = [], {}  # rests by object id: a tissue and a bone may share a name
     for kind, items in (("tissue", scene.soft_tissues), ("bone", scene.bones)):
@@ -485,6 +561,9 @@ def read_run_folder(root: Path) -> results.ResultsRead:
     layers = ["physics", "final"] if final else ["physics"]
     if final:
         _landmark_layer(root, scene, traj, points)
+    elif scene.landmarks is not None and traj.landmarks is not None:
+        raise _invalid("run_report.json says the landmark layer was not applied, but trajectory.json has landmarks",
+                       f"{simulate.REPORT}#/landmark_layer/applied")
     _check_playback(files[PLAYBACK], fps, traj.frames, tissue, rest, sha256(files[run.FEB_NAME]), final)
     for layer in layers:
         _check_layer(layer, files, fps, traj.frames, tissue.mesh.path, points)
@@ -512,7 +591,7 @@ def read_run_folder(root: Path) -> results.ResultsRead:
         "subject": {"kind": "legacy_run", "id": "legacy-run." + sha256(prov_raw), "recorded_run_id": run_id,
                     "session_id": None, "state_id": None, "parent_state_id": None, "build_id": None,
                     "absent_reason": "not_recorded_by_v1", "continuable": False},
-        "scene": {"store_id": None, "revision": sha256(canonical(frozen.manifest)), "verification": "archived_v1"},
+        "scene": scene_identity,
         "coordinates": dict(results.COORDINATES),
         "producer": {"adapter": results.ADAPTER, "software": prov.get("software")},
         "evidence": [evidence[path] for path in sorted(evidence)],

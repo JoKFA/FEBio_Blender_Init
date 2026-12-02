@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="305" viewBox="0 0 660 305">
+  <rect width="660" height="305" fill="#ffffff"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#18283c">
+    <text x="58" y="26" font-size="14" font-weight="bold">Upper-lip midpoint displacement (mm, frame 36 vs. frame 14)</text>
+
+    <!-- Horizontal gridlines: y=235 for 0, y=55 for 6 -> 30 px per mm -->
+    <path d="M58 235h570" stroke="#c8d3de"/><text x="48" y="240" text-anchor="end">0</text>
+    <path d="M58 175h570" stroke="#e4ebf2"/><text x="48" y="180" text-anchor="end">2</text>
+    <path d="M58 115h570" stroke="#e4ebf2"/><text x="48" y="120" text-anchor="end">4</text>
+    <path d="M58 55h570" stroke="#e4ebf2"/><text x="48" y="60" text-anchor="end">6</text>
+
+    <!-- Bar 1: Fine (hard) = 0.15 mm -> height = 4.5 -->
+    <rect x="96" y="230.5" width="84" height="4.5" fill="#5291b8"/>
+    <text x="138" y="222" font-weight="bold" text-anchor="middle">0.15</text>
+    <text x="138" y="256" text-anchor="middle">Fine mesh</text>
+    <text x="138" y="273" font-size="11.5" fill="#465c75" text-anchor="middle">(ours: hard upper)</text>
+
+    <!-- Bar 2: Fine (soft) = 0.22 mm -> height = 6.6 -->
+    <rect x="234" y="228.4" width="84" height="6.6" fill="#075e91"/>
+    <text x="276" y="220" font-weight="bold" text-anchor="middle">0.22</text>
+    <text x="276" y="256" text-anchor="middle">Fine mesh</text>
+    <text x="276" y="273" font-size="11.5" fill="#465c75" text-anchor="middle">(ziva-soft)</text>
+
+    <!-- Bar 3: Coarse (soft) = 5.51 mm -> height = 165.3 -->
+    <rect x="372" y="69.7" width="84" height="165.3" fill="#ad3f21"/>
+    <text x="414" y="61" font-weight="bold" text-anchor="middle">5.51</text>
+    <text x="414" y="256" text-anchor="middle">Coarse lattice</text>
+    <text x="414" y="273" font-size="11.5" fill="#465c75" text-anchor="middle">(ziva-soft)</text>
+
+    <!-- Bar 4: Ziva full face = 4.80 mm -> height = 144.0 -->
+    <rect x="510" y="91.0" width="84" height="144.0" fill="#20764f"/>
+    <text x="552" y="83" font-weight="bold" text-anchor="middle">4.80</text>
+    <text x="552" y="256" text-anchor="middle">Ziva reference</text>
+    <text x="552" y="273" font-size="11.5" fill="#465c75" text-anchor="middle">(full face)</text>
+  </g>
+</svg>

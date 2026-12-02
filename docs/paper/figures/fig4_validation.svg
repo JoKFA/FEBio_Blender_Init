@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="250" viewBox="0 0 940 250">
+  <rect width="940" height="250" fill="#ffffff"/>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#465c75"/>
+    </marker>
+  </defs>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#18283c">
+    <!-- Layer 1 -->
+    <rect x="20" y="22" width="275" height="140" rx="8" fill="#e7f5ee" stroke="#2f855a"/>
+    <text x="157" y="46" font-size="13" font-weight="bold" text-anchor="middle">Layer 1: Non-Physical Verification</text>
+    <text x="157" y="64" font-size="11" text-anchor="middle" fill="#235c40">PASSED (with negative controls)</text>
+    <text x="34" y="88" font-size="11.5">• Jaw drive: 6.5e-14° (&lt; 0.01°)</text>
+    <text x="34" y="108" font-size="11.5">• Landmark LBS: 1.6e-5 mm (&lt; 0.01)</text>
+    <text x="34" y="128" font-size="11.5">• Training (145): 7e-6 mm (&lt; 1e-4)</text>
+    <text x="34" y="148" font-size="11" fill="#235c40">→ Isolates differences to physics layer</text>
+
+    <line x1="295" y1="92" x2="328" y2="92" stroke="#465c75" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Layer 2 -->
+    <rect x="333" y="22" width="275" height="140" rx="8" fill="#eaf1fa" stroke="#5c7999"/>
+    <text x="470" y="46" font-size="13" font-weight="bold" text-anchor="middle">Layer 2: Physics Plausibility</text>
+    <text x="470" y="64" font-size="11" text-anchor="middle" fill="#3a526b">PASSED (applicable checks)</text>
+    <text x="347" y="88" font-size="11.5">• Fine mesh: 5 / 5 checks pass</text>
+    <text x="347" y="108" font-size="11.5">• Coarse lattice: 4 pass, hard N/A</text>
+    <text x="347" y="128" font-size="11.5">• Flips &amp; short edges reported only</text>
+    <text x="347" y="148" font-size="11" fill="#3a526b">→ Surface health shown beside Ziva</text>
+
+    <line x1="608" y1="92" x2="641" y2="92" stroke="#465c75" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Layer 3 -->
+    <rect x="646" y="22" width="274" height="140" rx="8" fill="#fdf6e7" stroke="#c08b39" stroke-dasharray="5 3"/>
+    <text x="783" y="46" font-size="13" font-weight="bold" text-anchor="middle">Layer 3: Research Use Review</text>
+    <text x="783" y="64" font-size="11" text-anchor="middle" fill="#8a5a19">PENDING LAB EVALUATION</text>
+    <text x="660" y="92" font-size="11.5">• Side-by-side playback in Blender</text>
+    <text x="660" y="112" font-size="11.5">• Per-vertex error heatmaps</text>
+    <text x="660" y="132" font-size="11.5">• Fitness for downstream study</text>
+
+    <!-- Bottom bar: Separate Quantitative Reference -->
+    <rect x="20" y="182" width="900" height="48" rx="6" fill="#f5f8fc" stroke="#6a85a3"/>
+    <text x="470" y="203" font-size="12.5" font-weight="bold" text-anchor="middle">Quantitative Reference vs. Ziva (No Millimeter Pass Line)</text>
+    <text x="470" y="221" font-size="11.5" text-anchor="middle" fill="#465c75">Neutral-to-AA frame 36 physics layer vs. Ziva full face: Coarse mean 1.88 / max 5.12 mm; Fine mean 2.21 / max 7.64 mm</text>
+  </g>
+</svg>

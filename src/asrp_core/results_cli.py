@@ -31,9 +31,34 @@ def _inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _export_playback(args: argparse.Namespace) -> int:
+    from asrp_core import export_playback
+
+    try:
+        done = export_playback.export(Path(args.target), args.object, args.surface, args.layer, Path(args.out),
+                                      args.expect_sha256)
+    except RevisionError as exc:
+        return error_exit(exc)
+    except OSError as exc:
+        return error_exit(RevisionError("io", str(exc), exc.filename))
+    except (ValueError, RuntimeError, ArithmeticError, TypeError, LookupError) as exc:  # never a traceback
+        return error_exit(RevisionError("invalid", str(exc)))
+    write_json(sys.stdout, done)
+    return 0
+
+
 def add_results_commands(sub) -> None:
     parser = sub.add_parser("results", help="read results manifests")
     commands = parser.add_subparsers(dest="results_command", required=True)
+    export = commands.add_parser("export-playback", allow_abbrev=False,
+                                 help="export one stream of results as a PC2 cache with a receipt")
+    export.add_argument("target", metavar="results.json-or-folder")
+    export.add_argument("--object", required=True, metavar="O")
+    export.add_argument("--surface", required=True, metavar="F")
+    export.add_argument("--layer", required=True, choices=["physics", "final"])
+    export.add_argument("--out", required=True, metavar="D")
+    export.add_argument("--expect-sha256", type=_sha256_text, metavar="H")
+    export.set_defaults(func=_export_playback)
     command = commands.add_parser("inspect", help="print the results manifest of a results.json or an old package",
                                   allow_abbrev=False)
     command.add_argument("target", metavar="results.json-or-folder")
