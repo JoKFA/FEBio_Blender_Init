@@ -275,7 +275,8 @@ def draw_notice(context, layout, scene) -> None:
     wrapped = _entry().wrapped
     got = notes.get("received")
     if got and shown_digest(scene) == got["results_sha256"]:
-        wrapped(context, layout, "Run complete: result received", "CHECKMARK")
+        wrapped(context, layout, "Complete", "CHECKMARK")
+        wrapped(context, layout, "The result was received here.", small=True)
         if got.get("passed") is False:
             wrapped(context, layout, "A plausibility check failed (see Checks below). The results are loaded.", "ERROR", alert=True)
     if notes.get("refused"):

@@ -683,7 +683,7 @@ def on_load_post(*_args) -> None:
         ensure_timer()
     elif SESSION.state in ENDED and not SESSION.handled:
         ensure_timer()
-    elif SESSION.state in ENDED and not own:
+    elif SESSION.state in ENDED:
         SESSION.reset()  # the outcome of a run in another file is not this file's banner
     try:
         job_owner.on_load()  # the jobs this file's own Scenes may take (ruling 90: asked when a file is loaded)
