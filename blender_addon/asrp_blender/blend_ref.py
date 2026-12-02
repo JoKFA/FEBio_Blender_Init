@@ -53,7 +53,7 @@ HIGHLIGHT_KEY = asset.HIGHLIGHT_SOURCE_KEY  # the highlight object's own custom 
 ABSENT = object()
 
 _PROBLEMS: dict = {}  # scene.session_uid -> why this Scene's saved reference was not restored (memory only, never saved)
-_REFUSED: set = set()  # scene.session_uid refused by this load only because its store has no saved place or is not there (Locate, case a)
+_REFUSED: dict = {}  # scene.session_uid -> "missing" | "unverified": this load refused the Scene because of its store (Locate, case a)
 _KEEP_SELECTION: set = set()  # scene.session_uid of a Scene whose saved selection could not be shown: a save writes it again
 
 
@@ -469,7 +469,7 @@ def on_open(scene) -> None:
     """A scene was opened in `scene` (Open scene or Open asset): it joins its file's document, with a binding of its own."""
     _PROBLEMS.pop(scene.session_uid, None)
     _KEEP_SELECTION.discard(scene.session_uid)
-    _REFUSED.discard(scene.session_uid)
+    _REFUSED.pop(scene.session_uid, None)
     live = live_binding(scene)
     if live is None:
         return
@@ -501,7 +501,7 @@ def restore_scene(scene, ref: dict, folder: str) -> None:
     """One bound Scene of a file that was just loaded: find the store, verify the revision, then attach the saved selection."""
     store = resolve_hint(ref["store_hint"], folder)
     if store is None or not os.path.isdir(store):
-        _REFUSED.add(scene.session_uid)
+        _REFUSED[scene.session_uid] = "missing"
     if store is None:
         problem(scene, "The scene store of this file has no saved place (it was on another drive than the file). "
                        "Press Locate store.")
@@ -512,7 +512,8 @@ def restore_scene(scene, ref: dict, folder: str) -> None:
     try:
         view, read = verify_store(store, ref)
     except READ_ERRORS as exc:
-        problem(scene, f"The scene of this file could not be verified in its store: {explain(exc)}")
+        _REFUSED[scene.session_uid] = "unverified"  # another store, a damaged or absent revision or blob: a good copy may be elsewhere
+        problem(scene, f"The scene of this file could not be verified in its store: {explain(exc)} Press Locate store to choose a good copy.")
         return
     asset.bind_view(scene, view, store, read)  # the rows, the store the attach reads from, and the edit fields
     restore_selection(scene, ref, folder)
@@ -707,7 +708,13 @@ def locate_store(scene, chosen: str) -> str:
     ref = parse_ref(scene)
     bound, missing = is_bound(scene), needs_locate(scene)
     if ref is None or not (bound or missing):
-        why = _PROBLEMS.get(scene.session_uid) or "This Blender Scene has no scene reference of this file."
+        if scene.session_uid in _PROBLEMS:  # this load refused the Scene for another reason (document, damaged reference): say that
+            why = _PROBLEMS[scene.session_uid]
+        elif ref is None:
+            why = "This Blender Scene has no scene reference of this file."
+        else:
+            why = ("This Blender Scene was not opened in this session and may be a copy of another Scene. "
+                   "Open the scene in it with Open asset.")
         raise ValueError(f"Locate store does not apply to this Blender Scene. {why}")
     if not chosen or not os.path.isdir(chosen):
         raise ValueError("Choose the folder of the scene store.")
@@ -728,7 +735,7 @@ def locate_store(scene, chosen: str) -> str:
         scene[PROP_REF] = dumps_ref(located)
     else:
         asset.bind_view(scene, view, candidate, read)
-        _REFUSED.discard(scene.session_uid)
+        _REFUSED.pop(scene.session_uid, None)
         _PROBLEMS.pop(scene.session_uid, None)
         scene[PROP_REF] = dumps_ref(located)
         if folder is not None:
@@ -746,7 +753,8 @@ def draw_locate(context, layout, scene, missing_only: bool) -> None:
     if missing_only and not needs_locate(scene):
         return
     if missing_only:
-        sys.modules[__package__].wrapped(context, layout, "The scene store is missing.", "ERROR", alert=True)
+        line = "The scene store did not verify." if _REFUSED.get(scene.session_uid) == "unverified" else "The scene store is missing."
+        sys.modules[__package__].wrapped(context, layout, line, "ERROR", alert=True)
     row = layout.row()
     row.enabled = not run_in_progress()
     row.operator(ASRP_OT_locate_store.bl_idname, icon="FILE_FOLDER")
