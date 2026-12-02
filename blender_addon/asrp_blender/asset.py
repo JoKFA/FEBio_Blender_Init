@@ -894,17 +894,19 @@ PLAY_REQUESTS: list = []  # one entry per play request (what a check without a w
 RANGE_AREAS = ("DOPESHEET_EDITOR", "TIMELINE")  # the Timeline is a Dope Sheet mode; both are zoomed to the scene's range
 
 
-def windows(context) -> list:
+def windows(context, scene=None) -> list:
+    """The windows; with `scene`, only those that show that Blender Scene."""
     try:
-        return list(context.window_manager.windows)
+        found = list(context.window_manager.windows)
     except AttributeError:
         return []
+    return [w for w in found if scene is None or w.scene == scene]
 
 
 def zoom_timelines(context) -> int:
     """Zoom every timeline / dope sheet area to the scene's frame range (View All). Returns how many were zoomed."""
     count = 0
-    for window in windows(context):
+    for window in windows(context, context.scene):
         for area in window.screen.areas:
             if area.type not in RANGE_AREAS:
                 continue
@@ -922,7 +924,7 @@ def zoom_timelines(context) -> int:
 
 def start_playback(context) -> bool:
     """Start the animation playing (once: a second call does not pause it). False when there is no window to play in."""
-    for window in windows(context):
+    for window in windows(context, context.scene):
         screen = window.screen
         if screen.is_animation_playing:
             return True
@@ -950,20 +952,30 @@ def apply_result(context, run_dir) -> str:
     """A finished run onto the asset's objects (step 3's result): its default layer through the attach check (the lips' point
     cache, the bones' keyframes from the results' rigid tracks), the timeline, playback. Returns the layer shown. Raises ValueError
     and leaves the asset at rest: a run that does not fit the open asset, or a folder that holds only an old package."""
-    from . import hide_object, loading, show_entry
+    from . import loading
 
     scene = context.scene
-    objs = asset_objects(scene)
+    asset_objects(scene)
     try:
         plan = loading.deliver_run(context, run_dir)
     except Exception:
         clear_result(scene)
         raise
-    frames = len(plan.want["frames"])
+    follow_up(context, plan)
+    return plan.selection["layer"]
+
+
+def follow_up(context, plan) -> None:
+    """What a delivered run does after the attach has committed: landmarks, the timeline on the motion, playback (in the windows that
+    show this Blender Scene only), the results list hidden, the asset visible. Not part of the attach: a failure here is the caller's
+    note, never an undone delivery."""
+    from . import hide_object, show_entry
+
+    scene = context.scene
+    objs = asset_objects(scene)
     sync_landmarks(scene)
     scene.frame_set(plan.first)
-    show_playback(context, frames, plan.first)
+    show_playback(context, len(plan.want["frames"]), plan.first)
     show_entry(scene, -1)  # an older result of the results list is not shown with this one
     for obj in objs.values():
         hide_object(obj, False)
-    return plan.selection["layer"]

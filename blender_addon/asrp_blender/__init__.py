@@ -6,6 +6,7 @@ import struct
 import subprocess
 import textwrap
 import time
+import traceback
 from pathlib import Path
 
 import bpy
@@ -17,6 +18,7 @@ from . import (
     blend_ref,
     bundle_preview,
     compare,
+    job_owner,
     loading,
     scene_edits,
     scene_view,
@@ -634,15 +636,22 @@ def tick():
             return TICK_S
         if state in ENDED and not SESSION.handled:
             SESSION.handled = True
-            if state == "complete":  # also when a plausibility check failed: the results are loaded, failed checks shown
+            if SESSION.job is not None:  # a job: its result goes to the document and Blender Scene that started it, if they are open now
+                job_owner.forget_request(SESSION.job)
+                if job_owner.child_ended(SESSION):
+                    LOADED_AT[0] = time.monotonic()
+            elif state == "complete":  # also when a plausibility check failed: the results are loaded, failed checks shown
                 if SESSION.run_dir is None:
                     raise ValueError("The run did not report its folder")
-                # After File > Open the results go to the scene that is current now, not to the one the run began in.
-                if SESSION.target == "asset":
-                    asset.apply_result(bpy.context, SESSION.run_dir)  # onto the five objects of Open asset
-                else:
-                    add_run_folder(bpy.context, SESSION.run_dir)
-                LOADED_AT[0] = time.monotonic()
+                # An old-style run delivers into the Blender Scene it started from, and nowhere once another file was loaded (95).
+                scene = job_owner.legacy_scene(SESSION)
+                if scene is not None:
+                    with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
+                        if SESSION.target == "asset":
+                            asset.apply_result(bpy.context, SESSION.run_dir)  # onto the five objects of Open asset
+                        else:
+                            add_run_folder(bpy.context, SESSION.run_dir)
+                    LOADED_AT[0] = time.monotonic()
     except Exception as exc:  # noqa: BLE001  a timer that raises is unregistered silently: end in a visible error instead
         SESSION.handled = True
         SESSION.load_error = f"{type(exc).__name__}: {exc}" if not isinstance(exc, ValueError) else str(exc)
@@ -665,19 +674,21 @@ def on_load_post(*_args) -> None:
     the new file; the finished run's results are added to the scene that is current then."""
     asset._SAVED_SHADING.clear()  # the highlight of the file that was open is not this file's
     asset._SAVED_ACTIVE.clear()
+    job_owner.loaded()  # what was said about jobs belongs to the file before; an old-style run no longer has a place to deliver to
     blend_ref.on_load()  # the references saved in the file are verified and their results attached again, before anything follows them
     if compare.SESSION.state in ("done", "failed"):
         compare.SESSION.reset()
     # every Blender Scene, not only the current one: its Advanced results, Ziva's lips and the colours (a file saved with them on
     # arms the handler again) and the highlight points (ruling 73) are verified against the file just loaded; each stays off unless it passes
     blend_ref.verify_overlays()
-    if SESSION.state == "running":
-        show_entry(bpy.context.scene, -1)  # the opened file's saved shown result is not this run's
-        ensure_timer()
-    elif SESSION.state in ENDED and not SESSION.handled:
-        ensure_timer()
+    if SESSION.state == "running" or (SESSION.state in ENDED and not SESSION.handled):
+        ensure_timer()  # the loaded file keeps what it shows: a run belongs to the Blender Scene that started it (rulings 94, 95)
     elif SESSION.state in ENDED:
         SESSION.reset()  # the outcome of a run in another file is not this file's banner
+    try:
+        job_owner.on_load()  # the jobs this file's own Scenes may take (ruling 90: asked when a file is loaded)
+    except Exception:  # noqa: BLE001  a load handler that raises hides the load
+        traceback.print_exc()
 
 
 class ASRP_Result(bpy.types.PropertyGroup):
@@ -707,23 +718,32 @@ class ASRP_AssetObject(bpy.types.PropertyGroup):
     obj: bpy.props.PointerProperty(type=bpy.types.Object)
 
 
-def start_run(op, context, scene_file, motion, runs_dir, name: str, target: str):
-    """Start `asrp run` in the background; where the finished result goes is `target` ("asset" or "files")."""
+def start_run(op, context, scene_file, motion, runs_dir, name: str, target: str, job=None):
+    """Start `asrp run` in the background; where the finished result goes is `target` ("asset" or "files"). `job`
+    (job_owner.seal) is what a Run of a Blender Scene bound to a store fixes at its start: the run is the store's revision
+    `scene_file` and its result goes only to the document and Blender Scene that started it. Without a job the run is an old-style
+    one of a Blender Scene with nothing open; it delivers only into that Scene (job_owner.legacy_scene)."""
     scene = context.scene
     # A new run: no older result may stay on screen as if it were this run's (docs/04 section 9).
     show_entry(scene, -1)
-    if target == "asset":
+    if target == "asset" or job is not None:  # a job's Blender Scene shows nothing of an older result either (ruling 90)
         asset.clear_result(scene)
     try:
         Path(runs_dir).mkdir(parents=True, exist_ok=True)
-        SESSION.start(str(scene_file), str(motion), str(runs_dir), name)
+        SESSION.start(str(scene_file), str(motion), str(runs_dir), name, job_owner.hand_over(job, runs_dir) if job is not None else ())
     except (RuntimeError, OSError) as exc:
+        job_owner.forget_request(job)
         if SESSION.state != "not_started":  # the folder could not be made: say so in the panel, not only in a popup
             SESSION.reset()
             SESSION.state, SESSION.error, SESSION.handled = "not_started", f"the run could not be started: {exc}", True
         op.report({"ERROR"}, SESSION.error)
         return {"CANCELLED"}
     SESSION.target = target
+    SESSION.job = job
+    if job is not None:
+        job_owner.started(job, scene)
+    else:
+        SESSION.origin = (scene.session_uid, job_owner.LOADS[0])
     ensure_timer()
     return {"FINISHED"}
 
@@ -738,8 +758,13 @@ class ASRP_OT_run(bpy.types.Operator):
         if SESSION.running:
             self.report({"ERROR"}, "A run is already in progress")
             return {"CANCELLED"}
+        try:
+            kind = job_owner.run_kind(scene, bool(scene.asrp_scene_path))  # a bound Scene runs its own opened scene, never a typed one
+        except ValueError as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
         scene_file, motion = bpy.path.abspath(scene.asrp_scene_path), bpy.path.abspath(scene.asrp_trajectory_path)
-        if not scene.asrp_scene_path or not scene.asrp_trajectory_path:
+        if not (scene.asrp_scene_path or kind == "job") or not scene.asrp_trajectory_path:
             self.report({"ERROR"}, "Choose a scene file and a trajectory file first")
             return {"CANCELLED"}
         runs_dir = bpy.path.abspath(scene.asrp_runs_dir) if scene.asrp_runs_dir else ""
@@ -749,7 +774,15 @@ class ASRP_OT_run(bpy.types.Operator):
                 self.report({"ERROR"}, NO_PROJECT)
                 return {"CANCELLED"}
             runs_dir = str(project / "runs")
-        return start_run(self, context, scene_file, motion, runs_dir, scene.asrp_run_name.strip(), "files")
+        job = None
+        if kind == "job":
+            try:
+                job = job_owner.seal(scene, motion, "files")
+            except ValueError as exc:
+                self.report({"ERROR"}, str(exc))
+                return {"CANCELLED"}
+            scene_file = job.revision
+        return start_run(self, context, scene_file, motion, runs_dir, scene.asrp_run_name.strip(), "files", job)
 
 
 class ASRP_OT_open_asset(bpy.types.Operator):
@@ -837,12 +870,10 @@ class ASRP_OT_run_motion(bpy.types.Operator):
         except ValueError as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        if not scene.asrp_asset_scene:
-            self.report({"ERROR"}, "This scene was opened from a store. Run on it comes later; press Open asset to run a motion.")
-            return {"CANCELLED"}
-        problem = asset.files_problem(scene)
-        if scene.asrp_asset_scene and not Path(scene.asrp_asset_scene).is_file():
-            self.report({"ERROR"}, problem)
+        try:
+            job_owner.run_kind(scene, False)  # a bound Scene runs its own revision (it needs no import folder); one that cannot be read is refused
+        except ValueError as exc:
+            self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         motion = asset.picked_motion(scene)
         if motion is None or motion.error:
@@ -854,7 +885,12 @@ class ASRP_OT_run_motion(bpy.types.Operator):
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         motion_file = Path(scene.asrp_asset_export) / "trajectories" / motion.file
-        return start_run(self, context, Path(scene.asrp_asset_scene), motion_file, runs_dir, Path(motion.file).stem, "asset")
+        try:  # the run is the Scene's own revision, and its result comes back here only
+            job = job_owner.seal(scene, motion_file, "asset")
+        except ValueError as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        return start_run(self, context, job.revision, motion_file, runs_dir, Path(motion.file).stem, "asset", job)
 
 
 class ASRP_OT_choose_ziva(bpy.types.Operator):
@@ -1285,16 +1321,19 @@ class ASRP_PT_run(bpy.types.Panel):
     def draw(self, context):
         layout, scene = step_layout(context, self.layout), context.scene
         picked = asset.picked_motion(scene)
+        bound = blend_ref.live_binding(scene) is not None  # a bound Scene runs its own revision: the import folder is not needed
+        gone = scene_files_gone(scene) and not bound
+        ready = asset_open(scene) and picked is not None and not picked.error and not gone
         row = layout.row()  # always the first row of the step, running or not: it does not move
-        row.enabled = (not SESSION.running) and asset_open(scene) and picked is not None and not picked.error and not scene_files_gone(scene)
+        row.enabled = (not SESSION.running) and ready
         row.operator(ASRP_OT_run_motion.bl_idname, icon="PLAY")
         wrapped(context, layout, "Computes the whole motion, then replays it. Not frame-by-frame.", small=True)
-        if SESSION.running:
+        if SESSION.running and job_owner.session_here(scene):  # the progress is the Blender Scene's own that started the run
             self.draw_running(layout)
         else:
-            if scene_files_gone(scene):
+            if gone:
                 wrapped(context, layout, asset.files_problem(scene), "ERROR", alert=True)
-            elif not row.enabled:
+            elif not ready:
                 wrapped(context, layout, "Open the asset and pick a motion first")
             self.draw_outcome(context, layout)
             self.draw_playback(context, layout)
@@ -1312,7 +1351,8 @@ class ASRP_PT_run(bpy.types.Panel):
     def draw_playback(self, context, layout):
         """After a run: Play / Pause, what is playing, and where the run's files are."""
         scene = context.scene
-        if SESSION.running or SESSION.load_error or not (loading.selected_run(scene) is not None and asset_open(scene)):
+        running_here = SESSION.running and job_owner.session_here(scene)
+        if running_here or (SESSION.load_error and job_owner.session_here(scene)) or not (loading.selected_run(scene) is not None and asset_open(scene)):
             return
         if asset.files_problem(scene):
             return  # the Asset section says the files are gone
@@ -1323,9 +1363,12 @@ class ASRP_PT_run(bpy.types.Panel):
                 else f"Frame {first} to {last} is ready. Space bar plays.", small=True)
 
     def draw_outcome(self, context, layout):
+        job_owner.draw_notice(context, layout, context.scene)  # what became of a job's result: only in the Blender Scene that started it
         s = SESSION
-        if s.state == "idle":
+        if s.state == "idle" or not job_owner.session_here(context.scene):
             return
+        if s.job is not None and s.state == "complete":
+            return  # its outcome is the notice above: complete is said only once the result has been received
         ok = s.state == "complete" and not s.load_error
         wrapped(context, layout, STATE_WORDS[s.state] if ok or s.state != "complete" else "Complete, but the results could not be loaded",
                 "CHECKMARK" if ok else "ERROR")
@@ -1615,6 +1658,7 @@ def unregister():
     if on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(on_load_post)
     blend_ref.unregister()
+    job_owner.unregister()
     scene_edits.unregister()
     # Blender's exit calls unregister() for an installed add-on before Python shuts down, so the run is stopped here:
     # cancel file, wait at most EXIT_WAIT_S for the core to stop FEBio, then kill the tree. atexit is only the fallback.
