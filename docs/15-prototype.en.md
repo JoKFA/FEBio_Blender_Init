@@ -110,7 +110,8 @@ is in [06 archive](archive/prototype/06-v1-panel-details.md) sections 2 and 3.
 - **Physics setup** (collapsed by default): expand it to look. The small button at the right of each row lights up the matching thing in the
   viewport, and **Check setup** checks the scene setup.
   - What the soft tissue and each of the four bones do in the physics, and how many vertices each of the four groups of attachments connects.
-    This version is read-only: "Read-only in this version."
+    Parameters and labels can be edited in **Edit parameters** (**Apply edits**); the last line says
+    "Marking meshes as bone or tissue in Blender comes later."
 - **2  Choose a motion**: click one in the list: the three titles are in the table in section 1.
   - Under each title a line of small text gives the frame count, the frame rate, and "lab motion" or "test motion". After the asset is opened,
     the lab's neutral to AA is selected by default; the pressed row is the selected one.

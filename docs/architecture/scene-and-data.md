@@ -2,6 +2,7 @@
 
 > 返回总览：[系统架构总览](README.md) ｜ 同级规范：[建造与粘连](build-and-attachments.md) ｜ [会话与结果](sessions-and-results.md)
 > 关联决策：[ADR-46](../decisions/ADR-46.md) ｜ 承接任务：[T-44](../tasks/T-44.md)、[T-45](../tasks/T-45.md)
+> 现行命令、文件格式示例与调用保证见 [场景版本库、结果与作业接口](store-and-results-interface.md)。
 
 ---
 
