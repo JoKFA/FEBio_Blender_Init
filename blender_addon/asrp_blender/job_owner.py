@@ -54,7 +54,14 @@ def loaded() -> None:
 
 
 def unregister() -> None:
+    """The add-on goes away; its child has been closed first (the caller), so its request files can go with it."""
     NOTES.clear()
+    forget_all()
+
+
+def forget_all() -> None:
+    for request in list(REQUESTS.values()):
+        _remove(request)
     REQUESTS.clear()
 
 
@@ -65,8 +72,8 @@ def identity(scene) -> tuple[str, str] | None:
     """(document id, binding id) of a Blender Scene bound to a verified store in this session, else None."""
     ref = blend_ref.parse_ref(scene)
     doc = scene.get(blend_ref.PROP_DOC)
-    if ref is None or not blend_ref.is_uuid4(doc) or blend_ref.live_binding(scene) is None:
-        return None
+    if ref is None or not blend_ref.is_uuid4(doc) or not blend_ref.is_bound(scene):
+        return None  # bound only by a verified view of this session (ruling 101): not through the store of Open asset's own folder
     return doc, ref["binding_id"]
 
 
@@ -92,16 +99,19 @@ def session_here(scene) -> bool:
     file load it started in. Every other Scene and file draws nothing of it."""
     session = _entry().SESSION
     if session.job is not None:
-        return owns(scene, session.job)
-    return session.origin is None or session.origin == (scene.session_uid, LOADS[0])
+        return session.job.scene_uid == scene.session_uid and owns(scene, session.job)
+    return session.origin == (scene.session_uid, LOADS[0])
+
+
+def busy_text(scene) -> str:
+    """Why a Run is refused while another is going: the Run buttons of other Blender Scenes and files look as they would without it."""
+    return "A run is already in progress" if session_here(scene) else "A run started elsewhere is still going."
 
 
 def legacy_scene(session):
     """The Blender Scene an old-style run started from, when no file has been loaded since; else None (the result goes nowhere)."""
     origin = session.origin
-    if origin is None:  # a session that was not started through start_run has no recorded place: the current Scene, as before
-        return bpy.context.scene
-    if origin[1] != LOADS[0]:
+    if origin is None or origin[1] != LOADS[0]:
         return None
     return next((s for s in bpy.data.scenes if s.session_uid == origin[0]), None)
 
@@ -112,12 +122,12 @@ def legacy_scene(session):
 def run_kind(scene, typed_scene: bool) -> str:
     """"job" for a Blender Scene bound to a store, "legacy" for one with nothing open. ValueError (English text) when a Run is not
     possible here: a bound Scene never takes the old path (ruling 94)."""
-    if blend_ref.live_binding(scene) is not None:
+    if blend_ref.is_bound(scene):
         if typed_scene:
             raise ValueError("This Blender Scene runs the scene that is open in it. Clear the Scene path in Run other files, "
                              "or use a Blender Scene that has nothing open.")
         return "job"
-    if len(scene.asrp_asset_objects) or blend_ref.parse_ref(scene) is not None:
+    if len(scene.asrp_asset_objects) or blend_ref.PROP_REF in scene.keys() or scene.asrp_asset_setup:  # any trace of an Open
         raise ValueError(asset.files_problem(scene) or "The scene open in this Blender Scene cannot be read. Press Open asset again.")
     return "legacy"
 
@@ -147,7 +157,7 @@ def seal(scene, motion, target: str) -> RunJob:
     """The job a Run of this Blender Scene fixes at its start. ValueError (English text) when the Scene cannot start one."""
     ref, live = blend_ref.parse_ref(scene), blend_ref.live_binding(scene)
     doc = scene.get(blend_ref.PROP_DOC)
-    if ref is None or live is None or not blend_ref.is_uuid4(doc):
+    if ref is None or live is None or not blend_ref.is_bound(scene) or not blend_ref.is_uuid4(doc):
         raise ValueError("The scene open in this Blender Scene cannot be read. Press Open asset again.")
     problem = shared_problem(scene)
     if problem:
@@ -158,9 +168,13 @@ def seal(scene, motion, target: str) -> RunJob:
     except OSError as exc:
         raise ValueError(f"The motion file cannot be read ({exc.strerror or type(exc).__name__}).") from exc
     path = bpy.data.filepath
-    return RunJob(job_id=str(uuid.uuid4()), document_id=doc, owner_file=os.path.realpath(path) if path else None,
-                  binding_id=ref["binding_id"], store_id=binding["store_id"], revision=binding["revision"],
-                  trajectory_sha256=hashlib.sha256(data).hexdigest(), target=target, store=str(store))
+    try:
+        return RunJob(job_id=str(uuid.uuid4()), document_id=doc, owner_file=os.path.realpath(path) if path else None,
+                      binding_id=ref["binding_id"], store_id=binding["store_id"], revision=binding["revision"],
+                      trajectory_sha256=hashlib.sha256(data).hexdigest(), target=target, store=str(store),
+                      scene_uid=scene.session_uid)
+    except (KeyError, TypeError) as exc:
+        raise ValueError("The scene open in this Blender Scene lacks what a run needs. Press Open asset again.") from exc
 
 
 def hand_over(job: RunJob, runs_dir) -> list[str]:
@@ -168,8 +182,8 @@ def hand_over(job: RunJob, runs_dir) -> list[str]:
     folder = Path(runs_dir) / "_jobs"
     folder.mkdir(parents=True, exist_ok=True)
     request = folder / f"{job.job_id}.json"
+    REQUESTS[job.job_id] = request  # registered before it is written: a write that fails half way is still cleaned up
     request.write_text(json.dumps(job.request(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    REQUESTS[job.job_id] = request
     return ["--store", job.store, "--expect-store-id", job.store_id, "--job", str(request)]
 
 
@@ -177,14 +191,18 @@ def forget_request(job: RunJob | None) -> None:
     """The child has ended (or never started): the request file the add-on wrote for it is not needed any more (ruling 100)."""
     request = REQUESTS.pop(job.job_id, None) if job is not None else None
     if request is not None:
-        try:
-            request.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _remove(request)
 
 
-def started(job: RunJob, scene) -> None:
-    """A new run of a binding: what was said about the last one is old news."""
+def _remove(request) -> None:
+    try:
+        request.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def started(scene) -> None:
+    """A run is tried in this Blender Scene: what was said about the last one is old news. A new Open does the same."""
     NOTES.pop(scene.session_uid, None)
 
 
@@ -263,71 +281,109 @@ def run_name(store, record: dict) -> str:
         return "?"
 
 
+def shows(scene, oid: str, sid: str, digest: str) -> bool:
+    """What is really playing on the bound instance, proven again (the check the highlight uses), is this job's result."""
+    playing = loading.verified_playing(scene, oid)
+    return playing is not None and playing[2].get("results_sha256") == digest and playing[2].get("surface_id") == sid
+
+
+def short(text: str, limit: int = 90) -> str:
+    """An error text as the panel quotes it: at most about three lines."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
 def deliver(scene, store, record: dict, follow: bool = False) -> bool:
     """The job's result onto the bound instance of its object: the attach is the delivery, one transaction. Only after it has
-    committed is the job received and the notice set; the follow-up (timeline, playback) is a note when it fails. True when a
-    result was attached (False: refused, said in the Run panel, nothing changed; or it was already playing)."""
+    committed is the job received and the notice set. When the attach raises after it committed, what is really playing decides
+    (ruling 104). The follow-up (timeline, playback) is a note when it fails. True when a result was put on the Scene (False:
+    refused, said in the Run panel, nothing changed; or it was already playing)."""
     job_id = record["request"]["job_id"]
     problem = shared_problem(scene)
     if problem:
         say(scene, refused=problem)
         return False
+    plan = err = None
     try:
         results = str(run_folder(store, record))
         manifest, digest = cache_binding.results_manifest(results)
         if digest != record["results_sha256"]:
             raise cache_binding.AttachRefused("These results are not the ones the job recorded")
         oid, sid, layer = loading.pick(manifest, None)
-        playing = loading.verified_playing(scene, oid)  # what is really playing on the bound instance, proven again
-        plan = None
-        if playing is None or playing[2].get("results_sha256") != digest or playing[2].get("surface_id") != sid:
-            with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
-                plan = cache_binding.attach(bpy.context, results, oid, sid, layer, read=(manifest, digest))
-    except Exception as exc:  # noqa: BLE001  the attach check changed nothing; the Scene stays as it was (ruling 75)
+        if not shows(scene, oid, sid, digest):
+            try:
+                with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
+                    plan = cache_binding.attach(bpy.context, results, oid, sid, layer, read=(manifest, digest))
+            except Exception as exc:  # noqa: BLE001
+                err = exc
+                if not shows(scene, oid, sid, digest):
+                    raise  # nothing of it is playing: the attach check changed nothing and the Scene stays as it was (ruling 75)
+    except Exception as exc:  # noqa: BLE001
         say(scene, refused=explain(exc))
         return False
     remember(scene, [job_id])
-    unsay(scene, "refused", "follow")
+    unsay(scene, "refused", "follow", "unconfirmed")
     status = manifest.get("status")  # the verdict is the delivered job's own, read from the manifest the attach has just read
     passed = status.get("plausibility_passed") if isinstance(status, dict) else None
     say(scene, received={"job_id": job_id, "results_sha256": digest, "passed": passed})
-    if plan is not None and follow:
+    if err is not None:
+        say(scene, follow=f"The attach ended with an error after it had finished: {explain(err)}")
+    elif plan is not None and follow:
         try:
             with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
-                asset.follow_up(bpy.context, plan)
+                started = asset.follow_up(bpy.context, plan, _entry().hide_object, _entry().show_entry)
+            if started is None:
+                say(scene, follow="Blender did not start the playback.")
         except Exception as exc:  # noqa: BLE001  the result is delivered; only its playback could not be set up
             say(scene, follow=explain(exc))
-    return plan is not None
+    return plan is not None or err is not None
+
+
+def count_waiting(scene, records, binding, key) -> None:
+    """Finished runs of this Scene's revision that it has not received: counted again from the listing in hand."""
+    taken = set(received(scene))
+    fresh = [r for r in records if finished(r, binding["store_id"], key[0], key[1]) and r["request"]["job_id"] not in taken
+             and r["request"].get("revision") == binding["revision"]]
+    if fresh:
+        say(scene, waiting=len(fresh))
+    else:
+        unsay(scene, "waiting")
 
 
 def child_ended(session) -> bool:
-    """The add-on's own child has ended (whatever its exit): the job it was started for is looked for in the listing, by its id, with
-    the values sealed at its start, and delivered only when the listing says it is complete and the Blender Scene still has that
-    document, binding and revision. True when a result was put on the Scene."""
+    """The add-on's own child has ended (its process is closed): the job it was started for is looked for in the listing, by its
+    id, with the values sealed at its start, and delivered only when the listing says it is complete and the Blender Scene that
+    sealed it still has that document, binding and revision. Then its request file goes. True when a result was put on the Scene."""
     job = session.job
-    scene = next((s for s in bpy.data.scenes if owns(s, job)), None)  # None: the file or document moved on; its own load takes it later
+    scene = next((s for s in bpy.data.scenes if s.session_uid == job.scene_uid and owns(s, job)), None)
     try:
-        records, bad = list_jobs(job.store, job.store_id, job.document_id, job.binding_id, job.owner_arg)
-    except Exception as exc:  # noqa: BLE001
-        if scene is not None:
-            say(scene, unlisted=explain(exc))
-        return False
-    if scene is None:
-        return False
-    unsay(scene, "unlisted")
-    if bad:
-        say(scene, unreadable=len(bad))
-    else:
-        unsay(scene, "unreadable")
-    mine = [r for r in records if r["request"].get("job_id") == job.job_id]
-    if not mine or not finished(mine[0], job.store_id, job.document_id, job.binding_id):
-        return False
-    if blend_ref.live_binding(scene)[0]["revision"] != job.revision or mine[0]["request"].get("revision") != job.revision:
-        say(scene, other=[run_name(job.store, mine[0])])  # the Scene moved to another revision: opened by hand, never claimed
-        return False
-    if job.job_id in received(scene):
-        return False
-    return deliver(scene, job.store, mine[0], follow=job.target == "asset")
+        try:
+            records, bad = list_jobs(job.store, job.store_id, job.document_id, job.binding_id, job.owner_arg)
+        except Exception:  # noqa: BLE001  a failing, hanging or unreadable listing is told only for a process that ended well
+            records, bad = None, set()
+        if scene is None:  # the file or document moved on: its own load takes the result later
+            return False
+        mine = next((r for r in records or [] if r["request"].get("job_id") == job.job_id), None)
+        if mine is None or not finished(mine, job.store_id, job.document_id, job.binding_id):
+            if session.state == "complete":
+                say(scene, unconfirmed=True)
+            return False
+        unsay(scene, "unconfirmed", "unlisted")
+        if bad:
+            say(scene, unreadable=len(bad))
+        else:
+            unsay(scene, "unreadable")
+        binding = blend_ref.live_binding(scene)[0]
+        if binding["revision"] != job.revision or mine["request"].get("revision") != job.revision:
+            say(scene, other=[run_name(job.store, mine)])  # the Scene moved to another revision: opened by hand, never claimed
+            return False
+        if job.job_id in received(scene):
+            return False
+        delivered = deliver(scene, job.store, mine, follow=job.target == "asset")
+        count_waiting(scene, records, binding, (job.document_id, job.binding_id))
+        return delivered
+    finally:
+        forget_request(job)
 
 
 def collect(scene) -> None:
@@ -380,23 +436,40 @@ def shown_digest(scene):
     return sel.get("results_sha256") if sel else None
 
 
+def received_shown(scene) -> bool:
+    got = (NOTES.get(scene.session_uid) or {}).get("received")
+    return bool(got) and shown_digest(scene) == got["results_sha256"]
+
+
+def diagnostic(scene) -> str:
+    """The process's own diagnostic of a job that was received although its process ended badly (killed after its results were
+    committed): not the Run panel's business, Checks says it."""
+    session = _entry().SESSION
+    if session.job is not None and session.state in ("failed", "cancelled") and session_here(scene) and received_shown(scene):
+        return session.error
+    return ""
+
+
 def draw_notice(context, layout, scene) -> None:
     notes = NOTES.get(scene.session_uid)
     if not notes:
         return
     wrapped = _entry().wrapped
-    got = notes.get("received")
-    if got and shown_digest(scene) == got["results_sha256"]:
+    if received_shown(scene):
+        got = notes["received"]
         wrapped(context, layout, "Complete", "CHECKMARK")
         wrapped(context, layout, "The result was received here.", small=True)
         if got.get("passed") is False:
             wrapped(context, layout, "A plausibility check failed (see Checks below). The results are loaded.", "ERROR", alert=True)
     if notes.get("follow"):
         wrapped(context, layout, "The playback could not be set up.", "INFO")
-        wrapped(context, layout, notes["follow"], small=True)
+        wrapped(context, layout, short(notes["follow"]), small=True)
     if notes.get("refused"):
         wrapped(context, layout, "The run's result was not loaded.", "ERROR", alert=True)
-        wrapped(context, layout, notes["refused"], alert=True, small=True)
+        wrapped(context, layout, short(notes["refused"]), alert=True, small=True)
+    if notes.get("unconfirmed"):
+        wrapped(context, layout, "The run ended. Its result could not be confirmed.", "ERROR", alert=True)
+        wrapped(context, layout, "Open this file again.", small=True)
     if notes.get("waiting"):
         wrapped(context, layout, f"{notes['waiting']} finished runs wait.", "INFO")
         wrapped(context, layout, "Load run folder opens one.", small=True)
@@ -404,9 +477,11 @@ def draw_notice(context, layout, scene) -> None:
         wrapped(context, layout, "A run of another revision ended.", "INFO")
         for name in notes["other"][:3]:
             wrapped(context, layout, name, small=True)
+        if len(notes["other"]) > 3:
+            wrapped(context, layout, f"and {len(notes['other']) - 3} more", small=True)
         wrapped(context, layout, "Load run folder opens it.", small=True)
     if notes.get("unreadable"):
         wrapped(context, layout, f"{notes['unreadable']} job records could not be read.", "ERROR", alert=True)
     if notes.get("unlisted"):
         wrapped(context, layout, "The runs of this file could not be checked.", "ERROR", alert=True)
-        wrapped(context, layout, notes["unlisted"], alert=True, small=True)
+        wrapped(context, layout, short(notes["unlisted"]), alert=True, small=True)
