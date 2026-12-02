@@ -11,8 +11,8 @@ abstract: |
   problem, Blender provides the interface and playback, and a standalone core program handles motion conversion,
   solver calls and skinning. On the tested inputs, the jaw angle and the landmark skinning reproduce the reference
   within acceptance tolerances of 0.01 degrees and 0.01 mm. The training interface reproduces 145 saved results with
-  a maximum vertex difference of 0.000007 mm. The prototype passes the applicable plausibility checks in the reported
-  cases. At frame 36 of the neutral-to-AA motion, the physics layer of the lattice configuration lies at a mean
+  a maximum vertex difference of 0.000007 mm. The lattice configuration passes the applicable plausibility checks in the
+  reported cases; on the fine mesh a few tetrahedra at the mouth corners exceed the volume-ratio bound. At frame 36 of the neutral-to-AA motion, the physics layer of the lattice configuration lies at a mean
   distance of 1.88 mm and a maximum of 5.12 mm from the corresponding lip vertices of Ziva's full-face scene, reported
   as a quantitative reference between the two systems. The upper lip responds very differently on the lattice and
   the fine mesh. The reference data were recovered in a single session on the lab machine while the Ziva licence was
@@ -142,7 +142,7 @@ On import, one scene unit is converted to 0.962 mm, and Y-up is converted to Z-u
 
 The lab's lips are a single surface (10,240 vertices, 20,480 triangles), whereas finite elements need a volume mesh; moreover, 266 triangles of this surface pass through the surface itself, mostly inside the two mouth corners, and TetGen [@si2015tetgen] refuses such input outright. We prepared two tetrahedral meshes, both available:
 
-- **Fine mesh**: generated with fTetWild [@hu2020ftetwild], about 26,700 tetrahedra, conforming to the surface; the upper and lower lips are separated along the mouth slit and can move independently;
+- **Fine mesh**: generated with fTetWild [@hu2020ftetwild], about 26,700 tetrahedra, conforming to the surface; the upper and lower lips are separated along the mouth slit and can move independently (except at the very ends of the mouth corners, where the two sheets of the lab's surface lie closer than an element and are joined; see section [@sec:results]);
 - **Lattice**: space is divided into axis-aligned cubes, each split into 6 tetrahedra [@kuhn1960some], with an edge length of 25.368 mm converted from Ziva's own tetrahedron size, giving 126 tetrahedra. The upper and lower lips form one piece in the lattice, and in our measurements it computes faster than the fine mesh.
 
 fTetWild gives different results for the same input on each run, so both meshes are generated once, explicitly, committed to the repository and hash-checked when read; they are never regenerated at run time. The lab's detailed lip surface does not take part in the computation directly: it is embedded in the tetrahedral mesh by barycentric coordinates and moves with the tetrahedra.
@@ -191,7 +191,7 @@ Because FEBio and Ziva differ in tetrahedral mesh, constitutive model, time inte
 | Layer | What is checked | Result |
 |---|---|---|
 | 1 Non-physical stages | Motion conversion, landmark skinning and the training interface, each against its own acceptance tolerance | The tested motion and skinning comparisons pass. The training interface reproduces 145 saved results, maximum vertex difference 0.000007 mm |
-| 2 Plausibility of the prototype | Status of the five checks per case; folded faces and short edges reported next to Ziva's | The lattice configuration (panel default) passes four, the hard-attachment check does not apply; the fine-mesh configuration passes all five. Surface-quality metrics are a reference only |
+| 2 Plausibility of the prototype | Status of the five checks per case; folded faces and short edges reported next to Ziva's | The lattice configuration (panel default) passes four, the hard-attachment check does not apply; the fine-mesh configuration passes four and fails the tetrahedron check (volume ratio out of bounds at the mouth corners). Surface-quality metrics are a reference only |
 | 3 Review for research use | Lab researchers judge from the prototype runs and the quantitative comparison whether it suits their further research | Pending |
 
 ![Three-layer validation based on error isolation. Layer 1 isolates motion-driving and skinning differences to the physics layer; layer 2 confirms physical plausibility; the per-vertex distance to Ziva is a quantitative reference, and the lab researchers' review is pending.](figures/fig4_validation.svg){#fig:validation}
@@ -207,7 +207,9 @@ Once this layer passes, the error introduced by the tested non-physical stages i
 
 ## Layer 2: plausibility of the prototype
 
-The five plausibility checks ask whether the whole motion was computed, whether hard-attached points follow the bone, whether spring anchors follow the rigid body, whether gravity pulls downward, and whether any tetrahedron is inverted. We also report folded faces and too-short edges on the display surface next to Ziva's own counts: Ziva's physics layer has no folded faces and its final shape has at most 4, so folded faces are a reference only, not a pass line.
+The five plausibility checks ask whether the whole motion was computed, whether hard-attached points follow the bone, whether spring anchors follow the rigid body, whether gravity pulls downward, and whether the tetrahedra stay valid (none inverted, and every tetrahedron's volume within 0.5 to 2 times its rest volume in every frame). We also report folded faces and too-short edges on the display surface next to Ziva's own counts: Ziva's physics layer has no folded faces and its final shape has at most 4, so folded faces are a reference only, not a pass line.
+
+The fine mesh fails the tetrahedron check. The maximum volume ratio is 3.987 (frame 37) under neutral to AA and 5.017 under the 12-degree jaw opening; the lattice stays between 0.880 and 1.716 and passes. We traced the cause: at both mouth corners the two sheets of the lab's lip surface lie against each other with a gap thinner than a tetrahedron, and the fine mesh joins them; when the mouth opens, the displacement difference between the lips concentrates on 7 tiny tetrahedra at the very end of the opening (7 of 26,721), stretching them to nearly four times their volume. We did not relax the bound: an element whose volume has grown fourfold cannot be trusted and should be reported. How much these elements affect the surface shape and the distances to Ziva has not yet been measured.
 
 ## Quantitative comparison with Ziva
 
@@ -244,7 +246,7 @@ The table gives physics-layer distances. For the final shape the three statistic
 | Jaw drive | Per-frame angle difference below 0.01 degrees; relative transform and pivot aligned | Pass (measured maximum 6.5×10⁻¹⁴ degrees). Sign flip, wrong frame, hold returning to neutral and pivot offset are all caught |
 | Landmark skinning | Per-frame maximum vertex difference below 0.01 mm | Both Ziva scenes pass, maximum 0.000016 mm; shifted columns (11.9 mm) and wrong frame (1.5 mm) are caught |
 | Training interface | Maximum vertex difference below 0.0001 mm | All 145 pass, maximum 0.000007 mm; shifted columns (≥ 74 mm) and the settled shape as base (1.22 / 5.39 mm) are caught |
-| Applicable plausibility checks | Motion completed, hard attachments follow, spring anchors follow, gravity settling, valid tetrahedra | Fine mesh passes all five; lattice passes four, hard attachment not applicable; the flipped-gravity control is caught by the gravity-settling check |
+| Applicable plausibility checks | Motion completed, hard attachments follow, spring anchors follow, gravity settling, valid tetrahedra | Lattice passes four (volume ratio 0.880–1.716), hard attachment not applicable; fine mesh passes four and fails valid tetrahedra (maximum volume ratio 3.987 for neutral to AA, 5.017 for the 12-degree opening); the flipped-gravity control is caught by the gravity-settling check |
 
 Detailed records of the checks and controls are in [T-31](../archive/tasks/T-31.md), [T-34](../archive/tasks/T-34.md) and the [validation specification](../07-validation.md).
 
@@ -277,7 +279,7 @@ FEBio used 4 threads on a Windows 11 development machine with 16 logical process
 
 **Towards the whole face.** The prototype has only one tissue, the lips, but the capabilities a whole face requires have been verified on synthetic models that contain no lab data. In four block tests, three ways of attaching soft tissue to soft tissue agree with theory within 1%; ANS shell skin agrees with theory (EAS shells crash on restart, so we chose ANS); fibre shortening matches the hand calculation; and restarting from a saved state shows zero difference at the joint. Combined, the synthetic model scales from 2 tissues to 8 tissues plus skin (up to 9,814 nodes and 41,472 tetrahedra); in 33 cases a full run and a restarted run agree frame by frame (within 10⁻¹⁰ mm), and 1 and 4 threads give identical results. Two controls designed to fail (an EAS shell restart and direct-chain springs across 41 tissues) fail as expected. The computation time and memory for 41 tissues and the whole face are so far only extrapolated.
 
-**Limitations.** This paper treats only one soft tissue, the lips; there is no contact; the mean gravity sag at frame 14 (lattice 0.059 mm, fine mesh 0.122 mm) is 2.4–5 times smaller than Ziva's full-face reference (0.293 mm), and the gap is larger against the lips-only Ziva run; the candidate causes, solver scale and modelling scope, have not been resolved; the head shake has not converged in time step; and the constitutive models differ, StVK in Ziva and neo-Hookean in ours [@bonet2008nonlinear].
+**Limitations.** This paper treats only one soft tissue, the lips; there is no contact; the mean gravity sag at frame 14 (lattice 0.059 mm, fine mesh 0.122 mm) is 2.4–5 times smaller than Ziva's full-face reference (0.293 mm), and the gap is larger against the lips-only Ziva run; the candidate causes, solver scale and modelling scope, have not been resolved; on the fine mesh 7 tetrahedra at the mouth corners exceed the volume-ratio bound, with an effect not yet measured, and fixing them depends on how the lab treats the overlapping lips at the corners and on Ziva's own tetrahedral mesh; the head shake has not converged in time step; and the constitutive models differ, StVK in Ziva and neo-Hookean in ours [@bonet2008nonlinear].
 
 **Research use.** The current evidence covers end-to-end runs of the tested single-lip scene, tolerance-based verification of the named non-physical stages, and a quantitative comparison with Ziva. Ziva provides a reference for comparing the two systems. Whether the prototype suits further research still requires review by the lab researchers.
 
@@ -285,7 +287,7 @@ FEBio used 4 threads on a Windows 11 development machine with 16 logical process
 
 <!-- SAR: result. Outline: outline.md section 2.7. -->
 
-In the tested single-lip scene, keeping the lab's existing controller and motion files, we ran the complete pipeline from motion input through the FEBio solve to playback in Blender. Motion conversion, landmark skinning and the training interface meet their acceptance tolerances on the tested inputs, and the reported runs pass the applicable plausibility checks. The per-vertex distance to Ziva gives a quantitative reference for comparing the two implementations, and the lattice and fine-mesh configurations show different upper-lip responses. The lab researchers' review of whether the prototype suits their further research is still pending. Future work on the system includes several soft tissues, skin and continuing frame by frame; a new architecture designed for this is being implemented. It organises the computation around four fixed boundaries (scene, build, segment and result), supports restarting and branching from a given state, and provides a query package that can be called directly from the training environment.
+In the tested single-lip scene, keeping the lab's existing controller and motion files, we ran the complete pipeline from motion input through the FEBio solve to playback in Blender. Motion conversion, landmark skinning and the training interface meet their acceptance tolerances on the tested inputs, the lattice runs pass the applicable plausibility checks, and on the fine mesh a few tetrahedra at the mouth corners exceed the volume-ratio bound. The per-vertex distance to Ziva gives a quantitative reference for comparing the two implementations, and the lattice and fine-mesh configurations show different upper-lip responses. The lab researchers' review of whether the prototype suits their further research is still pending. Future work on the system includes several soft tissues, skin and continuing frame by frame; a new architecture designed for this is being implemented. It organises the computation around four fixed boundaries (scene, build, segment and result), supports restarting and branching from a given state, and provides a query package that can be called directly from the training environment.
 
 # Software and Data Availability {#sec:availability}
 
