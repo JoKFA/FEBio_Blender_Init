@@ -524,7 +524,7 @@ def commit(context, plan: Plan) -> None:
         for bone, transforms in plan.bones:
             asset.key_bone(bone, transforms, plan.want["frames"])
         for bone in plan.idle:  # a bone this result does not move keeps nothing of the previous result
-            scene_view.clear_motion(bone)
+            asset.clear_motion(bone)
         scene.asrp_asset_run = scene.asrp_asset_layer = ""  # the old Load path's result is not on this mesh any more
         scene.render.fps, scene.render.fps_base = plan.fps, plan.fps_base
         scene.frame_start, scene.frame_end = plan.first, plan.last
