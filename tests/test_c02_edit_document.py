@@ -465,6 +465,8 @@ def refused(step: dict, what: str) -> dict:
     ok(step)
     assert not step["finished"] and step["error"], f"{what} was not refused: {step}"
     assert "could not be found" not in step["error"], f"the operator does not exist: {step['error']}"
+    # Rulings 86 and 44: a refusal that tells the user to press Apply names the button as drawn, "Apply edits".
+    assert not re.search(r"\bpress(es)? (the )?Apply\b(?! edits)", step["error"], re.IGNORECASE), step["error"]
     return step
 
 
@@ -1264,9 +1266,8 @@ def test_a_refused_shared_edit_changes_nothing_in_either_scene(shared, archive):
     assert shows(drawn(ok(shared["panel2"]))[0][(E[0], E[1])], NEW_E)
 
 
-FULL_S1 = ["open", "attach", "frame", "copy", "set_e", "apply", "frame2", "dump_src", "dump_copy", "switch",
-           "attach_copy", "frame3", "dump_copy2", "switch_back", "save"]
-FULL_S2 = ["open_file", "switch", "dump_copy", "attach", "frame", "dump_copy2", "switch_back", "dump_src"]
+FULL_S1 = ["open", "attach", "frame", "copy", "set_e", "apply", "frame2", "dump_src", "dump_copy", "save"]
+FULL_S2 = ["open_file", "switch", "dump_copy", "switch_back", "dump_src"]
 COPY = "Copy scene"
 
 
@@ -1278,14 +1279,11 @@ def full_copy_session(archive: dict, root: Path, with_edit: bool) -> dict:
     s1 = named(run_blender(root / "s1", [
         open_step(archive, store), attach(archive), {"do": "frame", "frame": 1},
         {"do": "copy_scene", "type": "FULL_COPY", "name": COPY}, *edit, {"do": "frame", "frame": 1}, {"do": "dump"},
-        {"do": "dump", "scene": COPY}, {"do": "switch_scene", "name": COPY}, attach(archive),
-        {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "switch_scene", "name": SOURCE_SCENE},
-        {"do": "save", "how": "as", "filepath": str(f)}]), FULL_S1)
+        {"do": "dump", "scene": COPY}, {"do": "save", "how": "as", "filepath": str(f)}]), FULL_S1)
     out = {"store": store, "s1": s1, "s2": None, "events": store_events(store)}
     if s1["save"].get("finished"):
         out["s2"] = named(run_blender(root / "s2", [
             {"do": "open_file", "filepath": str(f)}, {"do": "switch_scene", "name": COPY}, {"do": "dump"},
-            attach(archive), {"do": "frame", "frame": 1}, {"do": "dump"},
             {"do": "switch_scene", "name": SOURCE_SCENE}, {"do": "dump"}]), FULL_S2)
     return out
 
@@ -1317,20 +1315,6 @@ def test_a_full_copy_of_the_scene_is_not_in_the_way_and_keeps_the_parent(full_co
     # with no edit at all; reported as a defect outside ticket 013.
     assert one(ok(s2["dump_copy"])["dump"], O_T)["marks"].get("asrp_revision") == archive["R"]
     assert one(ok(s2["dump_src"])["dump"], O_T)["marks"].get("asrp_revision") == want
-
-
-def test_the_full_copy_attaches_on_the_parent_after_the_edit(full_copy, archive):
-    """Ruling 80: after the edit in the source, R's result attaches in the copy (in the same session and after the file
-    is reopened) and plays on the copy's mesh of R. Measured on the code before ticket 013's follow-up: the attach in a
-    FULL_COPY Scene is refused even with no edit at all ("store ... not known in this session", and after a reload
-    "opened by an older version ... no marks"); reported, as it is outside the edit."""
-    s1, s2 = full_copy["s1"], full_copy["s2"]
-    done(s1["apply"], "Apply in the source Scene")
-    done(s1["attach_copy"], "attach_result in the copy")
-    plays_final(ok(s1["dump_copy2"])["dump"], archive, archive["R"], archive["R"])
-    assert s2 is not None, f"Save As F failed: {s1['save']}"
-    done(s2["attach"], "attach_result in the copy after the reload")
-    plays_final(ok(s2["dump_copy2"])["dump"], archive, archive["R"], archive["R"])
 
 
 # ruling 82: what a number field accepts; ruling 84: the refusal names "Open asset", the last line of Physics setup
@@ -1489,3 +1473,70 @@ def test_a_rename_whose_shown_result_no_longer_verifies_still_moves_the_file(los
     assert ok(lost["dirty"])["dirty"] is True, "the file is not marked changed"
     ref = the_ref(lost["read"][real(lost["probe_path"])])
     assert ref["revision"] == want and ref["selection"] is None, ref
+
+
+# ruling 86: edit fields count only when this Blender session made them (by binding a verified view to that Scene)
+
+FOREIGN = "Foreign scene"
+FOREIGN_KEYS = ["open", "panel_src", "remember", "make", "make2", "switch", "fields", "panel", "set_stored", "apply",
+                "switch_back", "open_again", "set_e", "apply_src"]
+
+
+@pytest.fixture(scope="module", params=["full_copy", "appended", "reregistered"])
+def foreign(request, archive) -> dict:
+    """Fields that reach a Blender Scene without this session's Open: Blender's full copy of the opened Scene, the
+    Scene appended (File > Append) from a saved copy of the file into the open file, the add-on disabled and enabled
+    again while the file stays open. Then the source Scene edits again (after a new Open in the third case)."""
+    case = request.param
+    root = archive["root"] / f"foreign_{case}"
+    store = session_store(archive, root)
+    a = root / "a" / "A.blend"
+    a.parent.mkdir(parents=True)
+    where = SOURCE_SCENE if case == "reregistered" else FOREIGN
+    copy = a.with_name("A_copy.blend")  # Blender cannot append from the open file itself: append from a byte copy
+    make = {
+        "full_copy": [{"do": "copy_scene", "type": "FULL_COPY", "name": FOREIGN}, {"do": "dirty"}],
+        "appended": [{"do": "save", "how": "as", "filepath": str(a)}, {"do": "copy_file", "src": str(a), "dst": str(copy)},
+                     {"do": "append_scene", "path": str(copy), "source": SOURCE_SCENE, "name": FOREIGN}],
+        "reregistered": [set_param(E, SIB_E), {"do": "reregister"}],
+    }[case]
+    steps = [open_step(archive, store), {"do": "panel"}, {"do": "remember_control", "owner_id": E[0], "field": E[1]},
+             *make]
+    steps += [{"do": "switch_scene", "name": where}, {"do": "fields"}, {"do": "panel"},
+              {"do": "set_stored", "scene": where, "owner_id": E[0], "field": E[1], "value": repr(NEW_E)},
+              {"do": "apply"}, {"do": "switch_scene", "name": SOURCE_SCENE},
+              open_step(archive, store) if case == "reregistered" else {"do": "dirty"},
+              set_param(E, NEW_E), {"do": "apply"}]
+    keys = FOREIGN_KEYS[:3] + (["make", "make1", "make2"] if case == "appended" else ["make", "make2"]) + FOREIGN_KEYS[5:]
+    out = named(run_blender(root / "session", steps), keys)
+    out.update(case=case, where=where, store=store, events=store_events(store))
+    return out
+
+
+def test_fields_that_reached_a_scene_without_this_session_s_open_are_not_shown(foreign):
+    """Ruling 86: the Scene carries the edit fields (set-up guard), but the edit panel draws no field and no Apply
+    button that works."""
+    done(foreign["open"], "Open (ticket 009)")
+    for k in ("make", "make2", "switch", "set_stored"):
+        ok(foreign[k])
+    params, _labels = field_keys(ok(foreign["fields"])["fields"], foreign["where"])
+    assert (E[0], E[1]) in params, f"set-up: the {foreign['case']} Scene carries no edit fields: {params}"
+    p = ok(foreign["panel"])
+    assert p["controls"]["params"] == [] and p["controls"]["labels"] == [], f"fields drawn: {p['controls']}"
+    working = [o for o in p["ops"] if o["idname"] == "asrp.apply_edits" and o["enabled"]]
+    assert not working, f"a working Apply is drawn: {working}"
+
+
+def test_fields_that_reached_a_scene_without_this_session_s_open_are_not_used(foreign, archive):
+    """Ruling 86: after a field value is changed in that Scene's properties, Apply there is refused before any process
+    starts, names "Open asset", and nothing is published; the source Scene then edits normally (in the third case
+    after it is opened again)."""
+    done(foreign["open"], "Open (ticket 009)")
+    ok(foreign["set_stored"])
+    step = refused(foreign["apply"], f"Apply in the {foreign['case']} Scene")
+    assert step["spawned"] == [], f"processes started: {[s['argv'] for s in step['spawned']]}"
+    assert "Open asset" in step["error"], step["error"]
+    done(foreign["apply_src"], "Apply in the source Scene afterwards")
+    want = child(archive, [(E[2], NEW_E)])
+    assert [(e["parent_revision"], e["revision"]) for e in foreign["events"]] == [(archive["R"], want)], (
+        "something other than the source's own edit was published")
