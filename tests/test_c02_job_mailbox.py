@@ -1196,3 +1196,84 @@ def test_C02_the_diagnostic_of_a_job_that_failed_before_its_run_folder_names_no_
     for spelling in {root, root.replace("\\", "/"), str(s["tmp"]), str(s["tmp"]).replace("\\", "/")}:
         assert spelling.lower() not in diag.lower(), diag
     assert not re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]", diag), diag
+
+
+# --- two checks the verifier found unwatched ---------------------------------------------------------------------
+
+
+def _append_newline_to_archived_motion(run_dir: Path) -> None:
+    """The archived trajectory changed (a newline appended, still the same valid trajectory) and its record in the
+    run folder's provenance.json updated, so the run folder agrees with itself but not with the job's request."""
+    traj = run_dir / "trajectory.json"
+    data = traj.read_bytes() + b"\n"
+    traj.write_bytes(data)
+    prov = strict_loads((run_dir / "provenance.json").read_bytes())
+    assert "trajectory.json" in prov["inputs"], sorted(prov["inputs"])
+    prov["inputs"]["trajectory.json"] = {"sha256": sha(data), "bytes": len(data)}
+    (run_dir / "provenance.json").write_bytes((json.dumps(prov, indent=2) + "\n").encode("utf-8"))
+
+
+ARCHIVED_MOTION = {"untouched": None, "changed_and_reprovenanced": _append_newline_to_archived_motion}
+
+
+@pytest.mark.parametrize("case", sorted(ARCHIVED_MOTION))
+def test_C02_a_job_completes_only_when_its_archived_trajectory_is_the_one_it_asked_for(tmp_path, case):
+    """Spec 7: the archived trajectory must be the request's trajectory_sha256, not only agree with the run folder's
+    own provenance. Held at results_pending (report and final provenance on disk, results.json not yet)."""
+    need_febio()
+    store = tmp_path / "store 轨迹"
+    u, r, _ = write_store(store)
+    motion = tmp_path / "motion" / "trajectory.json"
+    motion.parent.mkdir()
+    shutil.copyfile(S1 / "trajectory.json", motion)
+    doc, bind = str(uuid.uuid4()), str(uuid.uuid4())
+    req = make_request(str(uuid.uuid4()), doc, bind, None, u, r, motion)
+    req_path = write_request(tmp_path / "request.json", req)
+    change = ARCHIVED_MOTION[case]
+    h = Held(job_args(r, motion, store, u, req_path, tmp_path / "runs"), "results_pending", tmp_path)
+    try:
+        run_dir = Path(h.report()["path"]).resolve()
+        assert not (run_dir / RESULTS).exists()
+        if change is not None:
+            change(run_dir)
+            # the run folder's own reader accepts the changed folder: only the request can tell
+            from asrp_core import legacy_results
+            read = legacy_results.read_run_folder(run_dir, allow_binding=True)
+            got = {f["path"]: f["sha256"] for f in read.manifest["evidence"]}["trajectory.json"]
+            assert got == sha((run_dir / "trajectory.json").read_bytes()) != req["trajectory_sha256"]
+        proc = h.release()
+    finally:
+        h.close()
+    shown = by_id(listed(jobs_list(store, u, doc, bind, None, tmp_path)))[req["job_id"]]
+    if change is None:
+        assert proc.returncode == 0 and "run COMPLETE" in proc.stdout, said(proc)
+        check_complete(shown, req, store, u, r)
+        return
+    assert proc.returncode != 0 and "run COMPLETE" not in proc.stdout, said(proc)
+    assert not (run_dir / RESULTS).exists(), "a results.json for this job was handed out"
+    for p in tmp_path.rglob(RESULTS):  # nor anywhere else under this test's folder
+        jb = p.parent / JOB_BINDING
+        assert not jb.is_file() or strict_loads(jb.read_bytes())["job_id"] != req["job_id"], p
+    assert shown["status"] != "complete" and shown["results_sha256"] is None, shown
+    assert read_record(store, req["job_id"])["status"] != "complete"
+
+
+def test_C02_a_record_under_another_job_ids_file_name_is_not_a_second_job(jobs, tmp_path):
+    """Spec 7: S/jobs/<job_id>.json holds that job only. A good complete record copied unchanged under another
+    UUIDv4 file name is named in `unreadable`; the job it describes is listed once."""
+    w = jobs
+    w.need("j1")
+    w.need("j4")
+    w.need("j5")
+    store = _copy_world(w, tmp_path)
+    expected = [read_record(store, w["ids"][n]) for n in ("j4", "j5", "j1")]
+    check_complete(expected[2], w["req"]["j1"], store, w["U"], w["R"])
+    copy_id = uuid4_starting("a")  # sorts between j5 (8...) and j1 (f...)
+    shutil.copyfile(job_record_path(store, w["ids"]["j1"]), job_record_path(store, copy_id))
+    assert read_record(store, copy_id)["request"]["job_id"] == w["ids"]["j1"]
+    before = tree(store)
+    got, bad = answer(lst(w, "A", store=store, cwd=tmp_path))
+    assert [x["request"]["job_id"] for x in got].count(w["ids"]["j1"]) == 1, got
+    assert got == expected, got
+    assert bad == [copy_id], bad
+    assert tree(store) == before
