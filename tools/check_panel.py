@@ -852,7 +852,7 @@ def case_file_load_mid_run(box, runs, tmp):
     objects_a = sorted(o.name for o in bpy.context.scene.objects)
     pick("head_shake.json")
     if SESSION.state == "complete":
-        time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - SESSION.ended_at)))
+        time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - max(SESSION.ended_at, asrp_blender.LOADED_AT[0]))))
     assert bpy.ops.asrp.run_motion() == {"FINISHED"} and SESSION.state == "running"
     wait_for_folder()
     run_a = SESSION.run_dir
@@ -898,7 +898,7 @@ def case_file_load_mid_run(box, runs, tmp):
     try:
         pick("jaw_open_12deg.json")
         if SESSION.state == "complete":
-            time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - SESSION.ended_at)))
+            time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - max(SESSION.ended_at, asrp_blender.LOADED_AT[0]))))
         try:
             started = bpy.ops.asrp.run_motion() == {"FINISHED"} and SESSION.state == "running"
         except RuntimeError as exc:
@@ -921,7 +921,7 @@ def case_file_load_mid_run(box, runs, tmp):
         # Ruling 104: a playback that Blender cancels is a note, the delivery stands
         bpy.ops.screen.animation_play = lambda *_a, **_k: {"CANCELLED"}
         if SESSION.state == "complete":
-            time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - SESSION.ended_at)))
+            time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - max(SESSION.ended_at, asrp_blender.LOADED_AT[0]))))
         pick("head_shake.json")
         assert bpy.ops.asrp.run_motion() == {"FINISHED"} and SESSION.state == "running"
         wait_for_folder()
