@@ -23,6 +23,7 @@ from . import (
     session,
 )
 from .attach_panel import ASRP_OT_attach_result, ASRP_PT_results_source
+from .blend_ref import ASRP_PT_file_reference  # noqa: F401  the panel is found by name in this module
 from .scene_edits import ASRP_PT_edit  # noqa: F401  the panel is found by name in this module
 from .session import (
     ENDED,
