@@ -1,5 +1,6 @@
 import argparse
 import json
+import sys
 from dataclasses import asdict
 
 from asrp_core import __version__, febio
@@ -340,7 +341,12 @@ def cmd_list_motions(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="asrp")
+    from asrp_core.cli_common import JsonArgumentParser
+
+    argv = sys.argv[1:] if argv is None else argv
+    group = argv[:1]
+    parser_class = JsonArgumentParser if group in (["scene"], ["results"]) else argparse.ArgumentParser
+    parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -419,6 +425,15 @@ def main(argv: list[str] | None = None) -> int:
                                       "to the artist's target pose; without it that number is reported as not available")
     cmp.set_defaults(func=cmd_compare)
 
+    # a scene or results call loads only its own group; every other call (and --help) lists both
+    if group != ["results"]:
+        from asrp_core.scene_cli import add_scene_commands
+
+        add_scene_commands(sub)
+    if group != ["scene"]:
+        from asrp_core.results_cli import add_results_commands
+
+        add_results_commands(sub)
     args = parser.parse_args(argv)
     return args.func(args)
 

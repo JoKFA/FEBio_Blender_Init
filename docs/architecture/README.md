@@ -95,7 +95,7 @@
 
 | 任务卡 | 新增命令 |
 |---|---|
-| [T-44](../tasks/T-44.md) | `asrp scene inspect <rev> --store <dir>` · `asrp scene edit <rev> --store <dir> --patch <json>` · `asrp results inspect <results.json>` · `asrp results export-playback <results.json> --object <id> --surface <id> --layer <name> --out <dir>` |
+| [T-44](../tasks/T-44.md) | `asrp scene import-v1 <文件夹或 scene.json> --store <dir>` · `asrp scene inspect <rev> --store <dir>` · `asrp scene edit <rev> --store <dir> --patch <file>` · `asrp run <rev> <trajectory.json> --store <dir>` · `asrp results inspect <results.json 或旧运行文件夹>` · `asrp results export-playback <results.json 或旧运行文件夹> --object <id> --surface <id> --layer <name> --out <dir>` · `asrp jobs list --store <dir> …`（前三条和最后一条的由来见卡片“设计补充”） |
 | [T-45](../tasks/T-45.md) | `asrp import-bundle <bundle> --store <dir>` · `asrp scene inspect <rev> --store <dir> --edge <id>` |
 | [T-46](../tasks/T-46.md) | `asrp build <rev> --store <dir> --profile <profile> --out <dir>` · 临时对比选项 `asrp run <scene> <motion> --candidate-build`（T-47 切换后移除） |
 | [T-47](../tasks/T-47.md) | `asrp session create <rev> --store <dir> --profile <profile> --out <dir>` · `asrp session advance <session> --parent <state> --segment <file>` |
