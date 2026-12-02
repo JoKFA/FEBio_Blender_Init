@@ -227,6 +227,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"ERROR  {message}")
         return 2
 
+    if not (args.store is not None or args.expect_store_id is not None or args.job is not None):
+        # the plain form refuses exactly as it did before the store form existed
+        if args.scene or args.trajectory:
+            if args.feb or not (args.scene and args.trajectory):
+                return usage("Give either <scene.json> <trajectory.json>, or --feb <existing .feb>.")
+        elif not args.feb:
+            return usage("Give <scene.json> <trajectory.json>, or --feb <existing .feb>.")
     if (args.feb is not None
             and any(value is not None for value in (args.scene, args.trajectory, args.store, args.expect_store_id,
                                                     args.job))):
@@ -270,7 +277,7 @@ def surface_text(h: dict) -> str:
 def run_scene(args: argparse.Namespace, show) -> int:
     from pathlib import Path
 
-    from asrp_core import jobs, results, run, run_revision, simulate
+    from asrp_core import jobs, results, run, run_revision, scene, simulate
     from asrp_core.cli_common import error_exit
     from asrp_core.doctor import febio_exe
     from asrp_core.revision_store import RevisionError
@@ -314,6 +321,12 @@ def run_scene(args: argparse.Namespace, show) -> int:
     except RevisionError as exc:
         if store is not None:
             return fail_job(exc)
+        try:  # the old wording of a scene or trajectory that cannot be read, when the checker still names it
+            errors = scene.check(Path(args.scene), Path(args.trajectory)).errors
+        except (OSError, ValueError):
+            errors = []
+        if errors:
+            return not_started("the scene or trajectory has errors (see `asrp check`): " + "; ".join(errors))
         at = exc.details["at"] or Path(args.scene).name
         return not_started(f"{at}: {exc}")
     except simulate.SceneRunError as exc:
