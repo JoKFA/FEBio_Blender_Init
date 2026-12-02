@@ -263,7 +263,7 @@ def run_name(store, record: dict) -> str:
         return "?"
 
 
-def deliver(scene, store, record: dict, follow: bool = False, passed=None) -> bool:
+def deliver(scene, store, record: dict, follow: bool = False) -> bool:
     """The job's result onto the bound instance of its object: the attach is the delivery, one transaction. Only after it has
     committed is the job received and the notice set; the follow-up (timeline, playback) is a note when it fails. True when a
     result was attached (False: refused, said in the Run panel, nothing changed; or it was already playing)."""
@@ -288,6 +288,8 @@ def deliver(scene, store, record: dict, follow: bool = False, passed=None) -> bo
         return False
     remember(scene, [job_id])
     unsay(scene, "refused", "follow")
+    status = manifest.get("status")  # the verdict is the delivered job's own, read from the manifest the attach has just read
+    passed = status.get("plausibility_passed") if isinstance(status, dict) else None
     say(scene, received={"job_id": job_id, "results_sha256": digest, "passed": passed})
     if plan is not None and follow:
         try:
@@ -324,7 +326,7 @@ def child_ended(session) -> bool:
         return False
     if job.job_id in received(scene):
         return False
-    return deliver(scene, job.store, mine[0], follow=job.target == "asset", passed=session.passed if session.state == "complete" else None)
+    return deliver(scene, job.store, mine[0], follow=job.target == "asset")
 
 
 def collect(scene) -> None:
