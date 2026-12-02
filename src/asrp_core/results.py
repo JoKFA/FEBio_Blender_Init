@@ -3,7 +3,7 @@
 `inspect` takes what the user gave (a results.json, or a folder) and decides which reader owns it. Nothing here
 writes: no store, no results.json, no cache. This module also holds the small helpers every reader shares (safe
 member names, files read under the root, the File entry); readers for complete run folders and for results.json
-files plug into `_read_results_file` and `_read_run_folder` below.
+files plug into `read_results_file` and `_read_run_folder` below.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ REQUIRED_NAME = "results-required.json"
 REQUIRED_FORMAT = "asrp-results-required/1"
 BINDING_NAME = "scene-binding.json"
 BINDING_FORMAT = "asrp-run-binding/1"
+JOB_BINDING_NAME = "job-binding.json"
+JOB_BINDING_FORMAT = "asrp-run-job/1"
 PLAYBACK_NAME = "playback.json"
 RUN_RECORDS = ("provenance.json", "run_report.json")
 MANIFEST_FIELDS = {"format", "subject", "scene", "coordinates", "producer", "evidence", "status", "timeline",
@@ -91,14 +93,14 @@ def inspect(target: Path) -> ResultsRead:
         if not os.path.lexists(target):
             raise RevisionError("missing", "Nothing to read at this path", target)
         # Keep the root at the supplied name's parent even when the file is a link.
-        return _read_results_file(target.parent.resolve(), target.name)
+        return read_results_file(target.parent.resolve(), target.name)
     if not target.exists():
         raise RevisionError("missing", "Nothing to read at this path", target)
     if target.is_file():
         raise RevisionError("unsupported_format", "Give a results.json or a results folder", target)
     root = target.resolve()
     if os.path.lexists(root / RESULTS_NAME):
-        return _read_results_file(root, RESULTS_NAME)
+        return read_results_file(root)
     if os.path.lexists(root / REQUIRED_NAME):
         check_required_marker(root)
         raise RevisionError("missing", "The run requires results.json, which has not been published (absent)",
@@ -112,7 +114,7 @@ def inspect(target: Path) -> ResultsRead:
     raise RevisionError("missing", "No results manifest, run records or playback package in this folder", target)
 
 
-def _read_results_file(root: Path, name: str) -> ResultsRead:
+def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
     """Verify the published bytes, then derive the manifest again from the same evidence bytes."""
     from asrp_core import legacy_results
 

@@ -222,14 +222,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"progress   frame {p.done} / {p.total if p.total is not None else '?'}", flush=True)
 
     def usage(message: str) -> int:
-        if args.store is not None or args.expect_store_id is not None:
+        if args.store is not None or args.expect_store_id is not None or args.job is not None:
             return error_exit(RevisionError("usage", message))
         print(f"ERROR  {message}")
         return 2
 
     if (args.feb is not None
-            and any(value is not None for value in (args.scene, args.trajectory, args.store, args.expect_store_id))):
+            and any(value is not None for value in (args.scene, args.trajectory, args.store, args.expect_store_id,
+                                                    args.job))):
         return usage("--feb is exclusive with scene, trajectory and store arguments")
+    if args.job is not None and (args.store is None or args.expect_store_id is None):
+        return usage("--job requires --store and --expect-store-id")
     if args.store is None and (args.expect_store_id is not None
                                or (args.scene and HEX64.fullmatch(args.scene))):
         return usage("A scene revision or --expect-store-id requires --store")
@@ -267,7 +270,7 @@ def surface_text(h: dict) -> str:
 def run_scene(args: argparse.Namespace, show) -> int:
     from pathlib import Path
 
-    from asrp_core import results, run, run_revision, simulate
+    from asrp_core import jobs, results, run, run_revision, simulate
     from asrp_core.cli_common import error_exit
     from asrp_core.doctor import febio_exe
     from asrp_core.revision_store import RevisionError
@@ -275,6 +278,7 @@ def run_scene(args: argparse.Namespace, show) -> int:
     store = Path(args.store) if args.store is not None else None
     scene_path = Path(args.scene)
     motion = Path(args.trajectory)
+    job = None
 
     def not_started(message: str) -> int:
         text = run.scrub_paths(message, scene_path.parent.resolve())
@@ -282,11 +286,23 @@ def run_scene(args: argparse.Namespace, show) -> int:
         print("run NOT STARTED")
         return 1
 
+    def fail_job(error: RevisionError) -> int:
+        if job is not None:
+            try:
+                job.finish("failed", diagnostic=str(error))
+            except RevisionError as exc:
+                error = RevisionError(**(error.details | {"message": f"{error}. Job record update failed: {exc}"}))
+        return error_exit(error)
+
     try:
         with run_revision.scene_source(
             args.scene, motion, store, args.expect_store_id
-        ) as (scene_path, motion, revision_inputs, binding):
-            archive = run_revision.RunArchive(binding)
+        ) as (scene_path, motion, revision_inputs, binding, store_root):
+            if args.job is not None:
+                job = jobs.record_job(store_root, Path(args.job), binding, motion, args.trajectory)
+            archive = run_revision.RunArchive(binding, job)
+            if job is not None:
+                archive.barrier.reach("job_recorded", job.path)
 
             def on_start(directory: Path) -> None:
                 archive.start(directory)
@@ -297,36 +313,42 @@ def run_scene(args: argparse.Namespace, show) -> int:
                                         revision_inputs=revision_inputs)
     except RevisionError as exc:
         if store is not None:
-            return error_exit(exc)
+            return fail_job(exc)
         at = exc.details["at"] or Path(args.scene).name
         return not_started(f"{at}: {exc}")
     except simulate.SceneRunError as exc:
         folder = motion.parent if exc.at else scene_path.parent
         message = run.scrub_paths(str(exc), folder.resolve())
         if store is not None:
-            return error_exit(RevisionError("invalid", message, exc.at or args.scene))
+            return fail_job(RevisionError("invalid", message, exc.at or args.scene))
         return not_started(message)
     except (run.RunError, OSError, ValueError, RuntimeError, ArithmeticError, TypeError,
             LookupError) as e:
         if store is not None:
             code = "missing" if isinstance(e, FileNotFoundError) else "io" if isinstance(e, OSError) else "invalid"
-            return error_exit(RevisionError(code, str(e), getattr(e, "filename", None) or args.scene))
+            return fail_job(RevisionError(code, str(e), getattr(e, "filename", None) or args.scene))
         return not_started(str(e))
+    digest = None
     if result.status == "complete":
         try:
-            archive.publish(result.run_dir)
+            digest = archive.publish(result.run_dir).sha256
         except RevisionError as exc:
             details = exc.details
-            return error_exit(RevisionError(details["code"], f"Results packaging failed: {exc}", details["at"],
-                                            details["expected"], details["actual"]))
+            return fail_job(RevisionError(**(details | {"message": f"Results packaging failed: {exc}"})))
         except OSError as exc:
             message = run.scrub_paths(str(exc), result.run_dir)
             at = run.scrub_paths(exc.filename, result.run_dir) if exc.filename else results.RESULTS_NAME
-            return error_exit(RevisionError("io", f"Results packaging failed: {message}", at))
+            return fail_job(RevisionError("io", f"Results packaging failed: {message}", at))
         except (ValueError, RuntimeError, ArithmeticError, TypeError, LookupError) as exc:
             message = run.scrub_paths(str(exc), result.run_dir)
-            return error_exit(RevisionError("invalid", f"Results packaging failed: {message}", results.RESULTS_NAME))
+            return fail_job(RevisionError("invalid", f"Results packaging failed: {message}", results.RESULTS_NAME))
     r = result.report
+    if job is not None:
+        try:
+            diagnostic = None if result.status == "complete" else r["checks"]["a"]["message"]
+            job.finish(result.status, digest=digest, diagnostic=diagnostic)
+        except RevisionError as exc:
+            return error_exit(RevisionError(**(exc.details | {"message": f"Job record update failed: {exc}"})))
     g = r["generator"]
     print(f"run folder {result.run_dir}")
     print(f"generator  k {g['physics_length_scale_k']}, {g['febio_nodes']['tissue']} tet nodes, {g['tets']} tets, "
@@ -388,6 +410,21 @@ def run_scene(args: argparse.Namespace, show) -> int:
     return 1
 
 
+def cmd_list_jobs(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from asrp_core.cli_common import error_exit, write_json
+    from asrp_core.jobs import list_jobs
+    from asrp_core.revision_store import RevisionError
+
+    try:
+        found = list_jobs(Path(args.store), args.expect_store_id, args.document, args.binding, args.owner_file)
+    except RevisionError as exc:
+        return error_exit(exc)
+    write_json(sys.stdout, found)
+    return 0
+
+
 def cmd_list_motions(args: argparse.Namespace) -> int:
     from asrp_core import motions
 
@@ -408,9 +445,9 @@ def main(argv: list[str] | None = None) -> int:
     group = argv[:1]
     option_end = argv.index("--") if "--" in argv else len(argv)
     store_run = group == ["run"] and any(
-        arg.split("=", 1)[0] in ("--store", "--expect-store-id") for arg in argv[1:option_end]
+        arg.split("=", 1)[0] in ("--store", "--expect-store-id", "--job") for arg in argv[1:option_end]
     )
-    parser_class = JsonArgumentParser if group in (["scene"], ["results"]) or store_run else argparse.ArgumentParser
+    parser_class = JsonArgumentParser if group in (["scene"], ["results"], ["jobs"]) or store_run else argparse.ArgumentParser
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -474,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--feb", help="stand-in mode: run this existing .feb as is")
     r.add_argument("--store", metavar="S", help="scene store for a published revision")
     r.add_argument("--expect-store-id", metavar="U", help="require this scene store identity")
+    r.add_argument("--job", metavar="REQUEST", help="record a cold-start job request JSON in the store")
     r.add_argument("--runs-dir", default="runs", help="where run folders go (default: runs; English-only path)")
     r.add_argument("--name", help="name for the run folder (default: the trajectory's or the .feb's name)")
     r.add_argument("--timeout", type=float, default=3600, help="stop FEBio after this many seconds")
@@ -481,6 +519,16 @@ def main(argv: list[str] | None = None) -> int:
                    help=f"FEBio threads (default {febio.DEFAULT_THREADS}, never more than this machine's CPUs); "
                         "1 gives bit-identical results, more gives results within 1e-9 mm")
     r.set_defaults(func=cmd_run)
+
+    jobs = sub.add_parser("jobs", help="find persisted jobs for a document and binding")
+    mailbox = jobs.add_subparsers(dest="jobs_command", required=True)
+    listing = mailbox.add_parser("list", allow_abbrev=False, help="list the jobs of one owner")
+    listing.add_argument("--store", required=True, metavar="S")
+    listing.add_argument("--expect-store-id", required=True, metavar="U")
+    listing.add_argument("--document", required=True, metavar="UUID")
+    listing.add_argument("--binding", required=True, metavar="UUID")
+    listing.add_argument("--owner-file", required=True, metavar="PATH", help="resolved absolute path or - if unnamed")
+    listing.set_defaults(func=cmd_list_jobs)
 
     cmp = sub.add_parser("compare", help="compare a run of ours with a Ziva export folder: report, heat maps, "
                                          "Ziva's lips as a playback package")

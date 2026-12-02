@@ -54,6 +54,7 @@ from asrp_core.revision_store import (
 SCENE = "scene.json"
 TRAJECTORY = "trajectory.json"
 BINDING = results.BINDING_NAME
+JOB_BINDING = results.JOB_BINDING_NAME
 PLAYBACK, PHYSICS_CACHE = simulate.PLAYBACK_FILES
 GENERATED = "generated"
 COMPLETE = "complete"
@@ -122,7 +123,7 @@ def _records(prov: dict) -> tuple[dict[str, dict], set[str]]:
                 except RevisionError as exc:
                     raise _invalid("A recorded file name is not a plain relative path inside the run folder", at,
                                    actual=name) from exc
-            if path.casefold() in {provenance.FILE, BINDING, results.RESULTS_NAME, results.REQUIRED_NAME}:
+            if path.casefold() in {provenance.FILE, BINDING, JOB_BINDING, results.RESULTS_NAME, results.REQUIRED_NAME}:
                 raise _invalid("Run metadata cannot appear in the provenance file table", at)
             if (not isinstance(record, dict) or set(record) != {"sha256", "bytes"}
                     or not isinstance(record["sha256"], str) or not HEX64.fullmatch(record["sha256"])
@@ -512,6 +513,18 @@ def read_run_folder(root: Path, *, allow_binding: bool = False,
     if has_binding:
         files[BINDING] = read(BINDING)
         binding = _binding(files[BINDING], files[SCENE])
+    if (sealed_files is not None and JOB_BINDING in sealed_files) or os.path.lexists(root / JOB_BINDING):
+        if binding is None:
+            raise _invalid("A job binding requires a scene binding", JOB_BINDING)
+        data = read(JOB_BINDING)
+        job = _object(strict_json(data, JOB_BINDING), JOB_BINDING)
+        if job.get("format") != results.JOB_BINDING_FORMAT:
+            raise RevisionError("unsupported_format", "Unknown job binding format", JOB_BINDING,
+                                results.JOB_BINDING_FORMAT, job.get("format"))
+        if (set(job) != {"format", "job_id", "request_sha256"} or not is_uuid4(job["job_id"])
+                or not isinstance(job["request_sha256"], str) or not HEX64.fullmatch(job["request_sha256"])):
+            raise _invalid("Invalid job binding fields", JOB_BINDING)
+        files[JOB_BINDING] = data
     labels = binding["display_names"] if binding is not None else None
     frozen, scene = _scene(files, inputs, labels)
     revision = canonical(frozen.manifest)

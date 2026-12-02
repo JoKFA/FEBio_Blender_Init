@@ -6,11 +6,12 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
-from asrp_core import legacy_results, results, revision_store, run, v1_revision
+from asrp_core import jobs, legacy_results, results, revision_store, run, v1_revision
 from asrp_core.revision_store import RevisionError, canonical, sha256, verify_digest
 
 
-def _revision_source(store: Path, revision: str, expected_store_id: str | None) -> tuple[v1_revision.V1Revision, dict]:
+def _revision_source(store: Path, revision: str,
+                     expected_store_id: str | None) -> tuple[v1_revision.V1Revision, dict, Path]:
     root = store.resolve()
     if not root.exists():
         raise RevisionError("missing", "Scene store is missing", store)
@@ -23,7 +24,7 @@ def _revision_source(store: Path, revision: str, expected_store_id: str | None) 
         "display_names": {row["id"]: row["display_name"] for row in frozen.manifest["entities"]},
         "scene_input_sha256": frozen.manifest["scene"]["sha256"],
     }
-    return frozen, binding
+    return frozen, binding, root
 
 
 def _file_source(source: Path) -> v1_revision.V1Revision:
@@ -59,9 +60,9 @@ def _file_source(source: Path) -> v1_revision.V1Revision:
 def scene_source(scene: str, motion: Path, store: Path | None, expected_store_id: str | None):
     """Give the generator private copies of the same bytes the run will archive."""
     if store is None:
-        frozen, binding = _file_source(Path(scene)), None
+        frozen, binding, store_root = _file_source(Path(scene)), None, None
     else:
-        frozen, binding = _revision_source(store, scene, expected_store_id)
+        frozen, binding, store_root = _revision_source(store, scene, expected_store_id)
     with TemporaryDirectory(prefix="asrp-run-", ignore_cleanup_errors=True) as private:
         root = Path(private)
         scene_path = frozen.materialize(root / "scene")
@@ -75,41 +76,50 @@ def scene_source(scene: str, motion: Path, store: Path | None, expected_store_id
             code = "missing" if isinstance(exc, FileNotFoundError) else "io"
             raise RevisionError(code, f"Cannot copy trajectory: {exc.strerror or type(exc).__name__}", motion.name) \
                 from exc
-        yield scene_path, motion_path, tuple(frozen.files), binding
+        yield scene_path, motion_path, tuple(frozen.files), binding, store_root
 
 
 class RunArchive:
     """Record the start of a scene run and install its verified results after post-processing."""
 
-    def __init__(self, binding: dict | None):
-        self.binding = canonical(binding) if binding is not None else None
+    def __init__(self, binding: dict | None, job: jobs.Job | None = None):
+        self.bindings = {}
+        if binding is not None:
+            self.bindings[results.BINDING_NAME] = canonical(binding)
+        if job is not None:
+            self.bindings[results.JOB_BINDING_NAME] = job.binding
+        self.job = job
         self.barrier = revision_store.TestBarrier()
 
     def start(self, root: Path) -> None:
-        members = {results.REQUIRED_NAME: canonical({"format": results.REQUIRED_FORMAT})}
-        if self.binding is not None:
-            members[results.BINDING_NAME] = self.binding
+        members = {results.REQUIRED_NAME: canonical({"format": results.REQUIRED_FORMAT}), **self.bindings}
         for name, data in members.items():
             try:
                 revision_store.write_new(root / name, data)
             except OSError as exc:
                 raise RevisionError("io", f"Cannot write run metadata: {exc.strerror or type(exc).__name__}", name) \
                     from exc
-        self.barrier.reach("run_started", root.resolve())
+        root = root.resolve()
+        if self.job is not None:
+            self.job.start_run(root)
+        self.barrier.reach("run_started", root)
 
     def publish(self, root: Path) -> results.ResultsRead:
         root = root.resolve()
         self.barrier.reach("results_pending", root)
         results.check_required_marker(root)
         sealed = {}
-        if self.binding is not None:
-            data = results.read_member(root, results.BINDING_NAME)
-            verify_digest(data, sha256(self.binding), results.BINDING_NAME)
-            sealed[results.BINDING_NAME] = data
-        elif os.path.lexists(root / results.BINDING_NAME):
-            raise RevisionError("invalid", "A file-based run cannot acquire a scene binding", results.BINDING_NAME)
+        for name in (results.BINDING_NAME, results.JOB_BINDING_NAME):
+            if name in self.bindings:
+                data = results.read_member(root, name)
+                verify_digest(data, sha256(self.bindings[name]), name)
+                sealed[name] = data
+            elif os.path.lexists(root / name):
+                raise RevisionError("invalid", "The run acquired an unexpected binding", name)
 
         read = legacy_results.read_run_folder(root, allow_binding=True, sealed_files=sealed)
+        if self.job is not None:
+            self.job.check_motion(read.manifest)
         data = canonical(read.manifest)
         name = results.RESULTS_NAME
         stage = None
@@ -130,4 +140,6 @@ class RunArchive:
             if stage is not None:
                 with suppress(OSError):
                     shutil.rmtree(stage)
+        if self.job is not None:
+            self.barrier.reach("results_committed", root)
         return read
