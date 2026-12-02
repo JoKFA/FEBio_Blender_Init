@@ -82,6 +82,7 @@ class RunJob:
     trajectory_sha256: str
     target: str  # "asset" or "files"
     store: str
+    scene_uid: int = 0  # the Blender Scene that sealed it (memory only, never in the request)
     session_id: None = None  # a cold start: both null, never the last playback state
     parent_state_id: None = None
 
@@ -143,11 +144,13 @@ class RunSession:
             return 0.0
         return (self.ended_at or time.monotonic()) - self.started_at
 
-    def start(self, scene: str, trajectory: str, runs_dir: str, name: str = "", extra=()) -> None:
-        """`extra`: more arguments of the run command (a job's `--store S --expect-store-id U --job <request>`)."""
+    def start(self, scene: str, trajectory: str, runs_dir: str, name: str = "", extra=(), job=None, origin=None) -> None:
+        """`extra`: more arguments of the run command (a job's `--store S --expect-store-id U --job <request>`). `job` / `origin`:
+        whose run this is, recorded before the process is started so that even a start that fails is told in that Scene only."""
         if self.running:
             raise RuntimeError("A run is already going")
         self.reset()  # an earlier run's outcome must not stay on show if this one cannot even start
+        self.job, self.origin = job, origin
         try:
             cmd = self.launcher("run", str(scene), str(trajectory), "--runs-dir", str(runs_dir),
                                 *(["--name", name] if name else []), *map(str, extra))
@@ -373,11 +376,14 @@ class CompareSession:
 EXIT_WAIT_S = 3.0  # how long Blender's exit waits for a cancelled run to stop (the core needs about 2 s) before killing the tree
 
 
-def register_exit_handler(session: RunSession):
-    """Fallback for a Blender that exits without calling unregister(): the same cleanup, from atexit. Returns the handler."""
+def register_exit_handler(session: RunSession, after=None):
+    """Fallback for a Blender that exits without calling unregister(): the same cleanup, from atexit. Returns the handler. `after`
+    runs once the child is closed (what the run left behind that only a closed child lets go of)."""
 
     def handler():
         session.close(wait=EXIT_WAIT_S)
+        if after is not None:
+            after()
 
     atexit.register(handler)
     return handler

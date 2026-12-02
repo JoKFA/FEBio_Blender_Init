@@ -922,22 +922,25 @@ def zoom_timelines(context) -> int:
     return count
 
 
-def start_playback(context) -> bool:
-    """Start the animation playing (once: a second call does not pause it). False when there is no window to play in."""
+def start_playback(context):
+    """Start the animation playing (once: a second call does not pause it). True when it plays, False when there is no window that
+    shows this Blender Scene, None when there is one and Blender refused or cancelled the playback."""
+    tried = False
     for window in windows(context, context.scene):
         screen = window.screen
         if screen.is_animation_playing:
             return True
+        tried = True
         try:
             with context.temp_override(window=window, screen=screen):
-                bpy.ops.screen.animation_play()
-            return True
+                if "FINISHED" in bpy.ops.screen.animation_play():
+                    return True
         except RuntimeError:
             continue
-    return False
+    return None if tried else False
 
 
-def show_playback(context, frames: int, first: int = 0) -> None:
+def show_playback(context, frames: int, first: int = 0):
     """After a run: the timeline is on the motion's first frame with the motion's range, the timelines are zoomed to it, and
     playback starts by itself. In a Blender without a window the play request is only recorded."""
     scene = context.scene
@@ -945,14 +948,15 @@ def show_playback(context, frames: int, first: int = 0) -> None:
     scene.frame_current = first
     zoom_timelines(context)
     started = start_playback(context)
-    PLAY_REQUESTS.append((scene.frame_start, scene.frame_end, started))
+    PLAY_REQUESTS.append((scene.frame_start, scene.frame_end, bool(started)))
+    return started
 
 
 def apply_result(context, run_dir) -> str:
     """A finished run onto the asset's objects (step 3's result): its default layer through the attach check (the lips' point
     cache, the bones' keyframes from the results' rigid tracks), the timeline, playback. Returns the layer shown. Raises ValueError
     and leaves the asset at rest: a run that does not fit the open asset, or a folder that holds only an old package."""
-    from . import loading
+    from . import hide_object, loading, show_entry
 
     scene = context.scene
     asset_objects(scene)
@@ -961,21 +965,20 @@ def apply_result(context, run_dir) -> str:
     except Exception:
         clear_result(scene)
         raise
-    follow_up(context, plan)
+    follow_up(context, plan, hide_object, show_entry)
     return plan.selection["layer"]
 
 
-def follow_up(context, plan) -> None:
+def follow_up(context, plan, hide_object, show_entry):
     """What a delivered run does after the attach has committed: landmarks, the timeline on the motion, playback (in the windows that
     show this Blender Scene only), the results list hidden, the asset visible. Not part of the attach: a failure here is the caller's
-    note, never an undone delivery."""
-    from . import hide_object, show_entry
-
+    note, never an undone delivery. `hide_object` and `show_entry` are the entry module's. Returns what `start_playback` says."""
     scene = context.scene
     objs = asset_objects(scene)
     sync_landmarks(scene)
     scene.frame_set(plan.first)
-    show_playback(context, len(plan.want["frames"]), plan.first)
+    started = show_playback(context, len(plan.want["frames"]), plan.first)
     show_entry(scene, -1)  # an older result of the results list is not shown with this one
     for obj in objs.values():
         hide_object(obj, False)
+    return started
