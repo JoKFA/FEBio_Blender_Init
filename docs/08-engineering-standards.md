@@ -56,10 +56,20 @@ asrp/
 
 | 级别 | 检查内容 | 耗时 | 适用时机 |
 |---|---|---|---|
-| `--level docs` | `ruff`、防误提交检查、文档引用/中英/结果页与验证门测试（**不跑 `test_lab_facts.py`**） | 10 秒 | 只改文档（改实验室数字须补跑 `core`） |
-| `--level core` | 加上全部单元测试（不含真实嘴唇的慢测试） | 3 分钟 | 改代码或测试 |
-| 不带参数（`full`） | 加上慢测试、`asrp doctor`、Blender manifest 校验与 `check_blender_addon.py` / `check_playback.py` / `check_panel.py` | 6 分钟以上 | **合并前唯一“能合并”定义**；改插件必跑 |
+| `--level docs` | `ruff`、防误提交检查、文档引用/中英/结果页与验证门测试（**不跑 `test_lab_facts.py`**） | 约 10 秒 | 只改文档（改实验室数字须补跑 `core`） |
+| `--level core` | 加上日常单元测试套件（不含慢测试，默认跳过 `tests/test_c02_*.py`）及守卫改动路径的工单测试 | 日常约 3 分钟；工单测试须实测 | 改代码或测试 |
+| 不带参数（`full`） | 加上 `ASRP_SLOW=1` 慢测试、改动路径工单测试、`asrp doctor`、manifest 校验与三份 Blender 检查脚本 | 须实测 | **合并前唯一“能合并”定义**；改插件必跑 |
 | `--level auto` | 按改动文件自动选级（供本机开发工具每轮调用，不能替代 `full`） | — | 迭代过程 |
+
+- **级别细则与耗时口径**（`tools/verify.py`）：
+  - `docs` 约 10 秒、`core` 日常套件约 3 分钟见 `tools/verify.py` 说明；`full` 级与追加工单测试耗时未在现有材料给出，须实测。
+  - `full` 级的三份 Blender 检查脚本为 `check_blender_addon.py`、`check_playback.py`、`tools/check_panel.py`（均从源码加载插件，仅 manifest 校验能查打包失败）。
+  - `auto` 按未提交与最近一次提交的改动选级（`pick_level`）：仅文档 → `docs`；含 `blender_addon/` 或无改动 → `full`；其余 → `core`。
+- **日常套件与工单测试**（`tests/conftest.py`、`tools/verify.py:TICKET_TESTS`、`ticket_tests`）：
+  - `tests/test_c02_*.py` 为任务卡工单测试（大量子进程、求解器与 Blender），**不进日常套件**，默认由 `pytest_collection_modifyitems` 跳过。
+  - 仅在三种情形运行：① 命令行直接点名该文件（`pytest <文件>` 或 `::<用例>`）；② 设 `ASRP_C02=1` 全跑（触及所守代码的合并请求合并前必跑）；
+    ③ 改动路径命中 `TICKET_TESTS` 前缀（含改动该文件自身）时，`core` 级与未设 `ASRP_C02=1` 的 `full` 级经 `ticket_tests()` 追加独立步骤（设 `ASRP_C02=1` 时主测试步已全跑）。
+  - `tests/test_t44_formats.py`（冻结线上格式）与 `tests/test_addon_layout.py`（入口模块只留注册）留在日常套件，每次 `core` / `full` 必跑。
 
 5. **本机数据不进仓**：仓库外路径写在被忽略的 `.local/`（`ziva_trip_pointer.json`、`paths.json`）或环境变量 `ASRP_ZIVA_TRIP` / `ASRP_LAB_DATA`，由 `tools/local_paths.py` 读取；`tools/check_no_lab_files.py` 强制拦截 `.local/`、`AGENTS.md`、`CLAUDE.md`、`.claude/` 以及任何跟踪文本里出现本机绝对路径。
 
