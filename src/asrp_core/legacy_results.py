@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import io
 import os
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -42,15 +43,17 @@ from asrp_core.results_bundle import check_rest, finite_number, is_index, playba
 from asrp_core.revision_store import (
     HEX64,
     RevisionError,
+    _uuid4,
     canonical,
     logical_path,
     sha256,
     strict_json,
+    verify_digest,
 )
 
 SCENE = "scene.json"
 TRAJECTORY = "trajectory.json"
-BINDING = "scene-binding.json"
+BINDING = results.BINDING_NAME
 PLAYBACK, PHYSICS_CACHE = simulate.PLAYBACK_FILES
 GENERATED = "generated"
 COMPLETE = "complete"
@@ -118,6 +121,8 @@ def _records(prov: dict) -> tuple[dict[str, dict], set[str]]:
                 except RevisionError as exc:
                     raise _invalid("A recorded file name is not a plain relative path inside the run folder", at,
                                    actual=name) from exc
+            if path.casefold() in {provenance.FILE, BINDING, results.RESULTS_NAME, results.REQUIRED_NAME}:
+                raise _invalid("Run metadata cannot appear in the provenance file table", at)
             if (not isinstance(record, dict) or set(record) != {"sha256", "bytes"}
                     or not isinstance(record["sha256"], str) or not HEX64.fullmatch(record["sha256"])
                     or not is_index(record["bytes"]) or record["bytes"] < 0):
@@ -132,10 +137,10 @@ def _records(prov: dict) -> tuple[dict[str, dict], set[str]]:
     return recorded, inputs
 
 
-def _read_recorded(root: Path, recorded: dict[str, dict]) -> dict[str, bytes]:
+def _read_recorded(read: Callable[[str], bytes], recorded: dict[str, dict]) -> dict[str, bytes]:
     files = {}
     for path in sorted(recorded):
-        data = results.read_member(root, path)
+        data = read(path)
         expected = recorded[path]
         if sha256(data) != expected["sha256"]:
             raise RevisionError("digest_mismatch", "The file differs from its provenance record", path,
@@ -208,7 +213,8 @@ def _report(data: bytes, run_id: str) -> tuple[bool, bool, int | None]:
     return report["passed"], layer["applied"], settle
 
 
-def _scene(files: dict[str, bytes], inputs: set[str]) -> tuple[v1_revision.V1Revision, scene_module.Scene]:
+def _scene(files: dict[str, bytes], inputs: set[str],
+           labels: dict | None) -> tuple[v1_revision.V1Revision, scene_module.Scene]:
     """The revision of the archived scene, in memory, and the scene as the v1 reader parses it, with the tet mesh's
     content digests checked against the scene's declaration."""
     def read_files(names):
@@ -217,7 +223,7 @@ def _scene(files: dict[str, bytes], inputs: set[str]) -> tuple[v1_revision.V1Rev
                 raise _invalid("scene.json refers to a file the run did not record as an input", SCENE, name)
         return {name: files[name] for name in names}
 
-    frozen = v1_revision.assemble_v1(files[SCENE], read_files, SCENE)
+    frozen = v1_revision.assemble_v1(files[SCENE], read_files, SCENE, display_names=labels)
     parsed = scene_module.parse(strict_json(files[SCENE], SCENE))
     if not parsed.ok:
         raise _invalid("; ".join(parsed.errors), SCENE)
@@ -432,13 +438,36 @@ def _rigid_tracks(scene: scene_module.Scene, traj: trajectory.Trajectory) -> lis
     return tracks
 
 
-def read_run_folder(root: Path) -> results.ResultsRead:
-    """The manifest of a run folder that holds provenance.json or run_report.json (the dispatch looked)."""
-    if not os.path.lexists(root / provenance.FILE):  # name the record that is there (ruling 10)
+def _binding(data: bytes, scene: bytes) -> dict:
+    binding = _object(strict_json(data, BINDING), BINDING)
+    if binding.get("format") != results.BINDING_FORMAT:
+        raise RevisionError("unsupported_format", "Unknown run binding format", BINDING,
+                            results.BINDING_FORMAT, binding.get("format"))
+    if (set(binding) != {"format", "store_id", "revision", "display_names", "scene_input_sha256"}
+            or not _uuid4(binding["store_id"]) or not isinstance(binding["display_names"], dict)):
+        raise _invalid("Invalid scene binding fields", BINDING)
+    for field in ("revision", "scene_input_sha256"):
+        if not isinstance(binding[field], str) or not HEX64.fullmatch(binding[field]):
+            raise _invalid("Expected a lowercase SHA-256 digest", f"{BINDING}#/{field}")
+    verify_digest(scene, binding["scene_input_sha256"], SCENE)
+    return binding
+
+
+def read_run_folder(root: Path, *, allow_binding: bool = False,
+                    sealed_files: dict[str, bytes] | None = None) -> results.ResultsRead:
+    """Reconstruct a complete run's manifest. New runs may supply a binding and already-read evidence."""
+    def read(path: str) -> bytes:
+        if sealed_files is not None and path in sealed_files:
+            return sealed_files[path]
+        return results.read_member(root, path)
+
+    has_binding = (sealed_files is not None and BINDING in sealed_files) or os.path.lexists(root / BINDING)
+    if has_binding and not allow_binding:
+        raise RevisionError("unsupported_format", "A run binding requires the results-required marker", BINDING)
+    if (sealed_files is None or provenance.FILE not in sealed_files) and not os.path.lexists(root / provenance.FILE):
+        # Name the record that is there (ruling 10).
         raise RevisionError("missing", "The run report has no provenance.json beside it", simulate.REPORT)
-    if os.path.lexists(root / BINDING):  # its reader arrives with ticket 007; never accepted unread
-        raise RevisionError("unsupported_format", "A run bound to a store revision cannot be read yet", BINDING)
-    prov_raw = results.read_member(root, provenance.FILE)
+    prov_raw = read(provenance.FILE)
     prov = strict_json(prov_raw, provenance.FILE)
     run_id = _provenance(prov)
     recorded, inputs = _records(prov)
@@ -446,7 +475,7 @@ def read_run_folder(root: Path) -> results.ResultsRead:
     for path in (SCENE, TRAJECTORY, run.FEB_NAME):
         if path not in inputs:
             raise _invalid("A complete run records the inputs it was run from", provenance.FILE, path)
-    files = _read_recorded(root, recorded)
+    files = _read_recorded(read, recorded)
     files[provenance.FILE] = prov_raw
     _check_header_formats(files)
     if simulate.REPORT not in outputs:
@@ -463,7 +492,19 @@ def read_run_folder(root: Path) -> results.ResultsRead:
         if path not in outputs:
             raise _invalid("The writer records this output for every complete run", provenance.FILE, path)
 
-    frozen, scene = _scene(files, inputs)
+    binding = None
+    if has_binding:
+        files[BINDING] = read(BINDING)
+        binding = _binding(files[BINDING], files[SCENE])
+    labels = binding["display_names"] if binding is not None else None
+    frozen, scene = _scene(files, inputs, labels)
+    revision = canonical(frozen.manifest)
+    scene_identity = {"store_id": None, "revision": sha256(revision), "verification": "archived_v1"}
+    if binding is not None:
+        if labels.keys() != {row["id"] for row in frozen.manifest["entities"]}:
+            raise _invalid("The binding must name every scene entity", f"{BINDING}#/display_names")
+        verify_digest(revision, binding["revision"], f"{BINDING}#/revision")
+        scene_identity.update(store_id=binding["store_id"], verification="bound_revision")
     if len(scene.soft_tissues) != 1:
         raise _invalid("A v1 run displays exactly one soft tissue", f"{SCENE}#/soft_tissues", 1,
                        len(scene.soft_tissues))
@@ -512,7 +553,7 @@ def read_run_folder(root: Path) -> results.ResultsRead:
         "subject": {"kind": "legacy_run", "id": "legacy-run." + sha256(prov_raw), "recorded_run_id": run_id,
                     "session_id": None, "state_id": None, "parent_state_id": None, "build_id": None,
                     "absent_reason": "not_recorded_by_v1", "continuable": False},
-        "scene": {"store_id": None, "revision": sha256(canonical(frozen.manifest)), "verification": "archived_v1"},
+        "scene": scene_identity,
         "coordinates": dict(results.COORDINATES),
         "producer": {"adapter": results.ADAPTER, "software": prov.get("software")},
         "evidence": [evidence[path] for path in sorted(evidence)],
