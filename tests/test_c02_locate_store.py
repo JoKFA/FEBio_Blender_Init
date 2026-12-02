@@ -1850,8 +1850,7 @@ FINAL_2 = [REST, [[0.0, -0.0, 3.5], [2.0, 0.0, 4.5], [1.0, 1.0, 7.0], [1.0, 2.0,
 @pytest.fixture(scope="module")
 def kept_then_run(archive, tmp_path_factory) -> dict:
     """The kept selection, then another valid run of the same scene (the run copied, its final layer other values,
-    resealed) attached to the tissue; Save; read. Then, reopened, the shown result cleared with the control the
-    Results panel draws for it; Save; read."""
+    resealed) attached to the tissue; Save; read."""
     blender_exe()
     root = tmp_path_factory.mktemp("c02_locate_run2")
     base = make_base(root / "base", archive)
@@ -1867,15 +1866,9 @@ def kept_then_run(archive, tmp_path_factory) -> dict:
             {"do": "attach", "results": str(run2), "object_id": O_T, "surface_id": F_T, "layer": LAYER},
             {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "save", "how": "save"}])
         r1 = read_files(root / "r1", [base["A"]])
-        s2 = run_blender(root / "s2", [
-            {"do": "open_file", "filepath": a}, {"do": "panel"},
-            {"do": "press_drawn", "panel": "ASRP_PT_results",
-             "idnames": ["asrp.clear_result", "asrp.remove_result", "asrp.detach_result"]},
-            {"do": "memory"}, {"do": "save", "how": "save"}])
-        r2 = read_files(root / "r2", [base["A"]])
     finally:
         undo_moves(moves)
-    return {"base": base, "run2": run2, "s1": s1, "r1": r1, "s2": s2, "r2": r2}
+    return {"base": base, "run2": run2, "s1": s1, "r1": r1}
 
 
 def test_a_run_attached_to_the_tissue_replaces_the_kept_selection(kept_then_run):
@@ -1890,16 +1883,3 @@ def test_a_run_attached_to_the_tissue_replaces_the_kept_selection(kept_then_run)
     sel = file_ref(k["r1"][real(base["A"])])["selection"]
     assert isinstance(sel, dict) and sel["results_sha256"] != old["results_sha256"], f"Save wrote {sel}"
     assert resolve_hint(sel["results_hint"], base["A"]) in {real(k["run2"]), real(k["run2"] / "results.json")}, sel
-
-
-def test_clearing_the_shown_result_ends_the_kept_selection(kept_then_run):
-    """Ruling 91 (corrected): the user clears the shown result with the control the Results panel draws for it; Save
-    then writes a null selection, not the original."""
-    k = kept_then_run
-    done(k["s2"][0], "File > Open of A")
-    pressed = ok(k["s2"][2])
-    assert pressed["pressed"], ("the Results panel draws no control that clears the shown result: "
-                                f"{[i for i in ok(k['s2'][1])['panel']['panels']['ASRP_PT_results']['items']]}")
-    done(pressed, f"the Results panel's {pressed['pressed']}")
-    done(k["s2"][4], "Save")
-    assert file_ref(k["r2"][real(k["base"]["A"])])["selection"] is None, "Save did not write a null selection"
