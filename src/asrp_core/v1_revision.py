@@ -194,10 +194,11 @@ class V1Revision:
         return directory / SCENE_NAME
 
 
-def freeze_v1(declaration: bytes, read_files: Callable[[list[str]], dict[str, bytes]], at,
-              *, display_names: dict[str, str] | None = None) -> V1Revision:
-    from asrp_core import scene
-
+def assemble_v1(declaration: bytes, read_files: Callable[[list[str]], dict[str, bytes]], at,
+                *, display_names: dict[str, str] | None = None) -> V1Revision:
+    """The revision of a v1 declaration and the files it refers to, in memory: manifest, entity table, closure and
+    the declared digests, the same R an import gives. It does not run the v1 scene check and writes nothing; making a
+    new revision (`freeze_v1`) adds that eligibility check, reading an archived one does not."""
     tree = strict_json(declaration, at)
     groups = _declaration_groups(tree, at)
     entities = _entities(groups, display_names or {}, at)
@@ -227,7 +228,16 @@ def freeze_v1(declaration: bytes, read_files: Callable[[list[str]], dict[str, by
 
     manifest = dict(format=FORMAT, scene=_blob(declaration, "scene_declaration", SCENE_FORMAT),
                     files=rows, entities=entities)
-    revision = V1Revision(declaration, files, manifest, [])
+    return V1Revision(declaration, files, manifest, [])
+
+
+def freeze_v1(declaration: bytes, read_files: Callable[[list[str]], dict[str, bytes]], at,
+              *, display_names: dict[str, str] | None = None) -> V1Revision:
+    """A new revision: `assemble_v1`, then today's v1 scene check on a private copy, whose warnings it keeps."""
+    from asrp_core import scene
+
+    revision = assemble_v1(declaration, read_files, at, display_names=display_names)
+    tree = strict_json(declaration, at)
     with TemporaryDirectory(prefix="asrp-v1-", ignore_cleanup_errors=True) as private:
         root = Path(private)
         try:

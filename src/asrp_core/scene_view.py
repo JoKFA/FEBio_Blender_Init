@@ -74,15 +74,17 @@ def read_obj(data: bytes, at: str) -> tuple[list[list[float]], list[list[int]]]:
     return vertices, faces
 
 
-def reference_sha256(vertices: np.ndarray, faces: list[list[int]]) -> str:
-    """Spec section 4: ASRP-REST-1, NUL, u64 vertex count, xyz as little-endian f64, u64 face count, then per face
-    the u64 corner count and u64 rows. -0.0 counts as 0.0; nothing is sorted."""
+def reference_sha256(vertices, faces: list[list[int]]) -> str:
+    """Spec section 4, the one fingerprint of a rest surface (scene view and results readers): ASRP-REST-1, NUL, u64
+    vertex count, xyz as little-endian f64, u64 face count, then per face the u64 corner count and u64 rows. -0.0
+    counts as 0.0; nothing is sorted. `vertices` is any (V, 3) array or list of rows."""
+    rows = np.asarray(vertices, dtype="<f8").reshape(-1, 3) + 0.0  # + 0.0 folds -0.0 into 0.0
     flat = []
     for face in faces:
         flat.append(len(face))
         flat.extend(face)
-    digest = hashlib.sha256(b"ASRP-REST-1\0" + struct.pack("<Q", len(vertices)))
-    digest.update(np.ascontiguousarray(vertices + 0.0, dtype="<f8").tobytes())  # + 0.0 folds -0.0 into 0.0
+    digest = hashlib.sha256(b"ASRP-REST-1\0" + struct.pack("<Q", len(rows)))
+    digest.update(np.ascontiguousarray(rows, dtype="<f8").tobytes())
     digest.update(struct.pack("<Q", len(faces)))
     digest.update(np.array(flat, dtype="<u8").tobytes())
     return digest.hexdigest()
