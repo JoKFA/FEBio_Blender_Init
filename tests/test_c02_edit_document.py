@@ -1059,13 +1059,13 @@ def view_labels(arc: dict) -> dict:
 
 
 def shows(value, number: float) -> bool:
-    """A field shows this number: its text reads as it, or a single-precision field holds its float32 (ruling 60)."""
+    """A field shows this number: its text reads as exactly it (ruling 60 as amended: no float32 allowance)."""
     if isinstance(value, str):
         try:
             return float(value.strip()) == number
         except ValueError:
             return False
-    return isinstance(value, float) and value in (number, f32(number))
+    return isinstance(value, float) and value == number
 
 
 def drawn(panel: dict) -> tuple[dict, dict]:
@@ -1096,7 +1096,7 @@ def edits_started(step: dict) -> list:
 
 
 def test_the_helpers_of_rulings_80_to_84():
-    assert shows("0.015", 0.015) and shows(" 0.015 ", 0.015) and shows(f32(0.015), 0.015) and shows(0.015, 0.015)
+    assert shows("0.015", 0.015) and shows(" 0.015 ", 0.015) and not shows(f32(0.015), 0.015) and shows(0.015, 0.015)
     assert not shows("999.0", 0.015) and not shows("", 0.015) and not shows(0.0, 0.015) and not shows("0,015", 0.015)
     out = step_reports("x\n@@ASRP-STEP 3 BEGIN\nWarning: a b\nInfo: c\n@@ASRP-STEP 3 END\nError: outside\n")
     assert out == {3: [["Warning", "a b"], ["Info", "c"]]}
@@ -1540,3 +1540,85 @@ def test_fields_that_reached_a_scene_without_this_session_s_open_are_not_used(fo
     want = child(archive, [(E[2], NEW_E)])
     assert [(e["parent_revision"], e["revision"]) for e in foreign["events"]] == [(archive["R"], want)], (
         "something other than the source's own edit was published")
+
+
+# after the coordinator's mutation check of ticket 013: spellings of the same number, the reference in memory
+
+SPELLINGS = ["0.0150", "1.5e-2", " 0.015 "]  # each reads as the view's E, 0.015 (START), in another spelling
+
+
+def test_the_spellings_are_the_view_s_number():
+    assert all(float(s) == START[E] and s != repr(START[E]) for s in SPELLINGS)
+
+
+@pytest.fixture(scope="module")
+def spelling(archive) -> dict:
+    root = archive["root"] / "spelling"
+    store = session_store(archive, root)
+    steps = [open_step(archive, store)]
+    for text in SPELLINGS:
+        steps += [set_param(E, text), {"do": "apply"}]
+    before = official(store)
+    out = named(run_blender(root / "session", steps),
+                ["open", *[k for i in range(len(SPELLINGS)) for k in (f"set{i}", f"apply{i}")]])
+    out.update(before=before, after=official(store))
+    return out
+
+
+def test_a_typed_number_equal_to_the_view_s_in_another_spelling_changes_nothing(spelling):
+    """Rulings 38 and 60 as amended: E typed as 0.0150, 1.5e-2 or " 0.015 " (the view has 0.015) is unchanged: Apply
+    starts no process, publishes nothing and says nothing was changed, as for untouched fields."""
+    done(spelling["open"], "Open (ticket 009)")
+    for i, text in enumerate(SPELLINGS):
+        ok(spelling[f"set{i}"])
+        step = ok(spelling[f"apply{i}"])
+        assert step["spawned"] == [], f"{text!r}: processes started {[s['argv'] for s in step['spawned']]}"
+        said = [step["error"]] + [t for _level, t in step["reports"]]
+        assert any("nothing was changed" in s.lower() for s in said), f"{text!r}: {said}"
+    assert spelling["after"] == spelling["before"], "the store changed"
+
+
+REF_KEYS = ["open", "attach", "frame", "save", "memory0", "set_label", "apply_label", "memory1", "set_e", "apply_e", "memory2"]
+
+
+@pytest.fixture(scope="module")
+def ref_memory(archive) -> dict:
+    root = archive["root"] / "ref_memory"
+    store = session_store(archive, root)
+    blend = root / "m" / "M.blend"  # saved once BEFORE the edits, so the reference in memory carries the selection
+    blend.parent.mkdir(parents=True)
+    steps = [open_step(archive, store), attach(archive), {"do": "frame", "frame": 1},
+             {"do": "save", "how": "as", "filepath": str(blend)}, {"do": "memory"}, set_label(O_T, LABEL_T), {"do": "apply"}, {"do": "memory"}, set_param(E, NEW_E), {"do": "apply"},
+             {"do": "memory"}]
+    return named(run_blender(root / "session", steps), REF_KEYS)
+
+
+def memory_ref(step: dict) -> dict:
+    """The asrp_ref of the source Scene in memory (before any Save)."""
+    raw = ok(step)["memory"]["scenes"][SOURCE_SCENE].get("asrp_ref")
+    assert isinstance(raw, str) and raw, f"no asrp_ref in memory: {step['memory']['scenes'][SOURCE_SCENE]}"
+    return json.loads(raw)
+
+
+def test_after_an_apply_the_reference_in_memory_names_the_child(ref_memory, archive):
+    """Spec section 7 and ruling 61: right after each Apply, before any Save, the Scene's asrp_ref in memory names the
+    child revision (rename-only, then numeric)."""
+    done(ref_memory["open"], "Open (ticket 009)")
+    done(ref_memory["apply_label"], "Apply (rename)")
+    done(ref_memory["apply_e"], "Apply (E)")
+    assert memory_ref(ref_memory["memory0"])["revision"] == archive["R"]
+    assert memory_ref(ref_memory["memory1"])["revision"] == child(archive, [], {O_T: LABEL_T})
+    assert memory_ref(ref_memory["memory2"])["revision"] == child(archive, [(E[2], NEW_E)], {O_T: LABEL_T})
+
+
+def test_the_selection_in_memory_survives_a_rename_and_not_a_numeric_edit(ref_memory, archive):
+    """Ruling 61: after a rename-only Apply whose result verifies, asrp_ref.selection in memory is unchanged; after a
+    numeric Apply it is null, with no Save after the edits. (The file is saved once before them: right after an
+    attach the selection is not in the in-memory asrp_ref yet; measured, it is written at save time.)"""
+    done(ref_memory["attach"], "attach_result (ticket 010)")
+    done(ref_memory["apply_label"], "Apply (rename)")
+    done(ref_memory["apply_e"], "Apply (E)")
+    before = memory_ref(ref_memory["memory0"])["selection"]
+    assert isinstance(before, dict) and before["revision"] == archive["R"], before
+    assert memory_ref(ref_memory["memory1"])["selection"] == before
+    assert memory_ref(ref_memory["memory2"])["selection"] is None
