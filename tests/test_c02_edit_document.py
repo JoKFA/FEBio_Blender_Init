@@ -465,6 +465,8 @@ def refused(step: dict, what: str) -> dict:
     ok(step)
     assert not step["finished"] and step["error"], f"{what} was not refused: {step}"
     assert "could not be found" not in step["error"], f"the operator does not exist: {step['error']}"
+    # Rulings 86 and 44: a refusal that tells the user to press Apply names the button as drawn, "Apply edits".
+    assert not re.search(r"\bpress(es)? (the )?Apply\b(?! edits)", step["error"], re.IGNORECASE), step["error"]
     return step
 
 
@@ -1471,3 +1473,70 @@ def test_a_rename_whose_shown_result_no_longer_verifies_still_moves_the_file(los
     assert ok(lost["dirty"])["dirty"] is True, "the file is not marked changed"
     ref = the_ref(lost["read"][real(lost["probe_path"])])
     assert ref["revision"] == want and ref["selection"] is None, ref
+
+
+# ruling 86: edit fields count only when this Blender session made them (by binding a verified view to that Scene)
+
+FOREIGN = "Foreign scene"
+FOREIGN_KEYS = ["open", "panel_src", "remember", "make", "make2", "switch", "fields", "panel", "set_stored", "apply",
+                "switch_back", "open_again", "set_e", "apply_src"]
+
+
+@pytest.fixture(scope="module", params=["full_copy", "appended", "reregistered"])
+def foreign(request, archive) -> dict:
+    """Fields that reach a Blender Scene without this session's Open: Blender's full copy of the opened Scene, the
+    Scene appended (File > Append) from a saved copy of the file into the open file, the add-on disabled and enabled
+    again while the file stays open. Then the source Scene edits again (after a new Open in the third case)."""
+    case = request.param
+    root = archive["root"] / f"foreign_{case}"
+    store = session_store(archive, root)
+    a = root / "a" / "A.blend"
+    a.parent.mkdir(parents=True)
+    where = SOURCE_SCENE if case == "reregistered" else FOREIGN
+    copy = a.with_name("A_copy.blend")  # Blender cannot append from the open file itself: append from a byte copy
+    make = {
+        "full_copy": [{"do": "copy_scene", "type": "FULL_COPY", "name": FOREIGN}, {"do": "dirty"}],
+        "appended": [{"do": "save", "how": "as", "filepath": str(a)}, {"do": "copy_file", "src": str(a), "dst": str(copy)},
+                     {"do": "append_scene", "path": str(copy), "source": SOURCE_SCENE, "name": FOREIGN}],
+        "reregistered": [set_param(E, SIB_E), {"do": "reregister"}],
+    }[case]
+    steps = [open_step(archive, store), {"do": "panel"}, {"do": "remember_control", "owner_id": E[0], "field": E[1]},
+             *make]
+    steps += [{"do": "switch_scene", "name": where}, {"do": "fields"}, {"do": "panel"},
+              {"do": "set_stored", "scene": where, "owner_id": E[0], "field": E[1], "value": repr(NEW_E)},
+              {"do": "apply"}, {"do": "switch_scene", "name": SOURCE_SCENE},
+              open_step(archive, store) if case == "reregistered" else {"do": "dirty"},
+              set_param(E, NEW_E), {"do": "apply"}]
+    keys = FOREIGN_KEYS[:3] + (["make", "make1", "make2"] if case == "appended" else ["make", "make2"]) + FOREIGN_KEYS[5:]
+    out = named(run_blender(root / "session", steps), keys)
+    out.update(case=case, where=where, store=store, events=store_events(store))
+    return out
+
+
+def test_fields_that_reached_a_scene_without_this_session_s_open_are_not_shown(foreign):
+    """Ruling 86: the Scene carries the edit fields (set-up guard), but the edit panel draws no field and no Apply
+    button that works."""
+    done(foreign["open"], "Open (ticket 009)")
+    for k in ("make", "make2", "switch", "set_stored"):
+        ok(foreign[k])
+    params, _labels = field_keys(ok(foreign["fields"])["fields"], foreign["where"])
+    assert (E[0], E[1]) in params, f"set-up: the {foreign['case']} Scene carries no edit fields: {params}"
+    p = ok(foreign["panel"])
+    assert p["controls"]["params"] == [] and p["controls"]["labels"] == [], f"fields drawn: {p['controls']}"
+    working = [o for o in p["ops"] if o["idname"] == "asrp.apply_edits" and o["enabled"]]
+    assert not working, f"a working Apply is drawn: {working}"
+
+
+def test_fields_that_reached_a_scene_without_this_session_s_open_are_not_used(foreign, archive):
+    """Ruling 86: after a field value is changed in that Scene's properties, Apply there is refused before any process
+    starts, names "Open asset", and nothing is published; the source Scene then edits normally (in the third case
+    after it is opened again)."""
+    done(foreign["open"], "Open (ticket 009)")
+    ok(foreign["set_stored"])
+    step = refused(foreign["apply"], f"Apply in the {foreign['case']} Scene")
+    assert step["spawned"] == [], f"processes started: {[s['argv'] for s in step['spawned']]}"
+    assert "Open asset" in step["error"], step["error"]
+    done(foreign["apply_src"], "Apply in the source Scene afterwards")
+    want = child(archive, [(E[2], NEW_E)])
+    assert [(e["parent_revision"], e["revision"]) for e in foreign["events"]] == [(archive["R"], want)], (
+        "something other than the source's own edit was published")

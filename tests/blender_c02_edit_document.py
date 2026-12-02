@@ -79,6 +79,17 @@ Steps added for rulings 80 to 84:
                                                       Cache modifier plays)
     {"do": "memory"}                                  every Blender Scene's asrp* properties (custom or registered)
 
+Steps added for ruling 86:
+
+    {"do": "remember_control", "owner_id", "field"}   note which property the drawn control of that parameter edits
+    {"do": "set_stored", "scene", "owner_id", "field", "value"}
+                                                      write the value into that property of the field stored on the named
+                                                      Scene (found as in "fields", without drawing)
+    {"do": "append_scene", "path", "source", "name"}  File > Append of the Scene `source` from a saved .blend into the open
+                                                      file (bpy.data.libraries.load, link=False), renamed `name`
+    {"do": "reregister"}                              the add-on's unregister() then register() while the file stays open
+                                                      (what disabling and enabling it in the preferences calls)
+
 Each step is framed on stdout by "@@ASRP-STEP <i> BEGIN/END" lines (flushed), so the test can give each step the
 operator reports Blender prints in background mode ("Info: ...", "Warning: ...", "Error: ...").
 """
@@ -150,7 +161,11 @@ class Rec:
 
     def operator(self, idname, text="", **kw):
         op = types.SimpleNamespace()
-        self.log.append({"what": "op", "idname": idname, "text": str(text or ""), "props": op})
+        enabled, node = True, self
+        while node is not None:  # a button works only when its layout and every layout above it are enabled
+            enabled = enabled and bool(node.enabled)
+            node = node.parent
+        self.log.append({"what": "op", "idname": idname, "text": str(text or ""), "props": op, "enabled": enabled})
         return op
 
     def prop(self, data, name="", **kw):
@@ -242,7 +257,7 @@ def panel() -> dict:
             if r["what"] in ("label", "op", "prop") and r["text"]:
                 out["texts"].append({"panel": name, "text": r["text"]})
             if r["what"] == "op":
-                out["ops"].append({"panel": name, "idname": r["idname"], "text": r["text"]})
+                out["ops"].append({"panel": name, "idname": r["idname"], "text": r["text"], "enabled": r["enabled"]})
             if r["what"] == "prop":
                 d = r["data"]
                 out["props"].append({"panel": name, "name": r["name"], "text": r["text"],
@@ -555,25 +570,66 @@ def _groups_under(data, depth: int, out: list) -> None:
                 _groups_under(item, depth + 1, out)
 
 
+def field_groups(holder) -> list:
+    groups = []
+    for p in holder.bl_rna.properties:
+        if not p.is_runtime or p.type not in ("POINTER", "COLLECTION"):
+            continue
+        try:
+            value = getattr(holder, p.identifier)
+        except Exception:  # noqa: BLE001
+            continue
+        items = list(value) if p.type == "COLLECTION" else [value]
+        for item in items:
+            if isinstance(item, bpy.types.PropertyGroup):
+                groups.append(item)
+                _groups_under(item, 1, groups)
+    return groups
+
+
+REMEMBERED: dict = {}  # (owner_id, field) -> the identifier of the property the drawn control edits
+
+
+def remember_control(step: dict) -> dict:
+    hits = controls()["params"].get((step["owner_id"], step["field"]), [])
+    if len(hits) != 1:
+        raise RuntimeError(f"Physics setup draws {len(hits)} controls of {step['owner_id']} {step['field']}")
+    REMEMBERED[(step["owner_id"], step["field"])] = hits[0][1]
+    return {"property": hits[0][1]}
+
+
+def set_stored(step: dict) -> dict:
+    """Write a value into the field of (owner_id, field) that is stored on the named Scene, without drawing: the
+    property the drawn control edited (remember_control) of the PropertyGroup with those owner_id/field."""
+    key = (step["owner_id"], step["field"])
+    name = REMEMBERED[key]
+    hits = [g for g in field_groups(bpy.data.scenes[step["scene"]])
+            if (_str_attr(g, "owner_id"), _str_attr(g, "field")) == key]
+    if len(hits) != 1:
+        raise RuntimeError(f"{len(hits)} stored fields of {key} on {step['scene']}")
+    write_control(hits[0], name, step["value"])
+    return {"property": name, "now": _value_of(hits[0], name)}
+
+
+def append_scene(step: dict) -> dict:
+    """File > Append of a Scene datablock from a saved .blend into the open file (bpy.data.libraries.load)."""
+    before = {s.name for s in bpy.data.scenes}
+    with bpy.data.libraries.load(step["path"], link=False) as (src, dst):
+        dst.scenes = [step["source"]]
+    new = [s for s in bpy.data.scenes if s.name not in before]
+    if len(new) != 1:
+        raise RuntimeError(f"appending made {len(new)} Scenes")
+    new[0].name = step["name"]
+    return {"scene": new[0].name, "current": bpy.context.scene.name}
+
+
 def stored_fields() -> list:
     """The edit fields that exist (no draw): PropertyGroups under a Python-defined property of a Scene or the window
     manager with string `owner_id` and `field`, or string `entity_id`."""
     out = []
     holders = [(s.name, s) for s in bpy.data.scenes] + [("", bpy.context.window_manager)]
     for where, holder in holders:
-        groups = []
-        for p in holder.bl_rna.properties:
-            if not p.is_runtime or p.type not in ("POINTER", "COLLECTION"):
-                continue
-            try:
-                value = getattr(holder, p.identifier)
-            except Exception:  # noqa: BLE001
-                continue
-            items = list(value) if p.type == "COLLECTION" else [value]
-            for item in items:
-                if isinstance(item, bpy.types.PropertyGroup):
-                    groups.append(item)
-                    _groups_under(item, 1, groups)
+        groups = field_groups(holder)
         for g in groups:
             owner, field, ent = (_str_attr(g, k) for k in IDENTITY)
             if owner is not None and field is not None and (owner or field):
@@ -727,6 +783,16 @@ def run(step: dict) -> dict:
         return copy_scene(step)
     if do == "twin":
         return twin(step)
+    if do == "remember_control":
+        return remember_control(step)
+    if do == "set_stored":
+        return set_stored(step)
+    if do == "append_scene":
+        return append_scene(step)
+    if do == "reregister":  # the add-on disabled and enabled again while the file stays open
+        asrp_blender.unregister()
+        asrp_blender.register()
+        return {"reregistered": True}
     if do == "switch_scene":
         bpy.context.window.scene = bpy.data.scenes[step["name"]]
         return {"scene": bpy.context.scene.name}
