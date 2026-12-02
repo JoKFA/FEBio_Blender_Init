@@ -480,7 +480,7 @@ def advanced_panels(p: dict) -> set:
 # --- a base: A and B saved against one store --------------------------------------------------------------------
 
 
-def make_base(root: Path, archive: dict) -> dict:
+def make_base(root: Path, archive: dict, second: bool = False) -> dict:
     """Under root: a copy of the run, a store published from it ("库 store"), and in one Blender session Open R,
     attach the final layer, frame 1, Save As a/A.blend, Save As b/deep/B.blend (A and B reference the same store);
     then both read by a second process. The set-up this ticket builds on is checked step by step."""
@@ -492,13 +492,18 @@ def make_base(root: Path, archive: dict) -> dict:
     a, b = root / "a" / "A.blend", root / "b" / "deep" / "B.blend"
     for p in (a, b):
         p.parent.mkdir(parents=True)
+    opening = {"do": "open", "store": str(store), "revision": revision, "store_id": store_id}
+    extra = [{"do": "new_scene", "name": "Second"}, opening, {"do": "switch_scene", "name": "Scene"}] if second else []
     out = run_blender(root / "base_session", [
-        {"do": "open", "store": str(store), "revision": revision, "store_id": store_id},
+        opening,
         {"do": "attach", "results": str(run_dir), "object_id": O_T, "surface_id": F_T, "layer": LAYER},
         {"do": "frame", "frame": 1},
-        {"do": "panel"},
+        {"do": "panel"}, *extra,
         {"do": "save", "how": "as", "filepath": str(a)},
         {"do": "save", "how": "as", "filepath": str(b)}])
+    if second:
+        done(out[5], "SET-UP: Open in the second Blender Scene (ticket 009)")
+        out = out[:4] + out[7:]
     done(out[0], "SET-UP: Open (ticket 009)")
     done(out[1], "SET-UP: attach_result (ticket 010)")
     done(out[4], "SET-UP: Save As A (ticket 012)")
@@ -1294,3 +1299,316 @@ def test_the_same_locate_not_interrupted_commits_the_new_hint_and_deletes_nothin
     assert resolve_hint(ref["store_hint"], base["A"]) == real(interrupted["full"]), ref["store_hint"]
     assert interrupted["src_after_clean"] == interrupted["src_before"], "the original store was changed or deleted"
     assert interrupted["full_after_clean"] == interrupted["full_before"], "the copy changed"
+
+
+# --- ruling 88: where Locate applies, and what it leaves alone -----------------------------------------------------
+
+
+def edit_files(tmp: Path, edits: list[dict]) -> None:
+    """Change saved files in a Blender WITHOUT the add-on (one custom property of one Scene, saved under a new name
+    in the same folder), as a user with a plain Blender could."""
+    job, result = write_job(tmp, {"mode": "edit", "edits": edits})
+    done_ = subprocess.run(blender_argv(job), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=900, cwd=tmp, env=child_env(tmp))
+    assert done_.returncode == 0 and result.is_file(), done_.stdout[-4000:] + done_.stderr[-4000:]
+
+
+def scene_prop(entry: dict, scene: str, name: str):
+    [s] = [s for s in entry["scenes"] if s["name"] == scene]
+    return s["props"].get(name) or s["registered"].get(name) or None
+
+
+def scene_memory(memory: dict, scene: str) -> dict:
+    [s] = [s for s in memory["scenes"] if s["name"] == scene]
+    return s["props"]
+
+
+def offered_in_open_step(panel_step: dict) -> list:
+    """Locate store buttons drawn outside Advanced in a panel whose poll passes, and lines there that say the store
+    is missing."""
+    p = ok(panel_step)["panel"]
+    assert not p["errors"], p["errors"]
+    adv = advanced_panels(p)
+    hits = []
+    for name, meta in p["panels"].items():
+        if name in adv or not meta["poll"]:
+            continue
+        for i in meta["items"]:
+            if i["what"] == "op" and i.get("idname") == LOCATE_OP:
+                hits.append((name, "button"))
+            if i["what"] == "label" and "store" in i["text"].lower() and "missing" in i["text"].lower():
+                hits.append((name, i["text"]))
+    return hits
+
+
+def objects_state(dump_step: dict) -> list:
+    """Every mesh of the current scene: name, marks, rows, enabled caches (what a binding would change)."""
+    return [(o["name"], o["marks"], o["rows"], [c for c in o["caches"] if c["show_viewport"] or c["show_render"]])
+            for o in ok(dump_step)["dump"]["objects"]]
+
+
+LOOK = [{"do": "panel"}, {"do": "memory"}, {"do": "controls"}, {"do": "dump"}]
+NO_FIELDS = {"params": [], "labels": []}
+# the operator's refusal names the reason (assumed words; the rest of the wording is the implementer's)
+REASON = {"docs": ("document",), "damaged": ("damaged",), "noref": ("reference",), "copy": ("cop",)}
+
+
+@pytest.fixture(scope="module")
+def elsewhere(archive, tmp_path_factory) -> dict:
+    """Ruling 88, situations where Locate does not apply. A base with two bound Scenes; a copy of A whose Second
+    Scene has another document id (docs) and one whose Scene's asrp_ref carries a session id (damaged), both made in
+    a Blender without the add-on; then the store moved, so a missing store is also what a careless load would see.
+    Each file reopened: look, Locate the moved (right) store, look. And a fresh Blender's own Scene (no reference)."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_where")
+    base = make_base(root / "base", archive, second=True)
+    a = base["A"]
+    entry = read_files(root / "r0", [a])[real(a)]
+    ref = file_ref(entry)
+    assert scene_prop(entry, "Scene", "asrp_document_id") and file_ref(entry, "Second") is not None, (
+        "SET-UP (ticket 012): A's two bound Scenes")
+    files = {"docs": a.with_name("A_docs.blend"), "damaged": a.with_name("A_damaged.blend")}
+    edit_files(root / "edit", [
+        {"src": str(a), "dst": str(files["docs"]), "scene": "Second", "prop": "asrp_document_id",
+         "value": str(uuid.uuid4())},
+        {"src": str(a), "dst": str(files["damaged"]), "scene": "Scene", "prop": "asrp_ref",
+         "value": json.dumps({**ref, "session_id": str(uuid.uuid4())}, separators=(",", ":"))}])
+    edited = read_files(root / "r1", list(files.values()))
+    docs = {scene_prop(edited[real(files["docs"])], s, "asrp_document_id") for s in ("Scene", "Second")}
+    assert len(docs) == 2, f"SET-UP: the docs file's Scenes agree: {docs}"
+    assert file_ref(edited[real(files["damaged"])])["session_id"] is not None, "SET-UP: the damaged edit did not stick"
+    new = root / "base" / "elsewhere" / "搬家 store"
+    new.parent.mkdir(parents=True)
+    os.rename(base["store"], new)
+    new_before = snapshot(new)
+    out = {key: run_blender(root / key, [{"do": "open_file", "filepath": str(f)}, *LOOK,
+                                         {"do": "locate", "store": str(new)}, *LOOK])
+           for key, f in files.items()}
+    out["noref"] = run_blender(root / "noref", [*LOOK, {"do": "locate", "store": str(new)}, *LOOK])
+    return {"base": base, "new": new, "new_before": new_before, "new_after": snapshot(new), "out": out}
+
+
+@pytest.mark.parametrize("case", ["docs", "damaged", "noref"])
+def test_locate_does_not_apply_where_the_load_refused_for_another_reason(elsewhere, case):
+    """Ruling 88: Scenes that disagree on their document, a damaged reference, a Scene with no reference. The Open
+    step neither says the store is missing nor draws Locate store; Locate with the right store is refused and says
+    why; nothing is bound: no edit fields, no cache enabled, marks and rows as they were, every Scene property (the
+    asrp_ref included) as before, the File reference panel still says what is wrong, the store untouched."""
+    out = elsewhere["out"][case]
+    first = 0 if case == "noref" else 1
+    if case != "noref":
+        done(out[0], "File > Open")
+    panel0, mem0, ctl0, dump0, loc, panel1, mem1, ctl1, dump1 = out[first:first + 9]
+    assert not offered_in_open_step(panel0), f"{case}: Locate is offered: {offered_in_open_step(panel0)}"
+    ok(loc)
+    assert not loc["finished"], f"{case}: Locate store accepted the store here"
+    assert any(w in loc["error"].lower() for w in REASON[case]), f"{case}: the refusal does not say why: {loc['error']!r}"
+    assert loc["memory"]["scenes"] == ok(mem0)["memory"]["scenes"], f"{case}: Scene properties changed"
+    assert ok(mem1)["memory"]["scenes"] == ok(mem0)["memory"]["scenes"]
+    assert ok(ctl0)["controls"] == NO_FIELDS and ok(ctl1)["controls"] == NO_FIELDS, f"{case}: edit fields appeared"
+    assert objects_state(dump1) == objects_state(dump0), f"{case}: the meshes changed"
+    assert not [o for o in objects_state(dump1) if o[3]], f"{case}: a cache plays"
+    assert not offered_in_open_step(panel1), f"{case}: Locate is offered after the refusal"
+    if case != "noref":
+        shown = ok(panel1)["panel"]["panels"].get("ASRP_PT_file_reference", {})
+        assert shown.get("poll") and [i for i in shown["items"] if i["text"]], f"{case}: the problem is no longer shown"
+    assert elsewhere["new_after"] == elsewhere["new_before"]
+
+
+@pytest.fixture(scope="module")
+def copied(archive, tmp_path_factory) -> dict:
+    """Ruling 88: a full copy of a bound Scene made in Blender while the store is present."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_copy")
+    base = make_base(root / "base", archive)
+    store_before = snapshot(base["store"])
+    out = run_blender(root / "s", [
+        {"do": "open_file", "filepath": str(base["A"])}, {"do": "frame", "frame": 1},  # 0 1
+        {"do": "memory"}, {"do": "controls"}, {"do": "dump"},  # 2 3 4  the source before
+        {"do": "copy_scene", "type": "FULL_COPY", "name": "Copy"}, {"do": "switch_scene", "name": "Copy"},  # 5 6
+        *LOOK,  # 7 8 9 10
+        {"do": "locate", "store": str(base["store"])},  # 11
+        *LOOK,  # 12 13 14 15
+        {"do": "switch_scene", "name": "Scene"}, {"do": "frame", "frame": 1},  # 16 17
+        {"do": "memory"}, {"do": "controls"}, {"do": "dump"}])  # 18 19 20
+    return {"base": base, "out": out, "store_before": store_before, "store_after": snapshot(base["store"])}
+
+
+def test_a_full_copy_of_a_bound_scene_is_not_located_and_the_source_is_untouched(copied):
+    """Ruling 88: in a Blender copy of a bound Scene Locate is not offered, and is refused with the store present,
+    saying why; the copy gets no edit fields and its properties and meshes do not change. The source Scene then has
+    the same properties, fields, marks, rows and playing cache as before the copy."""
+    out = copied["out"]
+    done(out[0], "File > Open of A")
+    assert ok(out[3])["controls"] != NO_FIELDS, "SET-UP: the source Scene has no edit fields after the load"
+    assert tissue(out[4])["row2"] == PLAYS, "SET-UP: the source does not play after the load"
+    ok(out[5])
+    assert not offered_in_open_step(out[7]), f"the copy offers Locate: {offered_in_open_step(out[7])}"
+    loc = ok(out[11])
+    assert not loc["finished"], "Locate store accepted Blender's copy of a Scene"
+    assert any(w in loc["error"].lower() for w in REASON["copy"]), f"the refusal does not say why: {loc['error']!r}"
+    copy_before = scene_memory(ok(out[8])["memory"], "Copy")
+    assert scene_memory(loc["memory"], "Copy") == copy_before
+    assert scene_memory(ok(out[13])["memory"], "Copy") == copy_before
+    assert ok(out[9])["controls"] == NO_FIELDS and ok(out[14])["controls"] == NO_FIELDS, "the copy has edit fields"
+    assert objects_state(out[15]) == objects_state(out[10]), "the copy's meshes changed"
+    assert not offered_in_open_step(out[12])
+    assert scene_memory(ok(out[18])["memory"], "Scene") == scene_memory(ok(out[2])["memory"], "Scene"), "source changed"
+    assert ok(out[19])["controls"] == ok(out[3])["controls"], "the source's edit fields changed"
+    assert objects_state(out[20]) == objects_state(out[4]), "the source's meshes or cache changed"
+    assert copied["store_after"] == copied["store_before"]
+
+
+@pytest.fixture(scope="module")
+def working(archive, tmp_path_factory) -> dict:
+    """Ruling 88 (b): a Scene bound in this session (store present, result shown). The shown layer switched to
+    physics (the file saved final), E_mpa typed but not applied; Locate to a copy that does not verify (same bytes,
+    another U), then to a complete copy elsewhere; the .blend's bytes checked; Save; read; reopened. Also the same
+    Scene while a run is in progress."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_working")
+    base = make_base(root / "base", archive)
+    a = base["A"]
+    cand = root / "elsewhere" / "搬家 store"
+    shutil.copytree(base["store"], cand)
+    bad = root / "bad" / "搬家 store"
+    shutil.copytree(base["store"], bad)
+    (bad / "store.json").write_bytes(canonical({"format": "asrp-store/1", "store_id": str(uuid.uuid4())}))
+    before = {"store": snapshot(base["store"]), "cand": snapshot(cand)}
+    running = run_blender(root / "running", [
+        {"do": "open_file", "filepath": str(a)}, {"do": "stage_running", "on": True}, {"do": "panel"},
+        {"do": "memory"}, {"do": "locate", "store": str(cand)}, {"do": "stage_running", "on": False}])
+    a_sha = sha(a.read_bytes())
+    out = run_blender(root / "s", [
+        {"do": "open_file", "filepath": str(a)},  # 0
+        {"do": "set_layer", "layer": "physics"}, {"do": "frame", "frame": 1},  # 1 2
+        {"do": "dump"}, {"do": "memory"},  # 3 4
+        {"do": "set", "owner_id": E_FIELD[0], "field": E_FIELD[1], "value": NEW_E}, {"do": "controls"},  # 5 6
+        {"do": "locate", "store": str(bad)}, {"do": "controls"}, {"do": "dump"},  # 7 8 9
+        {"do": "locate", "store": str(cand)}, {"do": "controls"}, {"do": "dump"},  # 10 11 12
+        {"do": "sha", "path": str(a)}, {"do": "panel"}, {"do": "save", "how": "save"}])  # 13 14 15
+    read = read_files(root / "r", [a])
+    reopen = run_blender(root / "reopen", [{"do": "open_file", "filepath": str(a)}, {"do": "frame", "frame": 1},
+                                           {"do": "dump"}])
+    return {"base": base, "cand": cand, "running": running, "a_sha": a_sha, "out": out, "read": read,
+            "reopen": reopen, "before": before, "after": {"store": snapshot(base["store"]), "cand": snapshot(cand)}}
+
+
+def without_hint(ref: dict) -> dict:
+    return {k: v for k, v in ref.items() if k != "store_hint"}
+
+
+def test_locate_on_a_working_scene_only_moves_the_store(working):
+    """Ruling 88 (b): Locate under Advanced on a bound Scene showing the physics layer (the file saved final) with a
+    typed, unapplied E_mpa. A candidate that does not verify changes nothing. The complete copy: afterwards the shown
+    layer and its cache are the switched ones, the typed value is still in its field, the other fields, marks and rows
+    are as before, asrp_ref differs only in its hint, which leads to the copy; the .blend's bytes are as before."""
+    base, out = working["base"], working["out"]
+    done(out[0], "File > Open of A")
+    done(out[1], "the physics layer button")
+    assert tissue(out[3])["row2"] == [f32(x) for x in PHYSICS[1][2]], "SET-UP: the physics layer does not play"
+    ok(out[5])
+    typed = ok(out[6])["controls"]
+    assert any((o, f) == E_FIELD and float(v) == NEW_E for o, f, _, v in typed["params"]), f"SET-UP: {typed}"
+    mem4 = ok(out[4])["memory"]
+    ref4 = mem_ref(mem4)
+    bad = ok(out[7])
+    assert not bad["finished"], "a store with another U was accepted"
+    assert mem_ref(bad["memory"]) == ref4 and bad["memory"]["modifiers"] == mem4["modifiers"]
+    assert ok(out[8])["controls"] == typed and objects_state(out[9]) == objects_state(out[3])
+    good = done(out[10], "Locate store under Advanced")
+    assert without_hint(mem_ref(good["memory"])) == without_hint(ref4), "Locate changed the selection or the binding"
+    assert resolve_hint(mem_ref(good["memory"])["store_hint"], base["A"]) == real(working["cand"])
+    assert good["memory"]["modifiers"] == mem4["modifiers"], "the shown cache changed"
+    assert ok(out[11])["controls"] == typed, "the edit fields or the typed value changed"
+    assert objects_state(out[12]) == objects_state(out[3]), "the meshes or the shown layer changed"
+    assert tissue(out[12])["row2"] == [f32(x) for x in PHYSICS[1][2]]
+    assert ok(out[13])["sha256"] == working["a_sha"], "Locate wrote the .blend"
+    assert working["after"] == working["before"], "a store changed"
+
+
+def test_after_save_the_working_file_reads_from_the_candidate(working):
+    """Ruling 88 (b): after Save, a process without the add-on reads A's hint to the copy; a new Blender with the
+    add-on opens A and plays the layer the saved selection names."""
+    base = working["base"]
+    done(working["out"][15], "Save")
+    ref = file_ref(working["read"][real(base["A"])])
+    assert resolve_hint(ref["store_hint"], base["A"]) == real(working["cand"]), ref["store_hint"]
+    done(working["reopen"][0], "File > Open of A")
+    want = {"physics": PHYSICS, "final": FINAL}[ref["selection"]["layer"]][1][2]
+    state = tissue(working["reopen"][2])
+    assert state["enabled"] and state["row2"] == [f32(x) for x in want], state
+
+
+def test_locate_is_refused_and_disabled_while_a_run_is_in_progress(working):
+    """Ruling 88: while the add-on's run session is running, the Locate store button under Advanced is disabled and
+    the operator is refused, changing nothing."""
+    out = working["running"]
+    done(out[0], "File > Open of A")
+    assert ok(out[1])["running"], "SET-UP: the run session does not read as running"
+    p = ok(out[2])["panel"]
+    buttons = [i for n in advanced_panels(p) for i in p["panels"].get(n, {}).get("items", [])
+               if i.get("idname") == LOCATE_OP]
+    assert buttons and not any(b["enabled"] for b in buttons), f"Locate store under Advanced while running: {buttons}"
+    loc = ok(out[4])
+    assert not loc["finished"], "Locate store ran during a run"
+    assert loc["memory"]["scenes"] == ok(out[3])["memory"]["scenes"]
+
+
+def test_the_open_step_offers_locate_beside_open_asset_and_grows_two_rows_at_most(moved):
+    """Ruling 88 (as corrected): while the current Scene's store is missing, the Open step (ASRP_PT_asset) draws the
+    line, Locate store and the Open asset button, both enabled; it has at most two rows more than the same file once
+    located (rows counted from the recording layout as tools/check_panel.py counts them headless); after a successful
+    Locate the Open step draws no Locate store."""
+    s = moved["s"]
+
+    def ops(step):
+        return {i["idname"]: i["enabled"] for i in ok(step)["panel"]["panels"]["ASRP_PT_asset"]["items"]
+                if i["what"] == "op"}
+
+    missing = ops(s[1])
+    assert missing.get(LOCATE_OP) is True and missing.get("asrp.open_asset") is True, missing
+    done(s[2], "Locate store")
+    assert LOCATE_OP not in ops(s[6]), "the Open step still offers Locate store after a successful Locate"
+    rows_missing = ok(s[1])["panel"]["panels"]["ASRP_PT_asset"]["rows"]
+    rows_located = ok(s[6])["panel"]["panels"]["ASRP_PT_asset"]["rows"]
+    assert rows_missing <= rows_located + 2, f"the Open step has {rows_missing} rows missing, {rows_located} located"
+
+
+@pytest.fixture(scope="module")
+def result_kept(archive, tmp_path_factory) -> dict:
+    """Ruling 88: the store in place, the saved result's run folder gone at reopen; Save; reopen; Save."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_kept")
+    base = make_base(root / "base", archive)
+    entry = read_files(root / "r0", [base["A"]])[real(base["A"])]
+    [cache] = [c["resolved"] for o in entry["objects"] if o["marks"].get("asrp_object_id") == O_T for c in o["caches"]]
+    export = Path(cache).parent  # the run folder AND the cache exported from it are gone: the result cannot be shown
+    assert real(export).startswith(real(root)) and real(export) != real(base["run"]), f"SET-UP: export folder {export}"
+    moves = [(base["run"].parent, base["run"].parent.with_name("run.away")), (export, export.with_name("export.away"))]
+    for src, dst in moves:
+        os.rename(src, dst)
+    try:
+        steps = [{"do": "open_file", "filepath": str(base["A"])}, {"do": "frame", "frame": 1}, {"do": "dump"},
+                 {"do": "save", "how": "save"}]
+        s1 = run_blender(root / "s1", steps)
+        r1 = read_files(root / "r1", [base["A"]])
+        s2 = run_blender(root / "s2", steps)
+        r2 = read_files(root / "r2", [base["A"]])
+    finally:
+        for src, dst in moves:
+            os.rename(dst, src)
+    return {"base": base, "s": [s1, s2], "r": [r1, r2]}
+
+
+def test_a_selection_that_could_not_be_shown_is_kept_by_save(result_kept):
+    """Ruling 88: a Scene whose saved result is missing at reopen keeps that selection in its reference at the next
+    Save, and at the Save after another reopen."""
+    base = result_kept["base"]
+    want = base["refs"]["A"]["selection"]
+    for i in (0, 1):
+        done(result_kept["s"][i][0], "File > Open of A")
+        assert not tissue(result_kept["s"][i][2])["enabled"], "SET-UP: the result still plays although it is gone"
+        done(result_kept["s"][i][3], "Save")
+        ref = file_ref(result_kept["r"][i][real(base["A"])])
+        assert ref["selection"] == want, f"after save {i + 1} the selection is {ref['selection']}, saved was {want}"
