@@ -145,6 +145,8 @@ for job in spec["jobs"]:
         session = asrp_blender.SESSION
         session.reset()
         session.state, session.run_dir, session.target, session.handled = "complete", Path(job["run_dir"]), "asset", False
+        # where the run started, as start_run records it for an old-path run (ruling 102b: no origin, no delivery)
+        session.origin = (scene.session_uid, asrp_blender.job_owner.LOADS[0])
         reads = []
         real = {"open": builtins.open, "io_open": io.open, "os_open": os.open}
         builtins.open, io.open, os.open = (recording(real["open"], reads), recording(real["io_open"], reads),
