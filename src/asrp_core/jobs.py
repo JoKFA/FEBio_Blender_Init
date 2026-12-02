@@ -107,8 +107,18 @@ class Job:
     def finish(self, status: str, *, digest: str | None = None, diagnostic: str | None = None) -> None:
         self._update(status=status, results_sha256=digest, diagnostic=diagnostic)
 
+    def fail(self, error: RevisionError | None = None) -> None:
+        diagnostic = "The simulation failed. See the run report for details."
+        if error is not None:
+            diagnostic = {
+                "io": "A file operation for the job failed.",
+                "missing": "A file or program required by the job was missing.",
+                "digest_mismatch": "Run evidence did not match its expected digest.",
+            }.get(error.details["code"], "The job could not be completed.")
+        self.finish("failed", diagnostic=diagnostic)
+
     def check_motion(self, manifest: dict) -> None:
-        # The archive reader already verified these bytes against the provenance.
+        # The reader checks against provenance. Both archived files can agree and still differ from the request.
         actual = next(ref["sha256"] for ref in manifest["evidence"] if ref["path"] == TRAJECTORY)
         expected = self.record["request"]["trajectory_sha256"]
         if actual != expected:
@@ -154,23 +164,35 @@ def record_job(root: Path, request_path: Path, binding: dict, motion: Path, moti
     return job
 
 
-def _recover(root: Path, record: dict) -> dict:
+def _matches_completed_run(run_dir: Path, record: dict) -> bool:
+    read = results.read_results_manifest(run_dir)
+    if read.sha256 != record["results_sha256"]:
+        return False
+    binding = canonical(_binding(record["request"]))
+    digests = [ref["sha256"] for ref in read.manifest["evidence"] if ref["path"] == results.JOB_BINDING_NAME]
+    return digests == [sha256(binding)] and results.read_member(run_dir, results.JOB_BINDING_NAME) == binding
+
+
+def _confirm_result(root: Path, record: dict) -> dict:
+    unconfirmed = record | {"results_sha256": None}
     hint = record["run_hint"]
     request = record["request"]
     try:
-        if not isinstance(hint, str) or not hint:
-            return record
+        if not isinstance(hint, str) or not hint or hint.replace("\\", "/").startswith("//"):
+            return unconfirmed
         path = Path(hint)
         if path.anchor and not path.is_absolute():
-            return record  # A drive-relative or rooted Windows path depends on ambient state.
+            return unconfirmed  # A drive-relative or rooted Windows path depends on ambient state.
         run_dir = (root / path).resolve()
+        if record["status"] == "complete":
+            return record if _matches_completed_run(run_dir, record) else unconfirmed
         read = results.read_results_file(run_dir)
         scene = read.manifest["scene"]
         if scene["store_id"] != request["store_id"] or scene["revision"] != request["revision"]:
-            return record
+            return unconfirmed
         evidence = {ref["path"]: ref["sha256"] for ref in read.manifest["evidence"]}
         if evidence[TRAJECTORY] != request["trajectory_sha256"] or results.JOB_BINDING_NAME not in evidence:
-            return record
+            return unconfirmed
         binding = results.read_member(run_dir, results.JOB_BINDING_NAME)
         # Check that the association was read from the same evidence snapshot as the results digest.
         if (sha256(binding) == evidence[results.JOB_BINDING_NAME]
@@ -178,6 +200,21 @@ def _recover(root: Path, record: dict) -> dict:
             return record | {"status": "complete", "results_sha256": read.sha256, "diagnostic": None}
     except (RevisionError, OSError, ValueError, RuntimeError, ArithmeticError, TypeError, LookupError):
         pass  # An incomplete or damaged run contributes no completion evidence.
+    return unconfirmed
+
+
+def _read_record(root: Path, path: Path, store_id: str) -> dict:
+    safe_path = _mailbox_path(root, f"jobs/{path.name}")
+    raw = revision_store.read_regular(root, safe_path)
+    record = strict_json(raw, path)
+    if not isinstance(record, dict) or set(record) != RECORD_FIELDS:
+        raise RevisionError("invalid", "Invalid job record fields", path)
+    if record["format"] != FORMAT:
+        raise RevisionError("unsupported_format", "Unknown job record format", path, FORMAT, record["format"])
+    request = record["request"]
+    _check_request(request, path)
+    if request["job_id"] != path.stem or request["store_id"] != store_id or record["status"] not in STATES:
+        raise RevisionError("invalid", "Job record identity or status differs from its mailbox", path)
     return record
 
 
@@ -188,6 +225,8 @@ def list_jobs(store: Path, expected_store_id: str, document: str, binding: str, 
     owner = None if owner == "-" else owner
     _owner_path(owner, "--owner-file")
 
+    found = []
+    unreadable = []
     try:
         root = store.resolve()
         if not root.exists():
@@ -197,38 +236,29 @@ def list_jobs(store: Path, expected_store_id: str, document: str, binding: str, 
         try:
             paths = sorted(directory.iterdir())
         except FileNotFoundError:
-            return {"jobs": []}
+            paths = []
         except NotADirectoryError as exc:
             raise RevisionError("invalid", "The job mailbox must be a directory", directory) from exc
 
-        found = []
         for path in paths:
             job_id = path.stem
             if path.suffix != ".json" or not revision_store.is_uuid4(job_id):
                 continue
-            safe_path = _mailbox_path(root, f"jobs/{path.name}")
-            raw = revision_store.read_regular(root, safe_path)
-            record = strict_json(raw, path)
-            if not isinstance(record, dict) or set(record) != RECORD_FIELDS:
-                raise RevisionError("invalid", "Invalid job record fields", path)
-            if record["format"] != FORMAT:
-                raise RevisionError("unsupported_format", "Unknown job record format", path, FORMAT, record["format"])
+            try:
+                record = _read_record(root, path, store_id)
+            except (RevisionError, OSError):
+                unreadable.append(job_id)
+                continue
             request = record["request"]
-            _check_request(request, path)
-            if (request["job_id"] != job_id or request["store_id"] != store_id or record["status"] not in STATES):
-                raise RevisionError("invalid", "Job record identity or status differs from its mailbox", path)
             if (request["document_id"], request["binding_id"], request["owner_file"]) == (document, binding, owner):
-                if record["status"] == "complete":
-                    if not _is_digest(record["results_sha256"]):
-                        raise RevisionError("invalid", "Complete job requires a results digest", path)
+                if record["status"] in ("starting", "running", "complete"):
+                    record = _confirm_result(root, record)
                 else:
                     record["results_sha256"] = None
-                    if record["status"] in ("starting", "running"):
-                        record = _recover(root, record)
                 found.append(record)
     except OSError as exc:
         raise RevisionError("io", f"Cannot read job mailbox: {exc.strerror or type(exc).__name__}",
                             exc.filename or store) from exc
     except (ValueError, RuntimeError) as exc:
         raise RevisionError("invalid", f"Cannot resolve job mailbox: {exc}", store) from exc
-    return {"jobs": found}
+    return {"jobs": found, "unreadable": unreadable}

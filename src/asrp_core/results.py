@@ -114,10 +114,8 @@ def inspect(target: Path) -> ResultsRead:
     raise RevisionError("missing", "No results manifest, run records or playback package in this folder", target)
 
 
-def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
-    """Verify the published bytes, then derive the manifest again from the same evidence bytes."""
-    from asrp_core import legacy_results
-
+def read_results_manifest(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
+    """Read the canonical manifest and its digest without opening any referenced file."""
     raw = read_member(root, name)
     value = strict_json(raw, name)
     if not isinstance(value, dict) or not isinstance(value.get("format"), str):
@@ -129,7 +127,15 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
         raise RevisionError("invalid", f"Results file lacks {', '.join(absent)}", name)
     if set(value) != MANIFEST_FIELDS or raw != canonical(value):
         raise RevisionError("invalid", "Expected the canonical results object with exactly its declared fields", name)
+    return ResultsRead(value, sha256(raw))
 
+
+def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
+    """Verify the published bytes, then derive the manifest again from the same evidence bytes."""
+    from asrp_core import legacy_results
+
+    read = read_results_manifest(root, name)
+    value = read.manifest
     marked = os.path.lexists(root / REQUIRED_NAME)
     if marked:
         check_required_marker(root)
@@ -138,7 +144,7 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
     for key, expected in actual.items():
         if canonical(value[key]) != canonical(expected):
             raise RevisionError("invalid", "The results field differs from the verified run", f"{name}#/{key}")
-    return ResultsRead(value, sha256(raw))
+    return read
 
 
 def _check_file_references(root: Path, manifest: dict, name: str) -> dict[str, bytes]:

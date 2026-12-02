@@ -289,7 +289,7 @@ def run_scene(args: argparse.Namespace, show) -> int:
     def fail_job(error: RevisionError) -> int:
         if job is not None:
             try:
-                job.finish("failed", diagnostic=str(error))
+                job.fail(error)
             except RevisionError as exc:
                 error = RevisionError(**(error.details | {"message": f"{error}. Job record update failed: {exc}"}))
         return error_exit(error)
@@ -345,8 +345,11 @@ def run_scene(args: argparse.Namespace, show) -> int:
     r = result.report
     if job is not None:
         try:
-            diagnostic = None if result.status == "complete" else r["checks"]["a"]["message"]
-            job.finish(result.status, digest=digest, diagnostic=diagnostic)
+            if result.status == "failed":
+                job.fail()
+            else:
+                diagnostic = None if result.status == "complete" else r["checks"]["a"]["message"]
+                job.finish(result.status, digest=digest, diagnostic=diagnostic)
         except RevisionError as exc:
             return error_exit(RevisionError(**(exc.details | {"message": f"Job record update failed: {exc}"})))
     g = r["generator"]
