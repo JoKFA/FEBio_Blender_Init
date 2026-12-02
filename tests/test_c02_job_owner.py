@@ -624,7 +624,7 @@ def test_C02_job_owner_command_index_finds_the_command_word_not_a_folder_named_a
     """The rule the driver and the tests use to find the core's command word in a command line the add-on built: a
     project folder named asrp (the main checkout is E:/.../asrp) must not be taken for the command."""
     uv = r"C:\Users\x\.local\bin\uv.exe"
-    for project in (r"E:\Codebase\asrp", r"E:\Codebase\asrp\.claude\worktrees\agent-x", "/home/u/asrp"):
+    for project in (r"D:\work\asrp", r"D:\work\asrp\checkouts\copy-x", "/home/u/asrp"):
         argv = [uv, "run", "--no-sync", "--project", project, "asrp", "run", "R", "t.json", "--job", "q.json"]
         assert argv[command_index(argv)] == "run", (project, command_index(argv))
         argv = [uv, "run", "--no-sync", "--project", project, "asrp", "jobs", "list", "--store", r"E:\asrp\store"]
@@ -632,7 +632,7 @@ def test_C02_job_owner_command_index_finds_the_command_word_not_a_folder_named_a
     assert command_index([sys.executable, "-B", "-m", "asrp_core.cli", "run", "R"]) == 4
     assert command_index([r"E:\asrp\.venv\Scripts\asrp.exe", "scene", "inspect"]) == 1
     assert command_index([uv, "run", "python", "x.py"]) is None
-    old = next(i for i, a in enumerate([uv, "run", "--project", r"E:\Codebase\asrp", "asrp", "run"])
+    old = next(i for i, a in enumerate([uv, "run", "--project", r"D:\work\asrp", "asrp", "run"])
                if Path(a).name.lower() == "asrp")
     assert old == 3, "the previous rule took the project folder: this test would prove nothing"
 
