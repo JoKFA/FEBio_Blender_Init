@@ -34,6 +34,8 @@ observed and the next step goes on whatever happened (an exception is recorded, 
     {"do": "copy_scene", "type", "name"}               bpy.ops.scene.new(type=) (Blender's own copy), renamed, the
                                                        current Scene set back
     {"do": "set_layer", "layer"}                       bpy.ops.asrp.set_layer(layer=): the Results panel's layer button
+    {"do": "press_drawn", "panel", "idnames"}          draw that panel; press the first drawn button of one of those
+                                                       operators with the properties the panel set on it
     {"do": "load_playback", "directory", "version"}    bpy.ops.asrp.load_playback(directory=, version=): Advanced >
                                                        Load result on a playback package folder
     {"do": "stage_running", "on"}                      asrp_blender.SESSION.state = "running" / "idle" (the add-on's run
@@ -330,7 +332,8 @@ def panel(asrp_blender) -> dict:
         for r in log:
             item = {"what": r["what"], "text": r["text"]}
             if r["what"] == "op":
-                item.update(idname=r["idname"], shown=r["text"] or op_label(r["idname"]), enabled=r["enabled"])
+                item.update(idname=r["idname"], shown=r["text"] or op_label(r["idname"]), enabled=r["enabled"],
+                            props={k: plain(v) for k, v in vars(r["props"]).items()})
             meta["items"].append(item)
         meta["rows"] = rows_of(log)  # the panel's drawn rows, counted as tools/check_panel.py counts them
         out["panels"][name] = meta
@@ -493,6 +496,16 @@ def run(step: dict, asrp_blender) -> dict:
         new.name = step["name"]
         bpy.context.window.scene = source
         return {"scene": new.name}
+    if do == "press_drawn":  # press the first button of one of these operators the panel draws, with its drawn props
+        for r in draw(getattr(asrp_blender, step["panel"])):
+            if r["what"] == "op" and r["idname"] in step["idnames"]:
+                family, name = r["idname"].split(".", 1)
+                props = dict(vars(r["props"]))
+                call = getattr(getattr(bpy.ops, family), name)
+                out = press(lambda call=call, props=props: call(**props))
+                out.update(pressed=r["idname"], props={k: plain(v) for k, v in props.items()})
+                return out
+        return {"finished": False, "state": [], "error": "", "pressed": None}
     if do == "load_playback":  # Advanced > Load result on a package folder (tickets 010, 011)
         return press(lambda: bpy.ops.asrp.load_playback(directory=step["directory"], version=step["version"]))
     if do == "set_layer":

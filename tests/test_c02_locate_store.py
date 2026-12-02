@@ -1775,14 +1775,9 @@ def write_package(folder: Path) -> Path:
     return folder
 
 
-@pytest.fixture(scope="module")
-def kept_then_package(archive, tmp_path_factory) -> dict:
-    """The kept selection of ruling 88 (the saved result's run folder and cache gone at reopen, store fine), then a
-    package attached through Advanced > Load result; Save; read; reopened."""
-    blender_exe()
-    root = tmp_path_factory.mktemp("c02_locate_package")
-    base = make_base(root / "base", archive)
-    package = write_package(root / "pkg")
+def hide_saved_result(base: dict, root: Path) -> list:
+    """Move the saved result's run folder and the cache exported from it out of the way (the store stays): at reopen
+    the saved selection cannot be shown (ruling 88's kept selection). Returns the moves, to undo them."""
     entry = read_files(root / "r0", [base["A"]])[real(base["A"])]
     [cache] = [c["resolved"] for o in entry["objects"] if o["marks"].get("asrp_object_id") == O_T for c in o["caches"]]
     export = Path(cache).parent
@@ -1790,30 +1785,121 @@ def kept_then_package(archive, tmp_path_factory) -> dict:
     moves = [(base["run"].parent, base["run"].parent.with_name("run.away")), (export, export.with_name("export.away"))]
     for src, dst in moves:
         os.rename(src, dst)
+    return moves
+
+
+def undo_moves(moves: list) -> None:
+    for src, dst in moves:
+        os.rename(dst, src)
+
+
+PKG_OBJECT, PKG_SURFACE = "bundle.object", "bundle.surface"  # ruling 42: a package's own object and surface ids
+
+
+@pytest.fixture(scope="module")
+def kept_with_package(archive, tmp_path_factory) -> dict:
+    """The kept selection (saved result gone at reopen, store fine). Session 1: a package loaded through Advanced >
+    Load result; Save; read; reopened. Session 2 (on that saved file): the package loaded and attach_result on it
+    (ruling 74); Save; read; reopened."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_package")
+    base = make_base(root / "base", archive)
+    package = write_package(root / "pkg")
+    a = str(base["A"])
+    moves = hide_saved_result(base, root)
     try:
-        out = run_blender(root / "s", [
-            {"do": "open_file", "filepath": str(base["A"])}, {"do": "frame", "frame": 1}, {"do": "dump"},
-            {"do": "load_playback", "directory": str(package), "version": "physics"}, {"do": "memory"},
-            {"do": "save", "how": "save"}])
-        read = read_files(root / "r", [base["A"]])
-        reopen = run_blender(root / "reopen", [{"do": "open_file", "filepath": str(base["A"])}, {"do": "memory"}])
+        s1 = run_blender(root / "s1", [
+            {"do": "open_file", "filepath": a}, {"do": "frame", "frame": 1}, {"do": "dump"},
+            {"do": "load_playback", "directory": str(package), "version": "physics"}, {"do": "save", "how": "save"}])
+        r1 = read_files(root / "r1", [base["A"]])
+        o1 = run_blender(root / "o1", [{"do": "open_file", "filepath": a}, {"do": "memory"}])
+        s2 = run_blender(root / "s2", [
+            {"do": "open_file", "filepath": a},
+            {"do": "load_playback", "directory": str(package), "version": "physics"},
+            {"do": "attach", "results": str(package), "object_id": PKG_OBJECT, "surface_id": PKG_SURFACE,
+             "layer": "physics"}, {"do": "save", "how": "save"}])
+        r2 = read_files(root / "r2", [base["A"]])
+        o2 = run_blender(root / "o2", [{"do": "open_file", "filepath": a}, {"do": "memory"}])
     finally:
-        for src, dst in moves:
-            os.rename(dst, src)
-    return {"base": base, "out": out, "read": read, "reopen": reopen}
+        undo_moves(moves)
+    return {"base": base, "s1": s1, "r1": r1, "o1": o1, "s2": s2, "r2": r2, "o2": o2}
 
 
-def test_attaching_a_package_ends_the_kept_selection(kept_then_package):
-    """Ruling 91: a Scene keeping a saved selection it could not show (ruling 88) loses it with any attach: after a
-    package is loaded through Advanced > Load result, Save writes a selection that is not the old one, and a new
-    Blender reopening the file holds no old selection either."""
-    base, out = kept_then_package["base"], kept_then_package["out"]
-    old = base["refs"]["A"]["selection"]
-    done(out[0], "File > Open of A")
-    assert not tissue(out[2])["enabled"], "SET-UP: the saved result still plays although it is gone"
-    done(out[3], "Load result of a package (tickets 010, 011)")
-    done(out[5], "Save")
-    saved = file_ref(kept_then_package["read"][real(base["A"])])
-    assert saved["selection"] != old, f"the old selection was written back after a package was attached: {old}"
-    done(kept_then_package["reopen"][0], "File > Open of A")
-    assert mem_ref(ok(kept_then_package["reopen"][1])["memory"])["selection"] != old, "the old selection came back"
+def test_a_package_does_not_end_the_kept_selection(kept_with_package):
+    """Ruling 91 (corrected), rulings 42 and 59: a package shown on its own preview mesh is not part of the Scene's
+    binding, so neither Advanced > Load result of a package nor attach_result on it ends a kept selection: each Save
+    still writes the original selection, and a new Blender reopening the file holds it."""
+    k = kept_with_package
+    base, old = k["base"], k["base"]["refs"]["A"]["selection"]
+    done(k["s1"][0], "File > Open of A")
+    assert not tissue(k["s1"][2])["enabled"], "SET-UP: the saved result still plays although it is gone"
+    done(k["s1"][3], "Load result of a package (tickets 010, 011)")
+    done(k["s1"][4], "Save")
+    assert file_ref(k["r1"][real(base["A"])])["selection"] == old, "Load result of a package ended the kept selection"
+    assert mem_ref(ok(k["o1"][1])["memory"])["selection"] == old, "the reopened file lost the kept selection"
+    done(k["s2"][1], "Load result of a package")
+    done(k["s2"][2], "attach_result on the package (ruling 74)")
+    done(k["s2"][3], "Save")
+    assert file_ref(k["r2"][real(base["A"])])["selection"] == old, "attach_result on a package ended the kept selection"
+    assert mem_ref(ok(k["o2"][1])["memory"])["selection"] == old, "the reopened file lost the kept selection"
+
+
+FINAL_2 = [REST, [[0.0, -0.0, 3.5], [2.0, 0.0, 4.5], [1.0, 1.0, 7.0], [1.0, 2.0, 6.5]]]  # another run: row 2 at z = 7
+
+
+@pytest.fixture(scope="module")
+def kept_then_run(archive, tmp_path_factory) -> dict:
+    """The kept selection, then another valid run of the same scene (the run copied, its final layer other values,
+    resealed) attached to the tissue; Save; read. Then, reopened, the shown result cleared with the control the
+    Results panel draws for it; Save; read."""
+    blender_exe()
+    root = tmp_path_factory.mktemp("c02_locate_run2")
+    base = make_base(root / "base", archive)
+    run2 = root / "base" / "run2" / base["run"].name
+    shutil.copytree(base["run"], run2)
+    set_layer(run2, "final", FINAL_2)
+    reseal(run2)
+    a = str(base["A"])
+    moves = hide_saved_result(base, root)
+    try:
+        s1 = run_blender(root / "s1", [
+            {"do": "open_file", "filepath": a},
+            {"do": "attach", "results": str(run2), "object_id": O_T, "surface_id": F_T, "layer": LAYER},
+            {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "save", "how": "save"}])
+        r1 = read_files(root / "r1", [base["A"]])
+        s2 = run_blender(root / "s2", [
+            {"do": "open_file", "filepath": a}, {"do": "panel"},
+            {"do": "press_drawn", "panel": "ASRP_PT_results",
+             "idnames": ["asrp.clear_result", "asrp.remove_result", "asrp.detach_result"]},
+            {"do": "memory"}, {"do": "save", "how": "save"}])
+        r2 = read_files(root / "r2", [base["A"]])
+    finally:
+        undo_moves(moves)
+    return {"base": base, "run2": run2, "s1": s1, "r1": r1, "s2": s2, "r2": r2}
+
+
+def test_a_run_attached_to_the_tissue_replaces_the_kept_selection(kept_then_run):
+    """Ruling 91 (corrected): attaching another run's result to the tissue ends the kept selection: Save writes the
+    new run's selection (its results hint leads to that run, its digest differs), not the original."""
+    k = kept_then_run
+    base, old = k["base"], k["base"]["refs"]["A"]["selection"]
+    done(k["s1"][0], "File > Open of A")
+    done(k["s1"][1], "attach_result of another run (ticket 010)")
+    assert tissue(k["s1"][3])["row2"] == [f32(x) for x in FINAL_2[1][2]], "SET-UP: the other run does not play"
+    done(k["s1"][4], "Save")
+    sel = file_ref(k["r1"][real(base["A"])])["selection"]
+    assert isinstance(sel, dict) and sel["results_sha256"] != old["results_sha256"], f"Save wrote {sel}"
+    assert resolve_hint(sel["results_hint"], base["A"]) in {real(k["run2"]), real(k["run2"] / "results.json")}, sel
+
+
+def test_clearing_the_shown_result_ends_the_kept_selection(kept_then_run):
+    """Ruling 91 (corrected): the user clears the shown result with the control the Results panel draws for it; Save
+    then writes a null selection, not the original."""
+    k = kept_then_run
+    done(k["s2"][0], "File > Open of A")
+    pressed = ok(k["s2"][2])
+    assert pressed["pressed"], ("the Results panel draws no control that clears the shown result: "
+                                f"{[i for i in ok(k['s2'][1])['panel']['panels']['ASRP_PT_results']['items']]}")
+    done(pressed, f"the Results panel's {pressed['pressed']}")
+    done(k["s2"][4], "Save")
+    assert file_ref(k["r2"][real(k["base"]["A"])])["selection"] is None, "Save did not write a null selection"
