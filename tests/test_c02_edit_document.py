@@ -792,7 +792,7 @@ def test_physics_setup_holds_the_edit_controls_and_stays_closed_by_default(main)
 
 
 SINGLE_KEYS = ["open", "attach", "frame", "label", "apply_label", "frame_l", "dump_l", "set_e", "apply_e", "frame_e",
-               "dump_e", "probe"]
+               "dump_e", "reattach", "frame_r", "dump_r", "set_d", "apply_d", "frame_d", "dump_d", "probe"]
 
 
 @pytest.fixture(scope="module")
@@ -804,6 +804,8 @@ def single(archive) -> dict:
     steps = [open_step(archive, store), attach(archive), {"do": "frame", "frame": 1},
              set_label(O_T, LABEL_T), {"do": "apply"}, {"do": "frame", "frame": 1}, {"do": "dump"},
              set_param(E, NEW_E), {"do": "apply"}, {"do": "frame", "frame": 1}, {"do": "dump"},
+             attach(archive), {"do": "frame", "frame": 1}, {"do": "dump"},
+             set_param(DAMP, NEW_DAMP), {"do": "apply"}, {"do": "frame", "frame": 1}, {"do": "dump"},
              {"do": "save", "how": "copy", "filepath": str(probe)}]
     out = named(run_blender(root / "session", steps), SINGLE_KEYS)
     out.update(store=store, probe_path=probe, read=None)
@@ -829,15 +831,31 @@ def test_a_rename_only_edit_sends_one_op_and_keeps_the_verified_result(single, a
 
 def test_one_changed_number_sends_one_op_and_clears_the_result(single, archive):
     """Ruling 38 and check 3: then one changed number sends one set_material op from the renamed child; the result is
-    no longer active (at rest at frame 1; no selection in what Save Copy writes)."""
+    no longer active (at rest at frame 1)."""
     done(single["apply_label"], "Apply (rename)")
     step = done(single["apply_e"], "Apply (E)")
     assert op_set(patch_of(step)) == ops({"op": "set_material", "id": O_T, "field": "E_mpa", "value": NEW_E})
     parent = child(archive, [], {O_T: LABEL_T})
     want = child(archive, [(E[2], NEW_E)], {O_T: LABEL_T})
     events = {(e["parent_revision"], e["revision"]) for e in store_events(single["store"])}
-    assert (parent, want) in events and len(events) == 2, events
+    assert (parent, want) in events, events
     at_rest(ok(single["dump_e"])["dump"])
+
+
+def test_a_damping_edit_clears_the_result_too(single, archive):
+    """Coordinator's ruling on check 3: any numeric edit clears the active session, state and selection, damping
+    included. R's result chosen again plays on the E child; one changed damping sends one set_mass_damping op; the
+    result is no longer active (at rest at frame 1; no selection in what Save Copy writes)."""
+    done(single["apply_e"], "Apply (E)")
+    parent = child(archive, [(E[2], NEW_E)], {O_T: LABEL_T})
+    done(single["reattach"], "attaching R's result again")
+    plays_final(ok(single["dump_r"])["dump"], archive, parent, archive["R"])
+    step = done(single["apply_d"], "Apply (damping)")
+    assert op_set(patch_of(step)) == ops({"op": "set_mass_damping", "value": NEW_DAMP})
+    want = child(archive, [(E[2], NEW_E), (DAMP[2], NEW_DAMP)], {O_T: LABEL_T})
+    events = {(e["parent_revision"], e["revision"]) for e in store_events(single["store"])}
+    assert (parent, want) in events and len(events) == 3, events
+    at_rest(ok(single["dump_d"])["dump"])
     ref = the_ref(single["read"][real(single["probe_path"])])
     assert ref["revision"] == want and ref["selection"] is None, ref
 
@@ -860,9 +878,13 @@ def conflict(request, archive) -> dict:
         want_binding = cli_edit(archive, store, [{"op": "set_mass_damping", "value": SIB_DAMP}], root / "setup")
         assert want_binding == child(archive, [(DAMP[2], SIB_DAMP)])
         apply.update(store=str(store), revision=want_binding, store_id=archive["store_id"])
-    elif case == "sibling":
+    elif case == "sibling":  # published by the core's own command at the boundary, as another window would
         want_binding = child(archive, [(E[2], SIB_E)])
-        apply.update(owner_id=E[0], field=E[1], value=SIB_E)
+        patch = root / "sibling_patch.json"
+        patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [
+            {"op": "set_material", "id": O_T, "field": "E_mpa", "value": SIB_E}]}), encoding="utf-8")
+        apply.update(core=[sys.executable, "-m", "asrp_core.cli"], parent=archive["R"], store=str(store),
+                     store_id=archive["store_id"], patch=str(patch))
     steps = [open_step(archive, store), attach(archive), {"do": "frame", "frame": 1}, set_param(E, NEW_E), apply,
              {"do": "dump"}, {"do": "save", "how": "copy", "filepath": str(probe)}]
     out = named(run_blender(root / "session", steps), CONFLICT_KEYS)
@@ -873,7 +895,8 @@ def conflict(request, archive) -> dict:
 
 
 def test_a_host_change_before_the_response_is_a_conflict_and_the_child_stays_published(conflict, archive):
-    """Check 2: the document, the binding, or a sibling edit of this file changes while the commit is in flight. The
+    """Check 2: the document, the binding changes, or another child of the same parent is published (through the core's own
+    command, as another window would) and this file's binding moves to it, while the commit is in flight. The
     commit is published (its R inspectable with the store's U), the apply reports conflict, and the host keeps the
     binding it has now: not the published child."""
     done(conflict["open"], "Open (ticket 009)")

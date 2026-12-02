@@ -43,9 +43,10 @@ the input given to communicate(). Faults and interference act at that boundary, 
                              ticket 012; ruling 54 puts the id on the bound Scenes in memory)
     interfere "binding"      at the same moment: bpy.ops.asrp.open_scene(store=, revision=<"revision">, store_id=) in
                              the same Blender Scene (the binding is re-opened at another revision)
-    interfere "sibling"      at the same moment: the edit control of (<"owner_id">, <"field">) is set to <"value"> and
-                             bpy.ops.asrp.apply_edits() runs (a second edit of this file, from the same parent, lands
-                             first)
+    interfere "sibling"      at the same moment: another child of the same parent is published through the core's own
+                             command (<"core"> + `scene edit <"parent"> --store --expect-store-id --patch <"patch">`,
+                             as a second window or process would) and this Blender Scene's binding is moved to it with
+                             bpy.ops.asrp.open_scene(store=, revision=<that child>, store_id=)
 
 Background Blender runs an operator to its end on the main thread, so no host change can happen between a commit
 starting and its response except at this boundary; the boundary is reached deterministically (no sleep).
@@ -286,9 +287,15 @@ def _interfere() -> None:
         state = bpy.ops.asrp.open_scene(store=step["store"], revision=step["revision"], store_id=step["store_id"])
         record["state"] = sorted(state)
     elif kind == "sibling":
-        record["set"] = set_control(step)
-        state = bpy.ops.asrp.apply_edits()
-        record["state"] = sorted(state)
+        done = _REAL_POPEN([*step["core"], "scene", "edit", step["parent"], "--store", step["store"],
+                            "--expect-store-id", step["store_id"], "--patch", step["patch"]],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        so, se = done.communicate(timeout=600)
+        if done.returncode != 0:
+            raise RuntimeError(f"test set-up: the sibling edit failed: {se!r}")
+        revision = json.loads(so.decode("utf-8"))["revision"]
+        state = bpy.ops.asrp.open_scene(store=step["store"], revision=revision, store_id=step["store_id"])
+        record.update(revision=revision, state=sorted(state))
     else:
         raise ValueError(f"unknown interference {kind!r}")
     WATCH["events"].append(record)
