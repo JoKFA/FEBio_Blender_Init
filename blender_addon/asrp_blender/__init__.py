@@ -725,7 +725,7 @@ def start_run(op, context, scene_file, motion, runs_dir, name: str, target: str,
     scene = context.scene
     # A new run: no older result may stay on screen as if it were this run's (docs/04 section 9).
     show_entry(scene, -1)
-    if target == "asset":
+    if target == "asset" or job is not None:  # a job's Blender Scene shows nothing of an older result either (ruling 90)
         asset.clear_result(scene)
     try:
         Path(runs_dir).mkdir(parents=True, exist_ok=True)
