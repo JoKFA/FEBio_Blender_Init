@@ -257,13 +257,20 @@ def forbidden(value, where: str = "") -> list:
     return hits
 
 
+def path_spellings(tail: str) -> set[str]:
+    """How a path can be spelled in a file (ruling 77): single backslashes, doubled backslashes (a Windows path inside
+    JSON text), forward slashes, and JSON with non-ASCII characters escaped (json.dumps' default, as in "\\u5e93")."""
+    fwd = tail.replace("\\", "/")
+    return {tail, tail.replace("\\", "\\\\"), fwd, json.dumps(tail)[1:-1], json.dumps(fwd)[1:-1]}
+
+
 def path_needles(folder: Path) -> list[bytes]:
-    """The forms an absolute path of `folder` could take in a file: without its drive (so with or without it), either
-    slash, case-folded, UTF-8 and UTF-16-LE."""
+    """The forms an absolute path of `folder` could take in a file: without its drive (so with or without it), every
+    spelling of path_spellings, case-folded, UTF-8 and UTF-16-LE."""
     out = []
     for p in {str(folder), os.path.realpath(folder)}:
         tail = ntpath.splitdrive(p)[1]
-        for t in {tail, tail.replace("\\", "/")}:
+        for t in path_spellings(tail):
             out += [t.lower().encode("utf-8"), t.lower().encode("utf-16-le")]
     return out
 
@@ -271,6 +278,32 @@ def path_needles(folder: Path) -> list[bytes]:
 def has_path(data: bytes, folder: Path) -> bool:
     low = data.lower()
     return any(n in low for n in path_needles(folder))
+
+
+def path_hits(data: bytes, folders: dict) -> list[str]:
+    """The names of the folders ({name: path}) whose absolute path is somewhere in `data`."""
+    return [name for name, folder in folders.items() if has_path(data, folder)]
+
+
+def asrp_texts(entry: dict) -> list[tuple[str, str]]:
+    """(where, text) of every asrp* property the reader lists: each Scene's custom and registered properties, each
+    mesh's marks. A value that is not a string is taken as its JSON text."""
+    out = []
+    for s in entry["scenes"]:
+        for kind in ("props", "registered"):
+            for k, v in s.get(kind, {}).items():
+                if k.startswith("asrp"):
+                    out.append((f"{s['name']}.{k} ({kind})", v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)))
+    for o in entry["objects"]:
+        for k, v in o["marks"].items():
+            out.append((f"{o['name']}.data.{k}", v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)))
+    return out
+
+
+def known_folders(arc: dict) -> dict:
+    """Every absolute folder this test knows a saved file must not name (ruling 47 and 77)."""
+    return {"store": arc["store"], "runs folder": arc["run"].parent, "run folder": arc["run"],
+            "export folder": CHILD_RUNS["dir"]}
 
 
 # --- the archive: a real old run with the ticket's values (as tests/c02_guard_support.py makes it on ticket 011) -----
@@ -362,6 +395,7 @@ def archive(tmp_path_factory) -> dict:
     reseal(run_dir)
     store = root / "库 store"
     store_id, revision = publish(store, run_dir, INVENTORY)
+    CHILD_RUNS["dir"] = root / "exports"
     return {"root": root, "run": run_dir, "store": store, "store_id": store_id, "R": revision,
             "H": fingerprint(REST, FACES)}
 
@@ -369,9 +403,15 @@ def archive(tmp_path_factory) -> dict:
 # --- running Blender ----------------------------------------------------------------------------------------------
 
 
+CHILD_RUNS: dict = {}  # "dir": the runs folder every Blender child exports to, under the test's temp folder (`archive`)
+
+
 def child_env(extra: dict | None = None) -> dict:
+    """A Blender child's environment: no ASRP_* of this shell, the repository as the project, and ASRP_RUNS_DIR under
+    the test's temporary folder, so that no export lands in <repo>/runs."""
+    assert "dir" in CHILD_RUNS, "set-up: a Blender child started before the archive chose its runs folder"
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
-    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8"})
+    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8", "ASRP_RUNS_DIR": str(CHILD_RUNS["dir"])})
     env.update(extra or {})
     return env
 
@@ -523,6 +563,35 @@ def test_the_hint_resolver_and_the_scanners_tell_right_from_wrong(tmp_path):
     blob = b"BLENDER-v502" + ("x" + str(store).replace("\\", "/").upper()).encode("utf-8") + b"\0"
     assert has_path(blob, store) and not has_path(b"BLENDER //../../\xe5\xba\x93 store", store)
     assert has_path(str(store).encode("utf-16-le"), store)
+
+
+def test_the_path_scanner_finds_every_spelling_of_every_known_folder(tmp_path):
+    """Guard for ruling 77: an absolute folder path is found in bytes in each spelling (single backslash, doubled
+    backslash as JSON writes it, forward slash, JSON with the non-ASCII character escaped), in any case, inside a JSON
+    record like the one an attach leaves; a relative hint and another folder are not found."""
+    run = tmp_path / "runs" / "20260101-000000_run"
+    folders = {"store": tmp_path / "库 store", "runs folder": run.parent, "run folder": run,
+               "export folder": tmp_path / "exports"}
+    for name, folder in folders.items():
+        p = str(folder)
+        spelled = {"single": p.encode("utf-8"), "doubled": p.replace("\\", "\\\\").encode("utf-8"),
+                   "forward": p.replace("\\", "/").encode("utf-8"), "json": json.dumps(p).encode("ascii"),
+                   "upper": p.upper().encode("utf-8")}
+        for how, raw in spelled.items():
+            blob = b"BLENDER-v502\0\0" + b'{"results": ' + raw + b', "layer": "final"}' + b"\0IDPR"
+            assert name in path_hits(blob, folders), (name, how, raw)
+        record = json.dumps({"results": p, "object_id": O_T}).encode("utf-8")  # json.dumps: doubled backslashes
+        assert b"\\\\" in record and name in path_hits(record, folders), (name, record)
+        assert has_path(json.dumps({"results": p}, ensure_ascii=False).encode("utf-8"), folder), name
+    assert json.dumps(str(folders["store"])).find("\\u5e93") > 0  # the escaped spelling really is another byte string
+    clean = b'{"results_hint": "//../runs/20260101-000000_run", "store_hint": "//../\xe5\xba\x93 store"}'
+    assert not path_hits(clean, folders), path_hits(clean, folders)
+    assert not path_hits(str(tmp_path / "elsewhere" / "x").encode("utf-8"), folders)
+    texts = asrp_texts({"scenes": [{"name": "Scene", "props": {"asrp_ref": "{}", "other": str(run)},
+                                    "registered": {"asrp_attached": json.dumps({"results": str(run)})}}],
+                        "objects": [{"name": "t", "marks": {"asrp_attached": json.dumps({"results": str(run)})}}]})
+    hits = [w for w, t in texts if path_hits(t.encode("utf-8"), folders)]
+    assert hits == ["Scene.asrp_attached (registered)", "t.data.asrp_attached"], hits
 
 
 # --- checks 1 and 2: first save, Save, Save As, Save Copy, failed saves --------------------------------------------
@@ -677,6 +746,35 @@ def test_the_saved_files_hold_no_rows_geometry_or_absolute_store_path(saved, arc
         # a property defined with bpy.props is invisible to a reader without the add-on (Blender 5): search the bytes
         found = [n.decode() for n in FORBIDDEN_BYTES if n in data]
         assert not found, f"{name}: the file holds rows or geometry of the view in some property: {found}"
+
+
+def test_the_saved_files_hold_no_absolute_path_of_a_run_or_results_folder(saved, archive):
+    """Ruling 77 (with 47): neither the bytes of A, B and C (uncompressed) nor any asrp* property the second process
+    reads (Scene custom and registered properties, mesh marks, so also the record an attach leaves on the mesh and on
+    the Scene) hold an absolute path of the store, the runs folder, the run folder or the export folder, in any
+    spelling; a result is found again only through the relative results_hint."""
+    ready(saved)
+    folders = known_folders(archive)
+    problems = []
+    for name in ("A", "B", "C"):
+        e = entry(saved, name)
+        assert e["opened"], e["error"]
+        hits = path_hits(blend_bytes(e), folders)
+        if hits:
+            problems.append(f"{name} bytes: {hits}")
+        for where, text in asrp_texts(e):
+            hits = path_hits(text.encode("utf-8"), folders)
+            if hits:
+                problems.append(f"{name} {where}: {hits}")
+    assert not problems, "absolute paths saved:\n" + "\n".join(problems)
+
+
+def test_the_blender_children_export_under_the_test_folder(saved):
+    """Set-up guard: the attach of the Blender child exported its cache under ASRP_RUNS_DIR (the test's temporary
+    folder), not into <repo>/runs."""
+    ready(saved)
+    files = [m["file"] for m in ok(saved["unsaved"])["memory"]["modifiers"]]
+    assert files and all(f.startswith(real(CHILD_RUNS["dir"]) + os.sep) for f in files), files
 
 
 def test_the_cache_is_saved_disabled_and_stays_visible_in_memory(saved):
@@ -1060,3 +1158,210 @@ def test_a_save_killed_at_a_named_stage_leaves_an_old_or_a_whole_file(kill_base,
     store_after = {p.relative_to(archive["store"]).as_posix(): sha(p.read_bytes())
                    for p in sorted(archive["store"].rglob("*")) if p.is_file()}
     assert store_after == store_before, "the store changed during a save"
+
+
+# --- ruling 76: Save Copy of a document that was never saved --------------------------------------------------------
+
+
+def scene_doc(memory: dict, name: str = "Scene"):
+    [s] = [s for s in memory["scenes"] if s["name"] == name]
+    return s["props"].get("asrp_document_id")
+
+
+@pytest.fixture(scope="module")
+def never_saved(archive) -> dict:
+    """One Blender Scene: Open R, attach the final layer, frame 1, never saved; Save Copy to c/C.blend, then the real
+    first save (Save As) to a/A.blend. A second process reads C and A."""
+    root = archive["root"] / "r76"
+    a, c = root / "a" / "A.blend", root / "c" / "C.blend"
+    for p in (a, c):
+        p.parent.mkdir(parents=True, exist_ok=True)
+    out = run_blender(root / "session", [
+        {"do": "open", "store": str(archive["store"]), "revision": archive["R"], "store_id": archive["store_id"]},
+        {"do": "attach", "results": str(archive["run"]), "object_id": O_T, "surface_id": F_T, "layer": LAYER},
+        {"do": "frame", "frame": 1},
+        {"do": "memory"},
+        {"do": "save", "how": "copy", "filepath": str(c)},
+        {"do": "save", "how": "as", "filepath": str(a)}])
+    run = dict(zip(["open", "attach", "frame", "unsaved", "copy", "first"], out, strict=True))
+    done(run["open"], "Open (ticket 009)")
+    done(run["attach"], "attach_result (ticket 010)")
+    run.update(A=a, C=c, read=read_files(root / "read", [a, c]))
+    return run
+
+
+def test_a_copy_of_a_never_saved_document_gets_its_own_id_and_no_owner(never_saved):
+    """Ruling 76: Save Copy of a never-saved document, then its real first save. Read by a second process, C has a
+    document id that is not A's and no first-save owner; A keeps the id the document had in memory before either save
+    and names A's resolved path as its owner. (The copy can never claim the document's jobs.)"""
+    saved_ok(never_saved["copy"], "Save Copy")
+    saved_ok(never_saved["first"], "the first save")
+    d0 = scene_doc(ok(never_saved["unsaved"])["memory"])
+    assert is_uuid4(d0), f"set-up: after Open the document id in memory is {d0!r}"
+    a, c = (never_saved["read"][real(never_saved[k])] for k in ("A", "C"))
+    assert set(refs(a)) == set(refs(c)) == {"Scene"}, (sorted(refs(a)), sorted(refs(c)))
+    doc_c = documents(c)
+    assert len(doc_c) == 1 and is_uuid4(next(iter(doc_c))), doc_c
+    assert documents(a) == {d0}, f"A holds the document ids {documents(a)}, memory had {d0}"
+    assert doc_c != {d0}, f"the copy C carries the document's own id {d0}"
+    owner_c = owner_of(scene_props(c, "Scene"))
+    assert owner_c in (None, ""), f"the copy C names a first-save owner: {owner_c!r}"
+    owner_a = owner_of(scene_props(a, "Scene"))
+    assert isinstance(owner_a, str) and real(owner_a) == real(never_saved["A"]), f"A's owner is {owner_a!r}"
+
+
+def test_a_copy_of_a_never_saved_document_leaves_memory_as_before(never_saved):
+    """Ruling 76 (control): right after the Save Copy the open Blender is exactly as before it: no file path, the
+    document id, every Scene property (the selection), the mesh marks, the visible cache."""
+    before = ok(never_saved["unsaved"])["memory"]
+    after = saved_ok(never_saved["copy"], "Save Copy")
+    assert before["filepath"] == "" and scene_doc(after) == scene_doc(before)
+    for key in ("filepath", "scenes", "meshes", "modifiers"):
+        assert after[key] == before[key], f"Save Copy changed {key} in memory:\nbefore {before[key]}\nafter  {after[key]}"
+    assert [m for m in after["modifiers"] if m["object_id"] == O_T and m["show_viewport"]], after["modifiers"]
+
+
+# --- ruling 78: Open again in a saved file; a copied Blender Scene ---------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def open_again(never_saved, archive) -> dict:
+    """A (one bound Scene, saved by `never_saved`) opened in a fresh Blender with the add-on; Open of the same revision
+    again in its Scene; then Blender's own Scene copy (FULL_COPY) and a Save As to g/G.blend, read by a second process."""
+    saved_ok(never_saved["first"], "the first save of A")
+    root = archive["root"] / "r78"
+    g = root / "g" / "G.blend"
+    g.parent.mkdir(parents=True, exist_ok=True)
+    out = run_blender(root / "session", [
+        {"do": "open_file", "filepath": str(never_saved["A"])},
+        {"do": "open", "store": str(archive["store"]), "revision": archive["R"], "store_id": archive["store_id"]},
+        {"do": "memory"},
+        {"do": "copy_scene"},
+        {"do": "save", "how": "as", "filepath": str(g)}])
+    run = dict(zip(["load", "open", "after_open", "copy", "save"], out, strict=True))
+    run.update(G=g, readA=never_saved["read"][real(never_saved["A"])])
+    run["read"] = read_files(root / "read", [g]) if run["save"].get("finished") else {}
+    return run
+
+
+def test_opening_again_in_a_saved_file_keeps_its_document_id(open_again):
+    """Ruling 78: after File > Open of A, Open of the same revision again in its Scene keeps A's document id."""
+    loaded = done(open_again["load"], "File > Open of A")["memory"]
+    done(open_again["open"], "Open again (ticket 009)")
+    doc_a = documents(open_again["readA"])
+    assert len(doc_a) == 1 and {scene_doc(loaded)} == doc_a, f"set-up: loaded {scene_doc(loaded)}, A holds {doc_a}"
+    now = scene_doc(ok(open_again["after_open"])["memory"])
+    assert {now} == doc_a, f"Open again replaced the file's document id {doc_a} with {now!r}"
+
+
+def test_a_copied_blender_scene_shares_the_document_and_gets_its_own_binding(open_again):
+    """Ruling 78: a Blender Scene copied with bpy.ops.scene.new(type="FULL_COPY") and saved: read by a second process,
+    the two Scenes share the document id and have different binding ids."""
+    copy = done(open_again["copy"], "the Scene copy")
+    assert copy["scene"] != "Scene", copy
+    saved_ok(open_again["save"], "Save As G")
+    e = open_again["read"][real(open_again["G"])]
+    found = refs(e)
+    assert set(found) == {"Scene", copy["scene"]}, f"bound Scenes in G: {sorted(found)}"
+    assert len(documents(e)) == 1 and is_uuid4(next(iter(documents(e)))), documents(e)
+    bindings = [ref["binding_id"] for ref in found.values()]
+    assert all(is_uuid4(b) for b in bindings) and len(set(bindings)) == 2, f"the two Scenes share a binding: {bindings}"
+
+
+# --- ruling 79: every add-on cache saved disabled; every Scene's overlays verified on load ---------------------------
+
+
+@pytest.fixture(scope="module")
+def overlays(archive) -> dict:
+    """Two bound Blender Scenes. "Scene": Open R. "Second": Open R, attach the final layer of a copy of the run, Compare
+    with a synthetic Ziva export (tests/c02_guard_support.py, no lab data), "Show Ziva's lips" on, and Advanced "Load
+    run folder" of the reference package the comparison wrote. Back to Scene; Save As z/Z.blend, read by a second
+    process. Then the reference package's point caches are cut short and Z is reopened in a fresh Blender."""
+    from c02_guard_support import make_ziva_export
+
+    root = archive["root"] / "r79"
+    run = root / "run" / archive["run"].name
+    shutil.copytree(archive["run"], run)
+    ziva = make_ziva_export(root / "ziva_AA_full")
+    package = run / "compare" / "ziva_playback"
+    z = root / "z" / "Z.blend"
+    z.parent.mkdir(parents=True, exist_ok=True)
+    store = {"store": str(archive["store"]), "revision": archive["R"], "store_id": archive["store_id"]}
+    steps = [("open", {"do": "open", **store}),
+             ("second", {"do": "new_scene", "name": "Second"}), ("open2", {"do": "open", **store}),
+             ("attach", {"do": "attach", "results": str(run), "object_id": O_T, "surface_id": F_T, "layer": LAYER}),
+             ("frame", {"do": "frame", "frame": 1}),
+             ("zf", {"do": "ziva_folder", "folder": str(ziva)}), ("compare", {"do": "compare"}),
+             ("show", {"do": "prop", "name": "asrp_show_ziva", "value": True}),
+             ("load", {"do": "load_run_folder", "directory": str(package)}),
+             ("frame2", {"do": "frame", "frame": 1}), ("before", {"do": "scene_state", "name": "Second"}),
+             ("back", {"do": "switch_scene", "name": "Scene"}),
+             ("save", {"do": "save", "how": "as", "filepath": str(z)})]
+    out = run_blender(root / "session", [s for _, s in steps])
+    res = {k: v for (k, _), v in zip(steps, out, strict=True)}
+    res.update(Z=z, run=run, package=package)
+    for key, what in (("open", "Open"), ("open2", "Open in Second"), ("attach", "attach_result"), ("compare", "Compare"),
+                      ("load", "Load run folder of the reference package"), ("save", "Save As Z")):
+        done(res[key], what)
+    res["read"] = read_files(root / "read", [z])[real(z)]
+    caches_ = sorted(package.glob("*.pc2"))
+    assert caches_, f"set-up: the comparison wrote no point cache into {package}"
+    kept = {p: p.read_bytes() for p in caches_}
+    for p, data in kept.items():
+        p.write_bytes(data[:-12])  # the last point of the last frame cut off: no check of this cache can pass
+    try:
+        res["reopened"] = run_blender(root / "reopen", [{"do": "open_file", "filepath": str(z)},
+                                                        {"do": "scene_state", "name": "Second"}])
+    finally:
+        for p, data in kept.items():
+            p.write_bytes(data)
+    return res
+
+
+def add_on_caches(state: dict, package: Path) -> dict:
+    """{kind: objects} of the Second Scene's state: Ziva's lips (the overlay) and the reference package's own preview."""
+    pkg = real(package)
+    return {"ziva": [o for o in state["objects"] if o["name"] == "Ziva lips" and o["caches"]],
+            "package": [o for o in state["objects"] if o["name"].startswith("ASRP ziva_playback") and o["caches"]
+                        and all(c["file"].startswith(pkg + os.sep) for c in o["caches"])]}
+
+
+def test_every_add_on_mesh_cache_is_saved_disabled(overlays):
+    """Ruling 79 (with 56): in Z every Mesh Cache modifier is saved disabled, including the one the Ziva overlay put
+    on "Ziva lips" and the one Advanced "Load run folder" put on the reference package's preview."""
+    before = add_on_caches(ok(overlays["before"])["state"], overlays["package"])
+    for kind, objs in before.items():
+        assert len(objs) == 1 and any(c["show_viewport"] for c in objs[0]["caches"]), (
+            f"set-up: no shown {kind} cache in Second before the save: {ok(overlays['before'])['state']['objects']}")
+    objects = overlays["read"]["objects"]
+    for name in ("Ziva lips", before["package"][0]["name"]):
+        assert [o for o in objects if o["name"] == name and o["caches"]], f"Z has no cache on {name}"
+    on = [(o["name"], c) for o in objects for c in o["caches"] if c["show_viewport"] or c["show_render"]]
+    assert not on, f"Mesh Cache modifiers saved enabled in Z: {on}"
+
+
+def test_reopening_restores_the_tissue_of_the_scene_that_is_not_current(overlays):
+    """Ruling 79 (control): Z reopened (reference package cut short) restores, in Second, which is not current, the
+    tissue's verified cache from the export folder."""
+    out = overlays["reopened"]
+    done(out[0], "File > Open of Z")
+    state = ok(out[1])["state"]
+    assert state["current"] == "Scene", state["current"]
+    tissue = [o for o in state["objects"] if o["marks"].get("asrp_object_id") == O_T]
+    assert len(tissue) == 1, [o["name"] for o in state["objects"]]
+    on = [c for c in tissue[0]["caches"] if c["show_viewport"]]
+    assert len(on) == 1 and on[0]["file"].startswith(real(CHILD_RUNS["dir"]) + os.sep), tissue[0]["caches"]
+
+
+def test_reopening_plays_nothing_unverified_in_the_scene_that_is_not_current(overlays):
+    """Ruling 79: Z reopened with the reference package's point caches cut short (no check of them can pass). In
+    Second, which is not current, nothing visible plays a cache that was not verified again: no shown object has an
+    enabled Mesh Cache on a file of the package (Ziva's lips and the package's preview stay off or hidden)."""
+    out = overlays["reopened"]
+    done(out[0], "File > Open of Z")
+    state = ok(out[1])["state"]
+    assert state["current"] == "Scene", state["current"]
+    pkg = real(overlays["package"])
+    playing = [(o["name"], c) for o in state["objects"] if not o["hide_viewport"] for c in o["caches"]
+               if c["show_viewport"] and c["file"].startswith(pkg + os.sep)]
+    assert not playing, f"in Second unverified caches play: {playing}"
