@@ -1,23 +1,26 @@
 """Physics setup > Edit parameters: change a parameter or a label of the open scene, publish the edit as a child revision, and move
-only this Blender file's binding to it (spec sections 3, 6 and 7; rulings 37 to 39 and 60 to 62).
+only this Blender file's binding to it (spec sections 3, 6 and 7; rulings 37 to 39, 60 to 62 and 80 to 84).
 
-What the panel holds. One text field per editable parameter of the open revision (the view's `editable` flags decide which, not a
-list here) and one per label (object, attachment, driver), each next to the value the view has (`base`). They are made from the
-view `asrp scene inspect` prints, once per binding, when Physics setup is drawn; they live on the Blender Scene, so a typed value
-is kept with the file like any other panel field and is dropped when the binding moves to another revision.
+What the panel holds. The fields (`edit_fields.py`) are made from a verified view when the Scene is bound (`asset.bind_view`), never
+while a panel draws: the panel only shows them and starts nothing, writes nothing and arms no timer. A Scene with no fields (none
+opened, or its scene could not be verified after a load) draws no edit control and Apply refuses there.
 
-What Apply does (`asrp.apply_edits`). It builds ONE patch from the fields whose number differs from the view's (a value that is
-only the float32 of the view's counts as unchanged) and the labels whose text differs; with nothing different it starts nothing.
-The patch goes to `asrp scene edit R --store S --expect-store-id U`; the core judges the values and the labels and publishes the
-child or nothing. The answer is checked against what was asked (store, parent). Only then is the host looked at again: when the
-document, the binding or the revision of this Scene is not what it was when the edit started, the child stays in the store, the
-file is not moved to it and the refusal says conflict. Otherwise the marks of the Scene's meshes, its Physics setup rows, its
-reference and the object names of the renamed labels move to the child, and the file is marked changed (it reaches disk only
-through Blender's own Save). A number that changed clears the shown result; a rename keeps it after it is verified again.
+What Apply does (`asrp.apply_edits`). Everything that can fail comes first: the fields' numbers are read (ASCII digits only), ONE
+patch is built from the fields that differ from the view's (a value that is only the float32 of the view's counts as unchanged;
+with nothing different nothing is started), the instances of the open scene are verified and found not to be shared with another
+Blender Scene or another object's mesh. The patch goes to `asrp scene edit R --store S --expect-store-id U`; the core judges the
+values and the labels and publishes the child or nothing. The answer is checked against what was asked. Only then is the host looked
+at again: when the document, the binding or the revision of this Scene is not what it was when the edit started, the child stays in
+the store, the file is not moved to it and the refusal says conflict. Then the move to the child is planned (the instances, the
+rows, the fields' contents are read and checked; nothing is written) and only after that written: the marks of the meshes, the names
+of the renamed objects, the rows and the fields (`asset.bind_view`) and the reference. A number that changed clears the shown result;
+a rename keeps it after it is verified again, as the very last step: whatever that raises, the result is cleared and a note says
+so. The file is marked changed whenever anything was written (it reaches disk only through Blender's own Save).
 """
 
 import json
 import math
+import re
 import struct
 import subprocess
 import sys
@@ -26,12 +29,13 @@ from pathlib import Path
 
 import bpy
 
-from . import asset, attach_panel, blend_ref, cache_binding, scene_view
+from . import asset, attach_panel, blend_ref, cache_binding, edit_fields, scene_view
+from .edit_fields import SCENE_OWNER, short_name
 
 PATCH_FORMAT = "asrp-scene-patch/1"
 MATERIAL = "material."
 NUMERIC_OPS = ("set_material", "set_mass_damping")
-SCENE_OWNER = "scene"
+NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 class EditRefused(ValueError):
@@ -43,111 +47,8 @@ def _entry():
     return sys.modules[__package__]  # the package itself, loaded by the time anything here runs
 
 
-# --- the fields -----------------------------------------------------------------------------------------------------------
-
-
-class ASRP_EditParam(bpy.types.PropertyGroup):
-    """The field of one editable parameter: `text` is what the researcher types, `base` the view's value as text."""
-    owner_id: bpy.props.StringProperty()
-    field: bpy.props.StringProperty()
-    text: bpy.props.StringProperty()
-    base: bpy.props.StringProperty()
-    title: bpy.props.StringProperty()
-    owner_name: bpy.props.StringProperty()
-    source: bpy.props.StringProperty()
-    note: bpy.props.StringProperty()
-
-
-class ASRP_EditLabel(bpy.types.PropertyGroup):
-    """The field of one label: `text` is what the researcher types, `base` the view's display name."""
-    entity_id: bpy.props.StringProperty()
-    text: bpy.props.StringProperty()
-    base: bpy.props.StringProperty()
-
-
-_VIEWS: dict = {}  # scene.session_uid -> ((store id, revision), view): a revision never changes, so its view is kept
-_FAILED: dict = {}  # scene.session_uid -> (token, message): the view could not be read for this binding; not asked again
-_LATER: set = set()  # scene.session_uid of the Scenes whose fields a timer will make (a panel may not write while it draws)
-
-
-def token_of(binding: dict, binding_id: str) -> str:
-    return f"{binding['store_id']}|{binding['revision']}|{binding_id}"
-
-
-def short_name(field: str) -> str:
-    """"E" for material.E_mpa, "density" for material.density_t_per_mm3: the first word of the field's last part."""
-    return field.rsplit(".", 1)[-1].split("_")[0]
-
-
-def number_text(value) -> str:
-    return repr(float(value))
-
-
-def populate(scene, view: dict, token: str) -> None:
-    """Make the fields of this Scene from the view of its revision."""
-    names = {o["id"]: o["display_name"] for key in ("objects", "attachments", "drivers") for o in view[key]}
-    names[SCENE_OWNER] = "Scene"
-    scene.asrp_edit_params.clear()
-    scene.asrp_edit_labels.clear()
-    for p in view["parameters"]:
-        value = p.get("value")
-        if p.get("editable") is not True or isinstance(value, bool) or not isinstance(value, (int, float)):
-            continue
-        item = scene.asrp_edit_params.add()
-        item.owner_id, item.field = p["owner_id"], p["field"]
-        item.text = item.base = number_text(value)
-        unit = p.get("unit")
-        item.title = short_name(p["field"]) + (f" ({unit})" if unit and unit != "1" else "")
-        item.owner_name = names.get(p["owner_id"], p["owner_id"])
-        item.source, item.note = str(p.get("source") or ""), str(p.get("note") or "")
-    for key in ("objects", "attachments", "drivers"):
-        for o in view[key]:
-            item = scene.asrp_edit_labels.add()
-            item.entity_id = o["id"]
-            item.text = item.base = o["display_name"]
-    scene.asrp_edit_token = token
-
-
-def view_of(scene, binding: dict, token: str) -> tuple:
-    """(view, "") of the binding's revision, from memory or from `asrp scene inspect`; (None, why not) when it cannot be read."""
-    uid, key = scene.session_uid, (binding["store_id"], binding["revision"])
-    kept = _VIEWS.get(uid)
-    if kept is not None and kept[0] == key:
-        return kept[1], ""
-    failed = _FAILED.get(uid)
-    if failed is not None and failed[0] == token:
-        return None, failed[1]
-    try:
-        view = scene_view.inspect(asset.open_store(scene), binding["revision"], binding["store_id"])
-    except (ValueError, OSError, RuntimeError, KeyError, subprocess.TimeoutExpired) as exc:
-        _FAILED[uid] = (token, f"The scene could not be read for editing: {exc}")
-        return None, _FAILED[uid][1]
-    _VIEWS[uid] = (key, view)
-    return view, ""
-
-
-def binding_of(scene):
-    """(binding, token) of the open scene of this Blender Scene, or None when there is none to edit (the panel above says so)."""
-    ref = blend_ref.parse_ref(scene)
-    try:
-        binding = asset.open_binding(scene)
-    except ValueError:
-        return None
-    return (binding, token_of(binding, ref["binding_id"])) if ref is not None else None
-
-
-def populate_later(uid: int) -> None:
-    """Called by a timer: a panel draws with writes refused, so the fields are made here and the panel is drawn again."""
-    _LATER.discard(uid)
-    scene = next((s for s in bpy.data.scenes if s.session_uid == uid), None)
-    found = binding_of(scene) if scene is not None else None
-    if found is None:
-        return
-    binding, token = found
-    view, _why = view_of(scene, binding, token)
-    if view is not None:
-        populate(scene, view, token)
-    _entry().redraw()
+def has_fields(scene) -> bool:
+    return bool(scene.asrp_edit_token) and (len(scene.asrp_edit_params) > 0 or len(scene.asrp_edit_labels) > 0)
 
 
 def changed_fields(scene) -> bool:
@@ -165,10 +66,12 @@ def float32(x: float):
 
 
 def parse_number(text: str, what: str) -> float:
-    try:
-        x = float(text)
-    except ValueError:
-        raise EditRefused(f"{what}: {text!r} is not a number") from None
+    """A number as a researcher types it: ASCII digits with an optional sign, decimal point and exponent, spaces around it ignored.
+    Whatever else `float()` would take (`1_6e-2`, full-width digits, `inf`, `nan`) is refused, and so is an empty field."""
+    body = text.strip(" ")
+    if NUMBER.fullmatch(body) is None:
+        raise EditRefused(f"{what}: {text!r} is not a number (digits, a sign, a decimal point and an exponent only)")
+    x = float(body)
     if not math.isfinite(x):
         raise EditRefused(f"{what}: {text!r} is not a finite number")
     return x
@@ -183,9 +86,12 @@ def numeric_op(owner: str, field: str, value: float) -> dict:
 
 
 def build_ops(params: list, labels: list) -> list:
-    """The ops of the fields that differ from the view: (owner, field, text, base) per parameter, (id, text, base) per label."""
+    """The ops of the fields that differ from the view: (owner, field, text, base) per parameter, (id, text, base) per label. A
+    field that was not touched is not read at all; a typed one that is not a number is refused, naming the field."""
     ops = []
     for owner, field, text, base in params:
+        if text == base:
+            continue
         new, old = parse_number(text, f"{short_name(field)} of {owner}"), float(base)
         if new != old and new != float32(old):  # a value that is only the float32 of the view's is the view's
             ops.append(numeric_op(owner, field, new))
@@ -196,18 +102,36 @@ def build_ops(params: list, labels: list) -> list:
 
 
 def host_state(scene) -> dict:
-    """What an edit must find again when its answer arrives: the document, the binding, the store and the revision."""
-    found = binding_of(scene)
-    if found is None:
-        raise EditRefused("This scene is not bound to a published revision. Press Open scene first.")
-    binding, _token = found
-    return {"document": scene.get(blend_ref.PROP_DOC), "binding_id": blend_ref.parse_ref(scene)["binding_id"],
-            "store_id": binding["store_id"], "revision": binding["revision"], "store": asset.open_store(scene)}
+    """What an edit must find again when its answer arrives: the document, the binding, the store and the revision. EditRefused
+    when this Scene has no verified scene to edit (no fields, no binding, or fields made for another revision)."""
+    if not has_fields(scene):
+        raise EditRefused("There is nothing to edit here: no scene is open in this Blender Scene, or the scene of this file could "
+                          "not be verified. Press Open asset to open it.")
+    try:
+        binding = asset.open_binding(scene)
+        store = asset.open_store(scene)
+    except ValueError as exc:
+        raise EditRefused(str(exc)) from exc
+    ref = blend_ref.parse_ref(scene)
+    if ref is None:
+        raise EditRefused("This scene is not bound to a published revision. Press Open asset first.")
+    if scene.asrp_edit_token != edit_fields.token_of(binding["store_id"], binding["revision"]):
+        raise EditRefused("The edit fields are not those of the open revision. Press Open asset again.")
+    return {"document": scene.get(blend_ref.PROP_DOC), "binding_id": ref["binding_id"], "store_id": binding["store_id"],
+            "revision": binding["revision"], "store": store}
 
 
-def host_objects(scene, binding: dict) -> dict:
-    """{object id: object}: the one verified instance, in this Blender Scene, of every object of the binding that is in it."""
-    return {oid: scene_view.verified_instance(scene, oid, binding) for oid in binding["objects"] if scene_view.instances(scene, oid)}
+def open_objects(scene, binding: dict) -> dict:
+    """{object id: object}: the one verified instance, in this Blender Scene, of every object of the binding that is in it, none of
+    them shared with another Blender Scene or with another object's mesh (an edit moves the mark on the mesh). EditRefused when
+    one is shared; ValueError when one cannot be verified."""
+    objects = {oid: scene_view.verified_instance(scene, oid, binding) for oid in binding["objects"] if scene_view.instances(scene, oid)}
+    shared = asset.shared_elsewhere(scene, objects.values(), meshes=True)
+    if shared:
+        raise EditRefused(f"These objects of the open scene are also used outside this Blender Scene: {'; '.join(shared)}. An edit "
+                          "moves the revision mark on their meshes there too. Take them out of the other Scene, or make the mesh "
+                          "single-user, then press Apply again. Nothing was changed.")
+    return objects
 
 
 def publish(host: dict, ops: list) -> str:
@@ -229,37 +153,50 @@ def publish(host: dict, ops: list) -> str:
 # --- moving the file to the child -----------------------------------------------------------------------------------------
 
 
-def move_to_child(context, scene, host: dict, child: str, view: dict, renamed: set, numeric: bool) -> list:
-    """Everything of this Blender Scene that names a revision, moved from the parent to the child. Returns the notes to tell. The
-    view and the objects are read first: nothing is changed unless all of it fits."""
+def plan_move(scene, view: dict, numeric: bool) -> dict:
+    """Everything the move to the child needs, read and checked; nothing is written. ValueError (EditRefused) when anything does
+    not fit: the file then stays on the parent."""
     binding = asset.open_binding(scene)
-    objects = host_objects(scene, binding)
-    rows = scene_view.setup_rows(view)
-    if {k: v for k, v in rows["binding"].items() if k != "revision"} != {k: v for k, v in binding.items() if k != "revision"}:
-        raise EditRefused("The child's surfaces are not the ones this scene shows, so nothing was moved.")
-    selection = None if numeric else attach_panel.attached_selection(scene)
+    objects = open_objects(scene, binding)
+    read = asset.read_view(view)
+    if {k: v for k, v in read["rows"]["binding"].items() if k != "revision"} != {k: v for k, v in binding.items() if k != "revision"}:
+        raise EditRefused("The child's surfaces are not the ones this scene shows.")
     ref = blend_ref.parse_ref(scene)
-    labels = {o["id"]: o["display_name"] for o in view["objects"]}
+    if ref is None:
+        raise EditRefused("This scene is not bound to a published revision any more.")
+    selection = None if numeric else attach_panel.attached_selection(scene)
+    return {"objects": objects, "read": read, "ref": ref, "selection": selection,
+            "labels": {o["id"]: o["display_name"] for o in view["objects"]}}
+
+
+def write_move(context, scene, host: dict, child: str, view: dict, plan: dict, renamed: set, numeric: bool, notes: list) -> None:
+    """Everything of this Blender Scene that names a revision, moved from the parent to the child: writes only (see `plan_move`),
+    and the shown result of a rename-only edit verified again as the last step."""
+    objects = plan["objects"]
     for obj in objects.values():
         obj.data[scene_view.MARK_REVISION] = child
     for oid in renamed & set(objects):
-        objects[oid].name = labels[oid]
+        objects[oid].name = f"{asset.ASSET_PREFIX}{plan['labels'][oid]}"  # the name Open gives (Blender may suffix or cut it)
         objects[oid].data.name = objects[oid].name
-    scene.asrp_asset_setup = json.dumps(rows)
-    scene.asrp_asset_material, scene.asrp_asset_units = scene_view.material_line(view), scene_view.units_line(view)
-    scene[blend_ref.PROP_REF] = blend_ref.dumps_ref({**ref, "revision": child, **({"selection": None} if numeric else {})})
-    notes = []
+    asset.bind_view(scene, view, host["store"], plan["read"])
+    scene[blend_ref.PROP_REF] = blend_ref.dumps_ref({**plan["ref"], "revision": child, **({"selection": None} if numeric else {})})
+    selection = plan["selection"]
     if numeric:
         asset.clear_result(scene)  # no session or state exists in this version: the shown result and its selection are what is cleared
     elif selection is not None and selection.get("subject_kind") != "legacy_bundle":
         try:
             cache_binding.attach(context, selection["results"], selection["object_id"], selection["surface_id"], selection["layer"])
-        except (ValueError, OSError, RuntimeError, KeyError, subprocess.TimeoutExpired) as exc:
+        except Exception as exc:  # noqa: BLE001  whatever the check raises, the result is not shown and the move stands
             asset.clear_result(scene)
             notes.append(f"The shown result was not kept: {exc}")
-    _VIEWS[scene.session_uid] = ((host["store_id"], child), view)
-    populate(scene, view, token_of({"store_id": host["store_id"], "revision": child}, host["binding_id"]))
-    return notes
+
+
+def mark_changed(notes: list) -> None:
+    """A change of custom properties alone does not mark the file as changed (measured), an undo step does."""
+    try:
+        bpy.ops.ed.undo_push(message="Edit parameters")
+    except RuntimeError as exc:
+        notes.append(f"The file could not be marked as changed, so save it by hand ({exc})")
 
 
 class ASRP_OT_apply_edits(bpy.types.Operator):
@@ -270,21 +207,17 @@ class ASRP_OT_apply_edits(bpy.types.Operator):
 
     def execute(self, context):
         scene = context.scene
+        notes: list = []
         try:
             if _entry().SESSION.running:
                 raise EditRefused("A run is in progress. Wait for it or cancel it first.")
             host = host_state(scene)
-            token = token_of(host, host["binding_id"])
-            if scene.asrp_edit_token != token:  # the fields were never drawn for this binding: nothing was typed
-                self.report({"INFO"}, "Nothing was changed")
-                return {"CANCELLED"}
-            params = [(i.owner_id, i.field, i.text, i.base) for i in scene.asrp_edit_params]
-            labels = [(i.entity_id, i.text, i.base) for i in scene.asrp_edit_labels]
-            ops = build_ops(params, labels)
+            ops = build_ops([(i.owner_id, i.field, i.text, i.base) for i in scene.asrp_edit_params],
+                            [(i.entity_id, i.text, i.base) for i in scene.asrp_edit_labels])
             if not ops:
                 self.report({"INFO"}, "Nothing was changed")
                 return {"CANCELLED"}
-            host_objects(scene, asset.open_binding(scene))  # a mesh that cannot be moved is found before anything is published
+            open_objects(scene, asset.open_binding(scene))  # a mesh that cannot be moved is found before anything is published
             renamed = {o["id"] for o in ops if o["op"] == "rename"}
             numeric = any(o["op"] in NUMERIC_OPS for o in ops)
             child = publish(host, ops)  # the objects of the scene are not held across this call: it may change the scene
@@ -300,14 +233,17 @@ class ASRP_OT_apply_edits(bpy.types.Operator):
             if now != host:
                 raise EditRefused(f"conflict: this file changed while the edit was being published, so it was not moved. "
                                   f"The new revision {child[:8]} is in the store.")
-            notes = move_to_child(context, scene, host, child, view, renamed, numeric)
+            try:
+                plan = plan_move(scene, view, numeric)
+            except (ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
+                raise EditRefused(f"The edit was published as revision {child[:8]}, but this file was not moved: {exc}") from exc
+            try:
+                write_move(context, scene, host, child, view, plan, renamed, numeric, notes)
+            finally:
+                mark_changed(notes)  # whatever was written, the file is changed
         except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        try:
-            bpy.ops.ed.undo_push(message="Edit parameters")  # a change of custom properties alone does not mark the file as changed
-        except RuntimeError as exc:
-            notes.append(f"The file could not be marked as changed, so save it by hand ({exc})")
         counts = [f"{n} {w}" for n, w in ((sum(o['op'] in NUMERIC_OPS for o in ops), "values"), (len(renamed), "labels")) if n]
         self.report({"WARNING"} if notes else {"INFO"}, f"Edited {' and '.join(counts)}: revision {child[:8]}. Save the file to keep it."
                     + "".join(f" {n}" for n in notes))
@@ -322,25 +258,11 @@ def source_line(item) -> str:
 
 
 def draw_controls(context, layout) -> None:
+    """Shows the fields that exist. It starts nothing, writes nothing and arms no timer."""
     scene = context.scene
     wrapped = _entry().wrapped
-    found = binding_of(scene)
-    if found is None:
+    if not has_fields(scene):
         return
-    binding, token = found
-    if scene.asrp_edit_token != token:
-        view, why = view_of(scene, binding, token)
-        if view is None:
-            wrapped(context, layout, why, "ERROR", alert=True)
-            return
-        try:
-            populate(scene, view, token)
-        except (AttributeError, RuntimeError):  # a panel may not write while it draws: a timer does it, then the panel is drawn again
-            if scene.session_uid not in _LATER:
-                _LATER.add(scene.session_uid)
-                bpy.app.timers.register(lambda uid=scene.session_uid: populate_later(uid), first_interval=0.0)
-            layout.label(text="Reading the scene...")
-            return
     row = layout.row()
     row.enabled = changed_fields(scene) and not _entry().SESSION.running
     row.operator(ASRP_OT_apply_edits.bl_idname, text="Apply edits", icon="CHECKMARK")
@@ -360,31 +282,28 @@ def draw_controls(context, layout) -> None:
 
 
 class ASRP_PT_edit(bpy.types.Panel):
-    """The edit fields, inside Physics setup (closed by default, so the default layout does not grow)."""
+    """The edit fields, in a child of Physics setup that is closed by default (so the default layout does not grow)."""
     bl_label = "Edit parameters"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "ASRP"
     bl_parent_id = "ASRP_PT_setup"
+    bl_options = {"DEFAULT_CLOSED"}
 
     @classmethod
     def poll(cls, context):
-        return binding_of(context.scene) is not None
+        return has_fields(context.scene)
 
     def draw(self, context):
         draw_controls(context, self.layout)
 
 
-CLASSES = (ASRP_EditParam, ASRP_EditLabel, ASRP_OT_apply_edits, ASRP_PT_edit)
+CLASSES = (*edit_fields.CLASSES, ASRP_OT_apply_edits, ASRP_PT_edit)
 
 
 def register() -> None:
-    S = bpy.types.Scene
-    S.asrp_edit_params = bpy.props.CollectionProperty(type=ASRP_EditParam)
-    S.asrp_edit_labels = bpy.props.CollectionProperty(type=ASRP_EditLabel)
-    S.asrp_edit_token = bpy.props.StringProperty(description="The binding the edit fields were made for")
+    edit_fields.register()
 
 
 def unregister() -> None:
-    for name in ("asrp_edit_token", "asrp_edit_labels", "asrp_edit_params"):
-        delattr(bpy.types.Scene, name)
+    edit_fields.unregister()

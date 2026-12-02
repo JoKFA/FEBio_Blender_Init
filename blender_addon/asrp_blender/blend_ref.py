@@ -42,7 +42,7 @@ from pathlib import Path
 import bpy
 from bpy.app.handlers import persistent
 
-from . import asset, attach_panel, cache_binding, scene_view
+from . import asset, attach_panel, cache_binding, edit_fields, scene_view
 
 REF_FORMAT = "asrp-blend-ref/1"
 PROP_REF, PROP_DOC, PROP_OWNER = "asrp_ref", "asrp_document_id", "asrp_first_save_owner"
@@ -502,12 +502,11 @@ def restore_scene(scene, ref: dict, folder: str) -> None:
         return
     try:
         view = scene_view.inspect(store, ref["revision"], ref["store_id"])
-        rows = scene_view.setup_rows(view)
+        read = asset.read_view(view)
     except (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
         problem(scene, f"The scene of this file could not be verified in its store: {explain(exc)}")
         return
-    scene.asrp_asset_setup = json.dumps(rows)
-    asset._OPEN_STORES[scene.session_uid] = os.path.abspath(store)  # the memory the attach reads the store from
+    asset.bind_view(scene, view, store, read)  # the rows, the store the attach reads from, and the edit fields
     sel = ref["selection"]
     if sel is None:
         return
@@ -532,6 +531,8 @@ def on_load() -> None:
     """File > Open: every Scene that carries a reference is checked and, when everything holds, shows its result again. It
     never raises: a Scene that cannot be restored says why in the File reference panel."""
     _PROBLEMS.clear()
+    for scene in bpy.data.scenes:  # what came with the file is never an edit field: they are made again, from a verified view, below
+        edit_fields.clear(scene)
     if not bpy.data.filepath:
         return
     try:
