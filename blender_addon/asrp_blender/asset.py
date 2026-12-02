@@ -273,7 +273,7 @@ def sync_landmarks(scene) -> None:
     obj = scene.asrp_asset_landmarks
     if not is_live(obj):
         return
-    hidden = (not scene.asrp_show_landmarks) or bool(scene.asrp_asset_run)
+    hidden = (not scene.asrp_show_landmarks) or bool(scene.asrp_asset_run) or bool(scene.asrp_attached)
     obj.hide_viewport = obj.hide_render = hidden
 
 
@@ -537,6 +537,11 @@ def is_live(obj) -> bool:
     return obj is not None and len(obj.users_collection) > 0
 
 
+def in_scene(scene, obj) -> bool:
+    """The object is live and is in this Blender Scene: one that was moved into another Scene is that Scene's now."""
+    return is_live(obj) and scene in obj.users_scene
+
+
 def asset_objects(scene) -> dict:
     """{role: object} of the five objects Open asset made; ValueError when there are none or one was deleted."""
     items = list(scene.asrp_asset_objects)
@@ -589,6 +594,18 @@ def open_asset(context) -> dict:
 def store_folder() -> Path:
     """The scene store of Open asset: beside the scene folders it imports from the lab export."""
     return runs_folder() / "_store"
+
+
+_OPEN_STORES: dict = {}  # scene.session_uid -> the store folder it was opened from. Memory only: no machine path goes into the .blend
+
+
+def open_store(scene) -> str:
+    """The store folder this Blender Scene was opened from, in this session. ValueError when it is not known (a .blend that was
+    loaded: Open asset or Open scene finds it again)."""
+    store = _OPEN_STORES.get(scene.session_uid)
+    if not store:
+        raise ValueError("The scene store of this scene is not known in this session. Press Open asset again.")
+    return store
 
 
 def open_scene(context, store: str, revision: str = "", store_id: str = "", source: str = "") -> dict:
@@ -649,7 +666,7 @@ def install_view(context, view: dict, store, scene_json) -> dict:
     """Build the view's objects, and only then replace the earlier Open of this Blender Scene by them."""
     scene = context.scene
     earlier = {}
-    for obj in [i.obj for i in scene.asrp_asset_objects if is_live(i.obj)] + scene_view.marked_meshes(scene) + (
+    for obj in [i.obj for i in scene.asrp_asset_objects if in_scene(scene, i.obj)] + scene_view.marked_meshes(scene) + (
             [scene.asrp_asset_landmarks] if is_live(scene.asrp_asset_landmarks) else []):  # the earlier Open of this Scene
         earlier[obj.session_uid] = obj
     shared = sorted(f"{o.name} (also in {', '.join(sorted(s.name for s in o.users_scene if s != scene))})"
@@ -671,7 +688,7 @@ def install_view(context, view: dict, store, scene_json) -> dict:
     clear_result(scene)
     ours = {o.session_uid for o in made.values()}
     stale = {}
-    for obj in [i.obj for i in scene.asrp_asset_objects if is_live(i.obj)] + scene_view.marked_meshes(scene):  # the earlier Open
+    for obj in [i.obj for i in scene.asrp_asset_objects if in_scene(scene, i.obj)] + scene_view.marked_meshes(scene):  # the earlier Open
         if obj.session_uid not in ours:
             stale[obj.session_uid] = obj
     remove_objects(list(stale.values()))
@@ -689,6 +706,7 @@ def install_view(context, view: dict, store, scene_json) -> dict:
     scene.asrp_asset_material, scene.asrp_asset_units = material_text, units_text
     scene.asrp_asset_report = ""
     scene.asrp_asset_setup = json.dumps(rows)
+    _OPEN_STORES[scene.session_uid] = os.path.abspath(store)
     scene.asrp_setup_check = ""
     scene.asrp_asset_tet = ""
     fill_motions(scene, [])  # the motions belong to an export folder: Open asset fills them
@@ -775,13 +793,14 @@ def clear_result(scene) -> None:
     the previous result does not stay on screen as if it were this run's."""
     for item in scene.asrp_asset_objects:
         obj = item.obj
-        if not is_live(obj):
+        if not in_scene(scene, obj):
             continue
         for mod in [m for m in obj.modifiers if m.name == "ASRP result"]:
             obj.modifiers.remove(mod)
         clear_motion(obj)
     scene.asrp_asset_run = ""
     scene.asrp_asset_layer = ""
+    scene.asrp_attached = scene.asrp_source_result = scene.asrp_source_open = ""  # an attached result goes with the scene it was on
     follow_lips(scene)
     from . import compare
 
@@ -844,15 +863,16 @@ def show_layer(scene, run_dir: Path, layer: str) -> None:
     compare.sync(bpy.context)  # Ziva's lips and the difference colours follow the layer on display
 
 
-def key_bone(obj, rows: list) -> None:
-    """One keyframe per frame (location, rotation) from the 16-number transforms of the motion file, linear in between."""
+def key_bone(obj, rows: list, frames: list | None = None) -> None:
+    """One keyframe per frame (location, rotation) from the 16-number transforms of the motion file, linear in between; at the
+    given absolute frames (a result's timeline), else at 0, 1, 2, ..."""
     clear_motion(obj)
     edit = bpy.context.preferences.edit
     before = edit.keyframe_new_interpolation_type
     edit.keyframe_new_interpolation_type = "LINEAR"
     try:
         previous = None
-        for frame, m in enumerate(rows):
+        for frame, m in zip(frames if frames is not None else range(len(rows)), rows, strict=True):
             mat = Matrix(((m[0], m[1], m[2], m[3]), (m[4], m[5], m[6], m[7]), (m[8], m[9], m[10], m[11]), (0.0, 0.0, 0.0, 1.0)))
             quat = mat.to_3x3().to_quaternion()
             if previous is not None:
