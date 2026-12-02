@@ -125,32 +125,41 @@ def is_editable(kind: str, field: str, item: dict | None = None) -> bool:
             and isinstance(item.get("material"), dict) and item["material"].get("model") == "neo-Hookean")
 
 
-def _params(node, prefix=""):
-    """(field path, Param object) for every {value, source} object under node, entering dicts only."""
+def _escape_key(key: str) -> str:
+    return key.replace("\\", "\\\\").replace(".", "\\.")
+
+
+def _params(node, prefix: tuple[str, ...] = (), schema=None):
+    """(field path, Param object, declared) for every {value, source} object under node, entering dicts only."""
     if isinstance(node, dict):
         if "value" in node and "source" in node:
-            yield prefix, node
+            declared = isinstance(schema, dict) and "value" in schema and "source" in schema
+            yield ".".join(_escape_key(part) for part in prefix), node, declared
             return
         for key, child in node.items():
             if key != "name":
-                yield from _params(child, f"{prefix}.{key}" if prefix else key)
+                child_schema = schema.get(key) if isinstance(schema, dict) else None
+                yield from _params(child, (*prefix, key), child_schema)
 
 
 def _parameter_rows(tree: dict, groups) -> list[dict]:
     rows = []
 
-    def add(owner, kind, field, param, editable):
-        rows.append(dict(owner_id=owner, field=field, value=param["value"], unit=UNITS.get((kind, field)),
+    def add(owner, kind, field, param, editable, declared):
+        rows.append(dict(owner_id=owner, field=field, value=param["value"],
+                         unit=UNITS.get((kind, field)) if declared else None,
                          source=param["source"], note=param.get("note"), editable=editable))
 
     for kind, group in groups:
+        item_schema = SCHEMA[group][0]
         for item in tree.get(group) or []:
             owner = f"{kind}.{item['name']}"
-            for field, param in _params(item):
-                add(owner, kind, field, param, is_editable(kind, field, item))
+            for field, param, declared in _params(item, schema=item_schema):
+                add(owner, kind, field, param, declared and is_editable(kind, field, item), declared)
     skipped = {group for _, group in groups} | {"landmarks", "origin"}
-    for field, param in _params({key: value for key, value in tree.items() if key not in skipped}):
-        add("scene", "scene", field, param, is_editable("scene", field))
+    for field, param, declared in _params({key: value for key, value in tree.items() if key not in skipped},
+                                          schema=SCHEMA):
+        add("scene", "scene", field, param, declared and is_editable("scene", field), declared)
     for section, key, value, note in DEFAULTS:
         if key not in (tree.get(section) or {}):
             rows.append(dict(owner_id="scene", field=f"{section}.{key}", value=value,
