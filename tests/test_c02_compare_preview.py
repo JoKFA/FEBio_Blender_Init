@@ -31,16 +31,19 @@ Where expected values come from: see that module's docstring.
 
 import json
 import math
+import re
 import shutil
 import struct
 import subprocess
 import sys
+from pathlib import Path
 
 import c02_guard_support as g
 import numpy as np
 import pytest
 from c02_guard_support import (
     F_B,
+    F_P,
     F_T,
     FACES,
     FINAL,
@@ -725,6 +728,298 @@ def test_a_package_whose_source_recut_its_second_frame_plays_on_the_rest_connect
         assert obj["eval_polygons"] == FACES
     print(json.dumps({"evidence": "ticket 011 re-cut package", "source_faces": [f["faces"] for f in PRODUCER],
                       "rest_faces": FACES, "frame1_rows": PRODUCER[1]["positions"]}))
+
+
+# --- ruling 72: a bone that is another surface in the open scene is a note on every entry; a malformed view refuses ----
+
+PLATE3 = [[x, y, z + 1.0] for x, y, z in PLATE]  # the open scene's plate: same rows and faces, another rest shape
+NEGATION = re.compile(r"\b(no|not|cannot|can't|isn't|off|hidden|unavailable|missing|damaged)\b|cut off", re.IGNORECASE)
+
+
+def plate_moved_revision(archive: dict, root) -> str:
+    """R3: the archived run's revision with only plate.obj moved up 1 mm (scene.json's digests of it follow), published
+    into the same store. Its tissue is R's surface; its bone.plate is another surface than the result's (ruling 72)."""
+    folder = root / "scene_plate3"
+    folder.mkdir(parents=True)
+    for name in [*g.INVENTORY, "scene.json"]:
+        shutil.copyfile(archive["run"] / name, folder / name)
+    (folder / "plate.obj").write_text("".join(f"v {x!r} {y!r} {z!r}\n" for x, y, z in PLATE3)
+                                      + "".join("f " + " ".join(str(i + 1) for i in f) + "\n" for f in FACES),
+                                      encoding="ascii", newline="\n")
+    digest = g.sha((folder / "plate.obj").read_bytes())
+    v1 = json.loads((folder / "scene.json").read_text(encoding="utf-8"))
+    [plate] = [b for b in v1["bones"] if b["name"] == "plate"]
+    plate["mesh"]["sha256"] = plate["source_obj"]["sha256"] = digest
+    (folder / "scene.json").write_text(json.dumps(v1, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    store_id, revision = g.publish(archive["store"], folder, g.INVENTORY)
+    assert store_id == archive["store_id"]
+    return revision
+
+
+@pytest.fixture(scope="module")
+def plate_moved(archive, tmp_path_factory) -> dict:
+    """Open R3; attach physics with `asrp.attach_result`; Load result (final); the layer button (physics); Load run
+    folder; then the same attach with the result's view of bone.plate malformed (no reference digest); then Open R (the
+    result's own revision, every bone the same) and Load run folder."""
+    a = archive
+    tmp = tmp_path_factory.mktemp("c02_guard_plate_moved")
+    run = g.copy_run(a, tmp / "run")
+    r3 = plate_moved_revision(a, tmp)
+    att = {"do": "attach", "results": str(run), "object_id": O_T, "surface_id": F_T, "layer": "physics"}
+    steps = [("open", open_step(a, r3)),
+             ("att", att), ("f_att", {"do": "frame", "frame": 1}), ("d_att", {"do": "dump"}), ("p_att", {"do": "panel"}),
+             ("lpb", {"do": "load_playback", "directory": str(run), "version": "final"}),
+             ("f_lpb", {"do": "frame", "frame": 1}), ("d_lpb", {"do": "dump"}), ("p_lpb", {"do": "panel"}),
+             ("lay", {"do": "set_layer", "layer": "physics"}),
+             ("f_lay", {"do": "frame", "frame": 1}), ("d_lay", {"do": "dump"}), ("p_lay", {"do": "panel"}),
+             ("lrf", {"do": "load_run_folder", "directory": str(run)}),
+             ("f_lrf", {"do": "frame", "frame": 1}), ("d_lrf", {"do": "dump"}), ("p_lrf", {"do": "panel"}),
+             ("bad", {**att, "fault": "view_no_reference", "fault_revision": a["R"], "fault_object": O_P}),
+             ("d_bad", {"do": "dump"}), ("p_bad", {"do": "panel"}),
+             ("open_r", open_step(a, a["R"])), ("lrf_r", {"do": "load_run_folder", "directory": str(run)}),
+             ("f_r", {"do": "frame", "frame": 1}), ("d_r", {"do": "dump"}), ("p_r", {"do": "panel"})]
+    out = session(a, tmp, steps)
+    out["R3"] = r3
+    return out
+
+
+def test_the_plate_moved_revision_differs_from_the_result_only_in_the_plate(archive, tmp_path):
+    """Guard: R3's plate fingerprint is not R's, its tissue fingerprint is; the run's manifest has a rigid track for
+    bone.plate (so the result does carry that bone's motion)."""
+    r3 = plate_moved_revision(archive, tmp_path)
+    views = {}
+    for rev in (archive["R"], r3):
+        proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "scene", "inspect", rev, "--store",
+                               str(archive["store"])], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=600)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        views[rev] = {s["object_id"]: s["reference_sha256"] for s in json.loads(proc.stdout)["surfaces"]}
+    assert views[archive["R"]][O_P] == archive["H_plate"] and views[r3][O_P] == g.fingerprint(PLATE3, FACES)
+    assert views[r3][O_P] != views[archive["R"]][O_P] and views[r3][O_T] == views[archive["R"]][O_T] == archive["H"]
+    proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "results", "inspect", str(archive["run"])],
+                          cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    tracks = json.loads(proc.stdout)["rigid_tracks"]
+    assert [t["surface_id"] for t in tracks if t["object_id"] == O_P] == [F_P], tracks
+
+
+def plate_lines(panel: dict) -> list:
+    """Lines of the Results panel (at most 34 characters) that name the plate and say it does not move."""
+    assert not panel["errors"], panel["errors"]
+    return [t["text"] for t in panel["texts"] if t["panel"].startswith("ASRP_PT_results")
+            and len(t["text"].rstrip()) <= 34 and "plate" in t["text"]
+            and re.search(r"animat|motion|mov", t["text"], re.IGNORECASE) and NEGATION.search(t["text"])]
+
+
+ENTRIES = [("att", "d_att", "p_att", "physics"), ("lpb", "d_lpb", "p_lpb", "final"), ("lay", "d_lay", "p_lay", "physics"),
+           ("lrf", "d_lrf", "p_lrf", "final")]
+
+
+@pytest.mark.parametrize("key,dump_key,panel_key,layer", ENTRIES, ids=[e[0] for e in ENTRIES])
+def test_a_bone_that_is_another_surface_is_left_at_rest_and_said_on_every_entry(archive, plate_moved, key, dump_key,
+                                                                                panel_key, layer):
+    """Ruling 72: the open scene R3's bone.plate is another surface than the result's (R) while the tissue is the same.
+    Through the attach operator, Load result, a layer button and Load run folder: the tissue's cache is attached, the
+    plate has no animation, and the Results panel draws a line of at most 34 characters naming the plate and saying it
+    is not animated."""
+    done(plate_moved["open"], "Open R3")
+    done(plate_moved[key], key)
+    dump = ok(plate_moved[dump_key])["dump"]
+    tissue_playing(dump, archive, plate_moved["R3"], layer, 1)
+    assert one(dump, O_P)["animation"] == [], "the plate of another surface was animated with the result's track"
+    texts = [t["text"] for t in ok(plate_moved[panel_key])["texts"] if t["panel"].startswith("ASRP_PT_results")]
+    assert plate_lines(ok(plate_moved[panel_key])), f"{key}: no Results line says the plate is not animated: {texts}"
+
+
+def test_with_every_bone_the_same_the_plate_moves_and_no_such_line_is_drawn(archive, plate_moved):
+    """Ruling 72 (control): Open R, the result's own revision; Load run folder animates the plate with its track and the
+    Results panel has no line about a bone that is not animated."""
+    done(plate_moved["open_r"], "Open R")
+    done(plate_moved["lrf_r"], "Load run folder on R")
+    dump = ok(plate_moved["d_r"])["dump"]
+    tissue_playing(dump, archive, archive["R"], "final", 1)
+    assert one(dump, O_P)["animation"], "with the same plate the result's track was not keyed"
+    assert not plate_lines(ok(plate_moved["p_r"]))
+
+
+def test_a_result_view_malformed_about_a_bone_refuses_the_attach(archive, plate_moved):
+    """Ruling 72: the result's scene view (`asrp scene inspect R`, what the add-on asks the core) has bone.plate's
+    surface entry without its reference digest: the attach is refused and nothing in the scene or the panel changes."""
+    done(plate_moved["lrf"], "Load run folder on R3")
+    step = refused(plate_moved["bad"], "the attach with a malformed result view")
+    assert step["fault_hits"] >= 1, f"no `scene inspect` of R ran, so the fault never hit: {step['spawned']}"
+    assert state(ok(plate_moved["d_bad"])["dump"]) == state(ok(plate_moved["d_lrf"])["dump"])
+    assert results_selection(ok(plate_moved["p_bad"])) == results_selection(ok(plate_moved["p_lrf"]))
+
+
+# --- ruling 73: only a mesh that really shows the verified cache is followed; the heat map survives a cut file ------
+
+
+def compare_says_no_heat(panel: dict) -> list:
+    """Lines of the Compare panel that say the difference colours are not shown (not the check box or the scale)."""
+    return [t for t in compare_texts(panel) if re.search(r"colou?r|heat|difference", t, re.IGNORECASE)
+            and NEGATION.search(t)]
+
+
+def highlight_at(dump: dict, rows_mm) -> bool:
+    hls = g.highlights(dump)
+    if len(hls) != 1:
+        return False
+    want = sorted([f32(c) * SCALE for c in rows_mm[r]] for r in g.HOLD_ROWS)
+    got = sorted(hls[0]["points"])
+    return len(got) == len(want) and all(math.dist(p, q) < NEAR for p, q in zip(got, want))
+
+
+HAND = "Hand cache"
+DISPLACE = "Hand displace"
+
+
+@pytest.fixture(scope="module")
+def stack(archive, tmp_path_factory) -> dict:
+    """Open R, Load run folder (final), Compare with the full Ziva export, the colours on, the highlight of "hold"
+    following at frame 1. Then (a) a hand-made Mesh Cache after the attached one, (b) the attached modifier's frame
+    start -1 (frame 0 then shows the deformed frame 1), (c) a Displace in front of it; each is undone again. Then
+    the comparison's heatmap_*.f32 cut to half: a frame change (handlers trapped), and an attach."""
+    a = archive
+    tmp = tmp_path_factory.mktemp("c02_guard_stack")
+    run = g.copy_run(a, tmp / "run")
+    decoy = tmp / "decoy.pc2"
+    decoy.write_bytes(pc2_bytes(DECOY))
+
+    def look(tag, there, frame):  # leave the frame, come back (the handlers run), follow, read everything
+        return [(f"{tag}_away", {"do": "frame", "frame": there}), (f"{tag}_f", {"do": "frame", "frame": frame}),
+                (f"{tag}_follow", {"do": "follow"}), (f"d_{tag}", {"do": "dump"}), (f"p_{tag}", {"do": "panel"})]
+
+    steps = [("open", open_step(a, a["R"])), ("load", {"do": "load_run_folder", "directory": str(run)}),
+             ("zf", {"do": "ziva_folder", "folder": str(a["ziva"])}), ("compare", {"do": "compare"}),
+             ("show_heat", {"do": "prop", "name": "asrp_show_heat", "value": True}),
+             ("f1", {"do": "frame", "frame": 1}), ("hl", {"do": "highlight", "target": "attachment.hold"}),
+             *look("ok", 0, 1),
+             ("a", {"do": "mod_add", "object_id": O_T, "type": "MESH_CACHE", "name": HAND, "pc2": str(decoy)}),
+             *look("a", 0, 1), ("a_undo", {"do": "mod_remove", "object_id": O_T, "name": HAND}), *look("a_back", 0, 1),
+             ("b", {"do": "mod_set", "object_id": O_T, "prop": "frame_start", "value": -1.0}), *look("b", 1, 0),
+             ("b_undo", {"do": "mod_set", "object_id": O_T, "prop": "frame_start", "value": 0.0}), *look("b_back", 0, 1),
+             ("c", {"do": "mod_add", "object_id": O_T, "type": "DISPLACE", "name": DISPLACE, "index": 0}),
+             *look("c", 0, 1), ("c_undo", {"do": "mod_remove", "object_id": O_T, "name": DISPLACE}),
+             *look("c_back", 0, 1),
+             ("cut", {"do": "truncate", "folder": str(run / "compare"), "pattern": "heatmap_*.f32"}),
+             ("t_frame", {"do": "frame", "frame": 0, "trap": True}), ("d_t_frame", {"do": "dump"}),
+             ("p_t_frame", {"do": "panel"}),
+             ("t_att", {"do": "attach", "results": str(run), "object_id": O_T, "surface_id": F_T, "layer": "final"}),
+             ("f_t_att", {"do": "frame", "frame": 1, "trap": True}), ("d_t_att", {"do": "dump"}),
+             ("p_t_att", {"do": "panel"})]
+    return session(a, tmp, steps)
+
+
+def test_the_stack_set_up_follows_and_colours_before_any_change(archive, stack):
+    """Ruling 73 (control): after the verified attach the highlight sits on final frame 1's rows 0 and 1 and the
+    tissue carries final frame 1's colours."""
+    done(stack["load"], "Load run folder")
+    done(stack["compare"], "Compare")
+    d = ok(stack["d_ok"])["dump"]
+    tissue_playing(d, archive, archive["R"], "final", 1)
+    assert highlight_at(d, FINAL[1]), g.highlights(d)
+    assert [v for v in heat(one(d, O_T)) if shows(v, "final", 1)], one(d, O_T)["colours"]
+
+
+STACK_CASES = [("a", 1, "a second, hand-made Mesh Cache after the attached one"),
+               ("b", 0, "the attached modifier's frame start changed to -1"),
+               ("c", 1, "a Displace modifier in front of the attached one")]
+
+
+@pytest.mark.parametrize("tag,frame,what", STACK_CASES, ids=[c[0] for c in STACK_CASES])
+def test_a_stack_that_no_longer_shows_the_verified_cache_is_not_followed(archive, stack, tag, frame, what):
+    """Ruling 73: with the stack changed at a deformed frame (the evaluated tissue is not at rest), the highlight stays
+    at rest and the colours of that frame are not written: they are off, or the Compare panel says why."""
+    ok(stack[tag])
+    d = ok(stack[f"d_{tag}"])["dump"]
+    assert d["frame"] == frame
+    t = one(d, O_T)
+    assert t["eval_local_f32_hex"] != f32_hex(REST), f"set-up: frame {frame} is not deformed with {what}"
+    assert highlight_at(d, REST), f"{what}: the highlight is not at rest: {g.highlights(d)}"
+    assert not [v for v in heat(t) if shows(v, "final", frame)], f"{what}: frame {frame}'s colours were written"
+    assert not heat(t) or compare_says_no_heat(ok(stack[f"p_{tag}"])), \
+        f"{what}: colours are on the tissue and the Compare panel does not say why: {compare_texts(ok(stack[f'p_{tag}']))}"
+
+
+@pytest.mark.parametrize("tag", ["a_back", "b_back", "c_back"])
+def test_restoring_the_stack_makes_the_highlight_and_the_colours_work_again(archive, stack, tag):
+    """Ruling 73 (control): the hand-made change undone, at frame 1 the highlight follows final frame 1 and the tissue
+    carries final frame 1's colours."""
+    ok(stack[tag.replace("_back", "_undo")])
+    d = ok(stack[f"d_{tag}"])["dump"]
+    tissue_playing(d, archive, archive["R"], "final", 1)
+    assert highlight_at(d, FINAL[1]), g.highlights(d)
+    assert [v for v in heat(one(d, O_T)) if shows(v, "final", 1)], one(d, O_T)["colours"]
+
+
+def test_a_cut_heat_file_breaks_neither_the_frame_handler_nor_the_attach(archive, stack):
+    """The comparison's heatmap_*.f32 cut to half its bytes: a frame change raises nothing in any frame-change handler,
+    an attach finishes with no exception leaving the operator and its cache is installed; after each the Compare panel
+    says there is no difference colour map."""
+    ok(stack["cut"])
+    step = ok(stack["t_frame"])
+    assert not step["handler_errors"], f"a frame-change handler raised: {step['handler_errors']}"
+    assert compare_says_no_heat(ok(stack["p_t_frame"])), compare_texts(ok(stack["p_t_frame"]))
+    att = stack["t_att"]
+    assert "exception" not in att, att["exception"]
+    assert att["finished"] and "Traceback" not in att["error"], f"the attach did not finish cleanly: {att['error']}"
+    assert not ok(stack["f_t_att"])["handler_errors"], stack["f_t_att"]["handler_errors"]
+    tissue_playing(ok(stack["d_t_att"])["dump"], archive, archive["R"], "final", 1)
+    assert compare_says_no_heat(ok(stack["p_t_att"])), compare_texts(ok(stack["p_t_att"]))
+
+
+# --- ruling 73: verified again when a file is loaded ------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def reloaded(archive, tmp_path_factory) -> dict:
+    """Process 1: Open R, attach final, the highlight of "hold" following at frame 1, save. Process 2: load the file,
+    frame 1. Then the cache file is replaced by DECOY's bytes (same length). Process 3: load the file, frame 1. All three
+    use the same runs folder, so the export folder the attach recorded is where it was."""
+    a = archive
+    tmp = tmp_path_factory.mktemp("c02_guard_reloaded")
+    run = g.copy_run(a, tmp / "run")
+    blend = tmp / "attached.blend"
+    first = session(a, tmp, [("open", open_step(a, a["R"])),
+                             ("att", {"do": "attach", "results": str(run), "object_id": O_T, "surface_id": F_T,
+                                      "layer": "final"}),
+                             ("f1", {"do": "frame", "frame": 1}), ("hl", {"do": "highlight", "target": "attachment.hold"}),
+                             ("follow", {"do": "follow"}), ("d", {"do": "dump"}), ("save", {"do": "save", "path": str(blend)})])
+    reopen = [("load", {"do": "load", "path": str(blend)}), ("f1", {"do": "frame", "frame": 1}), ("d", {"do": "dump"})]
+    same = session(a, tmp, reopen)
+    cache = None
+    if "dump" in first["d"]:
+        [mod] = caches(one(first["d"]["dump"], O_T))
+        cache = Path(mod["file"]["path"])
+        replaced = pc2_bytes(DECOY)
+        assert len(replaced) == cache.stat().st_size and replaced != cache.read_bytes()
+        cache.write_bytes(replaced)
+    changed = session(a, tmp, reopen)
+    return {"first": first, "same": same, "changed": changed, "cache": cache}
+
+
+def test_a_saved_attach_is_followed_again_after_loading(archive, reloaded):
+    """Ruling 73 (control): saved with the highlight following, loaded in a new Blender with the cache untouched: the
+    highlight sits on final frame 1's rows."""
+    first = reloaded["first"]
+    done(first["att"], "attach")
+    assert highlight_at(ok(first["d"])["dump"], FINAL[1])
+    done(first["save"], "save")
+    done(reloaded["same"]["load"], "load")
+    d = ok(reloaded["same"]["d"])["dump"]
+    assert d["frame"] == 1 and highlight_at(d, FINAL[1]), g.highlights(d)
+
+
+def test_a_cache_replaced_on_disk_is_not_followed_after_loading(archive, reloaded):
+    """Ruling 73: the attached cache file replaced by other bytes of the same length while the file was closed; loaded
+    in a new Blender, the highlight does not follow the replaced cache (it is at rest, or gone)."""
+    done(reloaded["changed"]["load"], "load")
+    d = ok(reloaded["changed"]["d"])["dump"]
+    assert d["frame"] == 1
+    hls = g.highlights(d)
+    assert not highlight_at(d, DECOY[1]), "the highlight follows the replaced cache"
+    assert not hls or highlight_at(d, REST), f"the highlight is not at rest: {hls}"
 
 
 def test_the_driver_uses_the_float32_of_the_values():
