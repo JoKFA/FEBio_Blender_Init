@@ -15,6 +15,7 @@ the Scene is touched; `make` only writes.
 import bpy
 
 SCENE_OWNER = "scene"
+_MADE: set = set()  # scene.session_uid of the Scenes `make` filled in this session since the last load (a Scene's uid survives undo)
 
 
 class ASRP_EditParam(bpy.types.PropertyGroup):
@@ -82,6 +83,17 @@ def make(scene, fields: dict) -> None:
         for key, value in entry.items():
             setattr(item, key, value)
     scene.asrp_edit_token = fields["token"]
+    _MADE.add(scene.session_uid)
+
+
+def made_here(scene) -> bool:
+    """True when this session bound a verified view to this Scene (and made its fields) since the last file load. Fields that came
+    any other way (a copied or appended Scene, the add-on enabled on an open file) are not this session's and are never used."""
+    return scene.session_uid in _MADE
+
+
+def forget_all() -> None:
+    _MADE.clear()
 
 
 def clear(scene) -> None:
@@ -89,6 +101,7 @@ def clear(scene) -> None:
     scene.asrp_edit_params.clear()
     scene.asrp_edit_labels.clear()
     scene.asrp_edit_token = ""
+    _MADE.discard(scene.session_uid)
 
 
 CLASSES = (ASRP_EditParam, ASRP_EditLabel)

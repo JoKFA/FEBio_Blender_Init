@@ -48,7 +48,7 @@ def _entry():
 
 
 def has_fields(scene) -> bool:
-    return bool(scene.asrp_edit_token) and (len(scene.asrp_edit_params) > 0 or len(scene.asrp_edit_labels) > 0)
+    return edit_fields.made_here(scene) and bool(scene.asrp_edit_token) and (len(scene.asrp_edit_params) > 0 or len(scene.asrp_edit_labels) > 0)
 
 
 def changed_fields(scene) -> bool:
@@ -130,7 +130,7 @@ def open_objects(scene, binding: dict) -> dict:
     if shared:
         raise EditRefused(f"These objects of the open scene are also used outside this Blender Scene: {'; '.join(shared)}. An edit "
                           "moves the revision mark on their meshes there too. Take them out of the other Scene, or make the mesh "
-                          "single-user, then press Apply again. Nothing was changed.")
+                          "single-user, then press Apply edits again. Nothing was changed.")
     return objects
 
 

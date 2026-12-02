@@ -531,6 +531,7 @@ def on_load() -> None:
     """File > Open: every Scene that carries a reference is checked and, when everything holds, shows its result again. It
     never raises: a Scene that cannot be restored says why in the File reference panel."""
     _PROBLEMS.clear()
+    edit_fields.forget_all()
     for scene in bpy.data.scenes:  # what came with the file is never an edit field: they are made again, from a verified view, below
         edit_fields.clear(scene)
     if not bpy.data.filepath:
