@@ -1431,7 +1431,7 @@ def draw_new_panels():
     main = draw_panel(asrp_blender.ASRP_PT_main)
     assert not [r for r in main if r[0] == "op"], "the main panel has buttons although the project is known"
     adv = [r[1] for r in draw_panel(asrp_blender.ASRP_PT_advanced) if r[0] == "op"]
-    assert adv == ["asrp.choose_project", "asrp.check_backend", "asrp.load_playback", "asrp.load_run_folder"], adv
+    assert adv == ["asrp.choose_project", "asrp.check_backend", "asrp.locate_store", "asrp.load_playback", "asrp.load_run_folder"], adv
     for panel in (asrp_blender.ASRP_PT_asset, asrp_blender.ASRP_PT_motion, asrp_blender.ASRP_PT_run, asrp_blender.ASRP_PT_results):
         assert "asrp.check_backend" not in [r[1] for r in draw_panel(panel) if r[0] == "op"]
     # step 1
