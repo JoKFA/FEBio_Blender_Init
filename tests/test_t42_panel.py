@@ -5,14 +5,16 @@ Both are tested on the add-on itself in a headless Blender (tests/blender_t42_pa
 add-on tests do; without Blender on this machine they skip with NOT VERIFIED. The packages are made here with the
 core's own writer (asrp_core.playback), so a good package is what a run writes.
 
-Item 5, the measured time: a run folder whose run_report.json (a real archived report, data/preview/
-prototype_run_coarse_aa.json, with its "timing" block replaced) says how long the run took. ASSUMPTION (the card does
+Item 5, the measured time: a complete old run folder (since T-44: a copy of a real `asrp run` archive, made by
+tests/c02_guard_support.py, with its run report's "timing" block replaced and provenance resealed) says how long the
+run took; it is loaded with Load run folder onto its scene opened from the store. ASSUMPTION (the card does
 not define "the run's measured time"): it is the whole run, generate_s + febio_s + post_s; the card's 3.3-3.6 s for
 the coarse lattice is that sum (the archived coarse AA run: 0.917 + 1.144 + 1.579 = 3.64 s). The panel may round it to
 whole seconds or to tenths. Two runs with different times must each show their own, so a fixed number cannot pass.
 The fixed phrases the card lists must be gone from what the panel draws and from the panel's source and the docs.
 """
 
+import hashlib
 import json
 import re
 import shutil
@@ -201,66 +203,131 @@ def test_a_pc2_header_with_no_or_negative_points_or_frames_is_refused(loads2, na
 
 @pytest.fixture(scope="module")
 def asset_runs(tmp_path_factory) -> dict:
-    """Run folders that fit the lab asset (its scene.json, a motion of the export, 10,240 lip vertices), with one
-    cache cut or none, handed to the panel's three-step path."""
+    """Folders that fit the lab asset by count (its scene.json, a motion of the export, 10,240 lip vertices) but hold
+    only an old playback package (no provenance, no run report), handed to the panel's three-step path; then Load
+    result on two of them, with the asset's objects present.
+
+    T-44 ticket 011 turned the first one, "random_rest", from the positive case it was (a package of random rest
+    points with the lips' vertex count went onto the lips) into a case that must be refused: a package is played only
+    on its own preview mesh (spec 5.2 item 3), and the old check by vertex count let a wrong reference through.
+    "own_rest" holds the lips' own rest rows and faces in their original order (read here from the imported OBJ, the
+    independent reference): it is still a package, so it is refused on the lips as well, and its preview is the
+    positive case. A cut-off final cache is refused in the preview."""
     tmp = tmp_path_factory.mktemp("t42_asset")
     scene = tmp / "scene"
     assert cli.main(["import-asset", str(REPO / "data" / "lab_export"), str(scene)]) == 0
     motion = REPO / "data" / "lab_export" / "trajectories" / "jaw_open_12deg.json"
     frames = json.loads(motion.read_text(encoding="utf-8"))["frames"]
+    lips_rows, lips_faces = lips_reference(scene / "scene.json")
+    assert len(lips_rows) == LIPS
 
-    def run_folder_for_asset(name: str, cut: str | None) -> Path:
+    def run_folder_for_asset(name: str, rest, faces, cut: str | None = None) -> Path:
         folder = tmp / name
         shutil.copytree(scene, folder)
         shutil.copy(motion, folder / "trajectory.json")
         feb = folder / "model.feb"
         feb.write_text("<febio_spec/>\n", encoding="utf-8")
-        rest = np.random.default_rng(3).normal(size=(LIPS, 3)) * 10
-        moved = np.repeat(rest[None], frames, axis=0)
-        playback.write_surface_bundle(folder, rest.tolist(), [[0, 1, 2]], moved, 30.0, feb, "lips", "lips.obj",
-                                      final_frames=moved + 0.5)
+        moved = np.repeat(np.asarray(rest, dtype=float)[None], frames, axis=0)
+        playback.write_surface_bundle(folder, [list(map(float, r)) for r in rest], faces, moved, 30.0, feb, "lips",
+                                      "lips.obj", final_frames=moved + 0.5)
         if cut:
             data = (folder / cut).read_bytes()
             (folder / cut).write_bytes(data[: len(data) - 24])
         return folder
 
-    jobs = {
-        "good": {"cut": None, "cut_after_run": None, "switch": ["physics", "final"]},
-        "final_cut": {"cut": "playback_final.pc2", "cut_after_run": None, "switch": []},
-        "physics_cut": {"cut": "playback.pc2", "cut_after_run": None, "switch": ["physics"]},
-        "final_cut_later": {"cut": None, "cut_after_run": "playback_final.pc2", "switch": ["physics", "final"]},
-    }
-    specs = [{"kind": "asset_run", "scene_json": str(scene / "scene.json"),
-              "run_dir": str(run_folder_for_asset(name, j["cut"])), "cut_after_run": j["cut_after_run"],
-              "switch": j["switch"]} for name, j in jobs.items()]
-    return dict(zip(jobs, run_blender(tmp, specs), strict=True))
+    random_rest = np.random.default_rng(3).normal(size=(LIPS, 3)) * 10
+    folders = {"random_rest": run_folder_for_asset("random_rest", random_rest, [[0, 1, 2]]),
+               "own_rest": run_folder_for_asset("own_rest", lips_rows, lips_faces),
+               "own_rest_final_cut": run_folder_for_asset("own_rest_final_cut", lips_rows, lips_faces,
+                                                          "playback_final.pc2")}
+    specs = [{"kind": "asset_run", "scene_json": str(scene / "scene.json"), "run_dir": str(folders[name]),
+              "cut_after_run": None, "switch": ["physics", "final"]} for name in ("random_rest", "own_rest")]
+    specs += [{"kind": "preview", "folder": str(folders["own_rest"]), "version": "physics"},
+              {"kind": "preview", "folder": str(folders["own_rest_final_cut"]), "version": "final"}]
+    names = ["random_rest", "own_rest", "preview_own_rest", "preview_final_cut"]
+    out = dict(zip(names, run_blender(tmp, specs), strict=True))
+    return {**out, "folders": folders, "lips_rows": lips_rows, "lips_faces": lips_faces}
 
 
 LIPS = 10240  # the lab lips' vertex count (data/lab_export)
 
 
-def test_a_whole_run_goes_onto_the_asset_and_both_layers_switch(asset_runs):  # guard
-    r = asset_runs["good"]
-    assert not r["run_error"] and r["asset_run"] and r["layer"] == "final", r
-    assert [(s["layer"], s["finished"], s["shown"]) for s in r["switches"]] == [("physics", True, "physics"),
-                                                                                ("final", True, "final")], r
+def lips_reference(scene_json: Path):
+    """The lips' rest rows and faces in their original order, read here from the imported scene's tissue OBJ."""
+    v1 = json.loads(scene_json.read_text(encoding="utf-8"))
+    [tissue] = v1["soft_tissues"]
+    rows, faces = [], []
+    for line in (scene_json.parent / tissue["mesh"]["path"]).read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if words[:1] == ["v"]:
+            rows.append([float(x) for x in words[1:4]])
+        elif words[:1] == ["f"]:
+            faces.append([int(x.split("/")[0]) - 1 for x in words[1:]])
+    return rows, faces
 
 
-def test_after_run_a_cut_off_final_cache_is_refused(asset_runs):
-    r = asset_runs["final_cut"]
-    assert r["run_error"] and "playback_final.pc2" in r["run_error"], r
-    assert not r["asset_run"], r
+def asset_path_present(r: dict) -> None:
+    if "setup_error" in r:
+        pytest.fail(f"the T-42 three-step asset path this test drives is gone; a change request is needed:\n"
+                    f"{r['setup_error']}")
 
 
-def test_switching_to_a_layer_whose_cache_is_cut_off_is_refused(asset_runs):
-    r = asset_runs["physics_cut"]  # the run shows its final layer, whose cache is whole
-    assert not r["run_error"] and r["layer"] == "final", r
-    [switch] = r["switches"]
-    assert not switch["finished"] and "playback.pc2" in switch["error"] and switch["shown"] == "final", r
-    r = asset_runs["final_cut_later"]  # the final cache is cut after the run was shown
-    physics, final = r["switches"]
-    assert physics["finished"] and physics["shown"] == "physics", r
-    assert not final["finished"] and "playback_final.pc2" in final["error"] and final["shown"] == "physics", r
+def bundle_id(folder: Path) -> str:
+    """Spec 5.2 item 3: legacy-bundle. + sha256(C(sorted File list of playback.json and its declared caches))."""
+    pb = json.loads((folder / "playback.json").read_text(encoding="utf-8"))
+    names = sorted({"playback.json", pb["cache"], *(pb.get("versions") or {}).values()})
+    files = []
+    for name in names:
+        data = (folder / name).read_bytes()
+        fmt = "pc2/1" if name.endswith(".pc2") else json.loads(data.decode("utf-8"))["format"]
+        files.append({"path": name, "format": fmt, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    raw = json.dumps(files, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return "legacy-bundle." + hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize("name", ["random_rest", "own_rest"])
+def test_a_package_that_fits_the_lips_by_count_is_refused_on_the_asset(asset_runs, name):
+    """T-44 ticket 011 check 2 (was the T-42 positive case for "random_rest"): a finished run delivered as a folder
+    that holds only an old package does not go onto the lips, whatever its rest rows: an error is shown, the asset
+    has no result and no asset object plays a cache; the layer buttons are refused."""
+    r = asset_runs[name]
+    asset_path_present(r)
+    assert r["run_error"] and not r["asset_run"], f"the package went onto the asset: {r}"
+    assert not [role for role, files in r["caches"].items() if files], f"asset objects play a cache: {r['caches']}"
+    assert not [s for s in r["switches"] if s["finished"]], r["switches"]
+
+
+@pytest.mark.parametrize("name", ["random_rest", "own_rest"])
+def test_delivering_a_run_reads_no_scene_json(asset_runs, name):
+    """T-44 ticket 011 check 3 (Run): the timer callback that takes in a finished run opens no scene.json."""
+    r = asset_runs[name]
+    asset_path_present(r)
+    offenders = [p for p in r["reads"] if Path(p).name.lower() == "scene.json"]
+    assert not offenders, f"the add-on read {offenders}"
+
+
+def test_the_package_with_the_lips_own_rest_previews_on_its_own_mesh(asset_runs):
+    """T-44 ticket 011 check 2, the positive case with an independent reference: Load result of the package that holds
+    the lips' rest rows in their original order builds a new mesh with exactly those float32 rows and faces, marked
+    with the package's bundle id, and plays the package's own physics cache; the lips stay without a cache."""
+    r = asset_runs["preview_own_rest"]
+    assert r["finished"] and not r["error"], r
+    folder = asset_runs["folders"]["own_rest"]
+    rows, faces = asset_runs["lips_rows"], asset_runs["lips_faces"]
+    flat = [c for row in rows for c in row]
+    want_co = hashlib.sha256(struct.pack(f"<{len(flat)}f", *flat)).hexdigest()
+    want_faces = hashlib.sha256(json.dumps(faces, separators=(",", ":")).encode("utf-8")).hexdigest()
+    [new] = [p for p in r["playing"] if p["new"]]
+    assert new["marks"].get("asrp_bundle_id") == bundle_id(folder), new["marks"]
+    assert (new["co_f32_sha256"], new["polygons_sha256"]) == (want_co, want_faces)
+    assert Path(new["cache"]).read_bytes() == (folder / "playback.pc2").read_bytes()
+    assert not [p for p in r["playing"] if not p["new"] and p["changed"]], f"an existing object got a cache: {r['playing']}"
+
+
+def test_a_cut_off_final_cache_is_refused_in_the_preview(asset_runs):
+    r = asset_runs["preview_final_cut"]
+    assert not r["finished"] and r["error"], r
+    assert not [p for p in r["playing"] if p["new"]], r["playing"]
 
 
 # --- item 5: the run time -----------------------------------------------------------------------------------------
@@ -269,13 +336,20 @@ TIMES = {"run_a": {"generate_s": 2.1, "febio_s": 9.2, "post_s": 1.1},  # 12.4 s 
          "run_b": {"generate_s": 10.3, "febio_s": 30.2, "post_s": 7.1}}  # 47.6 s in all
 
 
-def run_folder(folder: Path, timing: dict) -> Path:
-    package(folder, frames=4)
-    report = json.loads((REPO / "data" / "preview" / "prototype_run_coarse_aa.json").read_text(encoding="utf-8"))
-    report["frames"] = 4
-    report["run_id"] = folder.name
-    report["timing"] = {**timing, "febio_s_per_frame": round(timing["febio_s"] / 4, 3)}
-    (folder / "run_report.json").write_text(json.dumps(report), encoding="utf-8")
+def run_folder(archive: dict, dest: Path, timing: dict) -> Path:
+    """A complete old run folder (T-44 rulings 41: a package with a run_report.json and no provenance is not a legal
+    folder): a copy of a real archived run (tests/c02_guard_support.py) whose run report's "timing" block is set to
+    `timing`, provenance resealed so the report's recorded digest matches its new bytes."""
+    import c02_guard_support as g
+
+    folder = g.copy_run(archive, dest)
+    report = json.loads((folder / "run_report.json").read_text(encoding="utf-8"))
+    frames = int(report.get("frames") or 2)
+    report["timing"] = {**timing, "febio_s_per_frame": round(timing["febio_s"] / frames, 3)}
+    (folder / "run_report.json").write_text(json.dumps(report), encoding="utf-8", newline="\n")
+    prov = json.loads((folder / "provenance.json").read_text(encoding="utf-8"))
+    assert "run_report.json" in prov["outputs"], "SET-UP: provenance does not seal the run report"
+    g.reseal(folder)
     return folder
 
 
@@ -294,10 +368,16 @@ def test_the_seconds_matcher():
 
 @pytest.fixture(scope="module")
 def drawn(tmp_path_factory) -> dict:
+    """Nothing loaded; then each complete run folder loaded with Load run folder onto its scene, opened from the store
+    (T-44: a run's result goes onto the bound instance of its object in the open scene, rulings 43)."""
+    import c02_guard_support as g
+
     tmp = tmp_path_factory.mktemp("t42_texts")
+    archive = g.make_archive(tmp / "archive")
+    opener = {"store": str(archive["store"]), "revision": archive["R"], "store_id": archive["store_id"]}
     jobs = [{"kind": "texts", "folder": None}]
     for name, timing in TIMES.items():
-        jobs.append({"kind": "texts", "folder": str(run_folder(tmp / name, timing))})
+        jobs.append({"kind": "texts", "open": opener, "folder": str(run_folder(archive, tmp / name, timing))})
     before, a, b = run_blender(tmp, jobs)
     return {"before": before, "run_a": a, "run_b": b}
 
@@ -309,7 +389,8 @@ def joined(result: dict) -> str:
 def test_the_panels_draw_without_errors(drawn):  # guard: what the other checks read is really drawn
     for key, r in drawn.items():
         assert not r["errors"], (key, r["errors"])
-        assert r.get("loaded", True), key
+        assert r.get("opened", True), (key, r.get("open_error"))
+        assert r.get("loaded", True), (key, r.get("load_error"))
         assert len(r["texts"]) > 10, (key, r["texts"])
 
 

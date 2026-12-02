@@ -11,6 +11,8 @@ the add-on says about itself. Steps:
                                                        store id U: bpy.ops.asrp.open_scene(store=, revision=, store_id=)
     {"do": "open_source", "source", "store"}           Open that imports a v1 scene folder first:
                                                        bpy.ops.asrp.open_scene(source=, store=)
+    {"do": "attach", "results", "object_id", "surface_id", "layer"}
+                                                       bpy.ops.asrp.attach_result(...) (ticket 010; used since 011)
     {"do": "highlight", "target"}                      bpy.ops.asrp.highlight(kind="attachment", target=<attachment id>)
     {"do": "follow", "frame"}                          set the scene frame, call asrp_blender.asset.follow_lips(scene)
     {"do": "dump"}                                     the state of every object of the current scene (below)
@@ -359,6 +361,9 @@ def run(step: dict) -> dict:
                                                      store_id=step["store_id"]))
     if do == "open_source":
         return press(lambda: bpy.ops.asrp.open_scene(source=step["source"], store=step["store"]))
+    if do == "attach":  # ticket 011: an attached, verified result (ruling 26's operator)
+        return press(lambda: bpy.ops.asrp.attach_result(results=step["results"], object_id=step["object_id"],
+                                                        surface_id=step["surface_id"], layer=step["layer"]))
     if do == "highlight":
         out = press(lambda: bpy.ops.asrp.highlight(kind="attachment", target=step["target"]))
         out["dump"] = dump()
