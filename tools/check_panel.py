@@ -882,6 +882,42 @@ def case_file_load_mid_run(box, runs, tmp):
     assert bpy.ops.wm.open_mainfile(filepath=str(file_a)) == {"FINISHED"}  # again: no second delivery
     drive()
     need(len(receipts_of_lips()) == 1, "deliver", f"A received the result again: {len(receipts_of_lips())} caches on the lips")
+
+    # Ruling 94: "3 Run" of a Scene bound by Open asset does not need the legacy import's scene.json (moved away here).
+    # Ruling 99: what follows a delivery is not part of it: with playback refused (Blender's own screen.animation_play
+    # replaced by a stand-in that raises), the result is still delivered and the Run section says so, never "not loaded".
+    legacy = Path(bpy.context.scene.asrp_asset_scene)
+    aside = legacy.with_name(legacy.name + ".aside")
+    os.replace(legacy, aside)
+    real_play = bpy.ops.screen.animation_play
+
+    def refuse_play(*_a, **_k):
+        raise ValueError("stand-in: playback cannot start")
+
+    bpy.ops.screen.animation_play = refuse_play
+    try:
+        pick("jaw_open_12deg.json")
+        if SESSION.state == "complete":
+            time.sleep(max(0.0, asrp_blender.RUN_AGAIN_S + 0.1 - (time.monotonic() - SESSION.ended_at)))
+        try:
+            started = bpy.ops.asrp.run_motion() == {"FINISHED"} and SESSION.state == "running"
+        except RuntimeError as exc:
+            started = False
+            print(f"  3 Run refused with the legacy scene.json moved away: {exc}")
+        need(started, "legacy-moved", "3 Run of the bound Scene did not start with the legacy import's scene.json moved away")
+        wait_for_folder()
+        run_c = SESSION.run_dir
+        drive()
+    finally:
+        bpy.ops.screen.animation_play = real_play
+        os.replace(aside, legacy)
+    h_c = hashlib.sha256((run_c / "results.json").read_bytes()).hexdigest()
+    got = receipts_of_lips()
+    need(len(got) == 1 and got[0] is not None and got[0].get("results_sha256") == h_c, "follow-up",
+         f"with playback refused the run was not delivered: receipts {[r and r.get('results_sha256') for r in got]}, H {h_c}")
+    lines = labels_of(draw_panel(asrp_blender.ASRP_PT_run))
+    need(says_done(lines) and not [t for t in lines if "not loaded" in t.lower()], "follow-up",
+         f"a failure after the attach turned the delivery into 'not loaded': {lines}")
     print(f"case 5 file load mid-run (real asset, 3 Run): B kept {len(before_b['caches'])} cache(s), frame {before_b['frame']}, its Run and "
           f"Results text and its bytes while A's run {run_a.name} went and ended; back in A the lips play it once ({h[:12]}), the Run "
           f"section says {said[0]!r}; B's own run was {Path(run_b).name}")
