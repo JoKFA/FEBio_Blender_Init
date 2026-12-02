@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="365" viewBox="0 0 940 365">
+  <rect width="940" height="365" fill="#ffffff"/>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#465c75"/>
+    </marker>
+  </defs>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#18283c">
+    <!-- Layer 1: Blender Add-on -->
+    <rect x="20" y="16" width="900" height="82" rx="8" fill="#eef4fb" stroke="#5c7999"/>
+    <text x="34" y="38" font-size="13" font-weight="bold">Layer 1: Blender Add-on (UI Only — Zero Solver Logic, No 3rd-Party Deps)</text>
+    <rect x="34" y="48" width="210" height="38" rx="5" fill="#ffffff" stroke="#7d96b3"/>
+    <text x="139" y="71" font-size="12" text-anchor="middle">Step 1: Open Asset (UI trigger)</text>
+    <rect x="258" y="48" width="200" height="38" rx="5" fill="#ffffff" stroke="#7d96b3"/>
+    <text x="358" y="71" font-size="12" text-anchor="middle">Step 2: Choose Motion</text>
+    <rect x="472" y="48" width="210" height="38" rx="5" fill="#ffffff" stroke="#7d96b3"/>
+    <text x="577" y="71" font-size="12" text-anchor="middle">Step 3: Run &amp; Step 11 Playback</text>
+    <rect x="696" y="48" width="210" height="38" rx="5" fill="#ffffff" stroke="#7d96b3"/>
+    <text x="801" y="71" font-size="12" text-anchor="middle">Step 12: Compare w/ Ziva UI</text>
+
+    <!-- Arrows between Layer 1 and Layer 2 (CLI / Files) -->
+    <line x1="139" y1="98" x2="139" y2="128" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <line x1="577" y1="98" x2="577" y2="128" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <line x1="650" y1="132" x2="650" y2="102" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <line x1="801" y1="98" x2="801" y2="128" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <text x="148" y="118" font-size="11" fill="#465c75">CLI subprocess + folder paths</text>
+    <text x="658" y="118" font-size="11" fill="#465c75">PC2 + JSON playback bundle</text>
+
+    <!-- Layer 2: asrp_core -->
+    <rect x="20" y="132" width="900" height="142" rx="8" fill="#edf7f2" stroke="#2f855a"/>
+    <text x="34" y="154" font-size="13" font-weight="bold">Layer 2: Standalone Core Program asrp_core (Python 3.13, No bpy)</text>
+
+    <rect x="34" y="166" width="180" height="52" rx="5" fill="#ffffff" stroke="#4c9973"/>
+    <text x="124" y="187" font-size="12" font-weight="bold" text-anchor="middle">1–2. Offline Prep (Once)</text>
+    <text x="124" y="205" font-size="11" text-anchor="middle" fill="#2e5943">Maya OBJ export + Tetmesh</text>
+
+    <line x1="214" y1="192" x2="232" y2="192" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+    <rect x="236" y="166" width="180" height="52" rx="5" fill="#ffffff" stroke="#4c9973"/>
+    <text x="326" y="187" font-size="12" font-weight="bold" text-anchor="middle">3–4. Scene &amp; Motion</text>
+    <text x="326" y="205" font-size="11" text-anchor="middle" fill="#2e5943">0.962 mm, Z-up, safe pkl</text>
+
+    <line x1="416" y1="192" x2="434" y2="192" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+    <rect x="438" y="166" width="290" height="52" rx="5" fill="#ffffff" stroke="#4c9973"/>
+    <text x="583" y="187" font-size="12" font-weight="bold" text-anchor="middle">5–10. Atomic Run (asrp run)</text>
+    <text x="583" y="205" font-size="11" text-anchor="middle" fill="#2e5943">.feb → embed → LBS → 5 checks → PC2</text>
+
+    <line x1="728" y1="192" x2="746" y2="192" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+    <rect x="750" y="166" width="156" height="52" rx="5" fill="#ffffff" stroke="#4c9973"/>
+    <text x="828" y="187" font-size="12" font-weight="bold" text-anchor="middle">12. Compare</text>
+    <text x="828" y="205" font-size="11" text-anchor="middle" fill="#2e5943">vs Ziva export (.f32)</text>
+
+    <rect x="34" y="228" width="872" height="34" rx="5" fill="#f7fcfa" stroke="#7fb89b" stroke-dasharray="4 3"/>
+    <text x="470" y="249" font-size="12" text-anchor="middle" fill="#1e593d">Direct Lab Training Entry: final_shape(rest_model, landmarks) — bypasses FEBio &amp; Blender; all modules exchange files only</text>
+
+    <!-- Arrows between Layer 2 and Layer 3 -->
+    <line x1="510" y1="274" x2="510" y2="302" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <line x1="650" y1="306" x2="650" y2="278" stroke="#465c75" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <text x="360" y="294" font-size="11" fill="#465c75">model.feb (length × 0.67, negated g, -noconfig)</text>
+    <text x="660" y="294" font-size="11" fill="#465c75">positions.txt + model.log</text>
+
+    <!-- Layer 3: FEBio -->
+    <rect x="360" y="306" width="446" height="44" rx="8" fill="#fdf3e7" stroke="#c07b39"/>
+    <text x="583" y="333" font-size="13" font-weight="bold" text-anchor="middle">Layer 3: FEBio 4.13 Solver (Unmodified Binary, ASCII Paths Only)</text>
+  </g>
+</svg>
