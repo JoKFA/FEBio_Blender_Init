@@ -505,6 +505,7 @@ def jobs(tmp_path_factory):
         h = Held(args("j2"), "results_pending", root)
         try:
             at = {"line": h.report(), "record": read_record(store, ids["j2"])}
+            at["results_exists"] = (Path(at["line"]["path"]) / RESULTS).exists()  # while held, not after release
             g, owner = who["j2"]
             at["list"] = jobs_list(store, u, docs[g], binds[g], owner, root)
             at["proc"] = h.release()
@@ -816,7 +817,7 @@ def test_C02_a_running_job_names_its_run_folder_and_has_no_result_before_results
     w = jobs
     at = w.need("j2")
     run_dir = Path(at["line"]["path"]).resolve()
-    assert not (run_dir / RESULTS).exists()
+    assert at["results_exists"] is False  # observed while held at results_pending
     rec = at["record"]
     assert rec["request"] == w["req"]["j2"] and rec["status"] == "running", rec
     assert rec["results_sha256"] is None and rec["diagnostic"] is None, rec
