@@ -115,5 +115,6 @@ def register() -> None:
 
 
 def unregister() -> None:
+    forget_all()  # the memory of the Scenes bound belongs to this registration
     for name in ("asrp_edit_token", "asrp_edit_labels", "asrp_edit_params"):
         delattr(bpy.types.Scene, name)
