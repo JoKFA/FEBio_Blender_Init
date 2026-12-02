@@ -1336,7 +1336,8 @@ def offered_in_open_step(panel_step: dict) -> list:
         for i in meta["items"]:
             if i["what"] == "op" and i.get("idname") == LOCATE_OP:
                 hits.append((name, "button"))
-            if i["what"] == "label" and "store" in i["text"].lower() and "missing" in i["text"].lower():
+            low = i["text"].lower()
+            if i["what"] == "label" and "store" in low and ("missing" in low or "did not verify" in low):
                 hits.append((name, i["text"]))
     return hits
 
@@ -1385,15 +1386,29 @@ def elsewhere(archive, tmp_path_factory) -> dict:
                                          {"do": "locate", "store": str(new)}, *LOOK])
            for key, f in files.items()}
     out["noref"] = run_blender(root / "noref", [*LOOK, {"do": "locate", "store": str(new)}, *LOOK])
+    # ruling 88 as amended: the same files with a store at the saved place that does not verify (one blob byte)
+    shutil.copytree(new, base["store"])
+    blob = base["store"] / "blobs" / sha((base["run"] / "tissue.obj").read_bytes())
+    data = bytearray(blob.read_bytes())
+    data[len(data) // 2] ^= 0x01
+    blob.write_bytes(bytes(data))
+    try:
+        for key, f in files.items():
+            out[f"{key}_bad_store"] = run_blender(root / f"{key}_bad", [{"do": "open_file", "filepath": str(f)}, *LOOK,
+                                                                         {"do": "locate", "store": str(new)}, *LOOK])
+    finally:
+        shutil.rmtree(base["store"])  # the damaged copy this test made at the saved place
     return {"base": base, "new": new, "new_before": new_before, "new_after": snapshot(new), "out": out}
 
 
-@pytest.mark.parametrize("case", ["docs", "damaged", "noref"])
+@pytest.mark.parametrize("case", ["docs", "damaged", "noref", "docs_bad_store", "damaged_bad_store"])
 def test_locate_does_not_apply_where_the_load_refused_for_another_reason(elsewhere, case):
-    """Ruling 88: Scenes that disagree on their document, a damaged reference, a Scene with no reference. The Open
-    step neither says the store is missing nor draws Locate store; Locate with the right store is refused and says
-    why; nothing is bound: no edit fields, no cache enabled, marks and rows as they were, every Scene property (the
-    asrp_ref included) as before, the File reference panel still says what is wrong, the store untouched."""
+    """Ruling 88: Scenes that disagree on their document, a damaged reference, a Scene with no reference; the first
+    two with the store missing, and again (*_bad_store) with a store at the saved place that does not verify (the
+    amendment of case (a) must not widen to them). The Open step neither says the store is missing or did not verify
+    nor draws Locate store; Locate with the right store is refused and says why; nothing is bound: no edit fields, no
+    cache enabled, marks and rows as they were, every Scene property (the asrp_ref included) as before, the File
+    reference panel still says what is wrong, the store untouched."""
     out = elsewhere["out"][case]
     first = 0 if case == "noref" else 1
     if case != "noref":
@@ -1402,7 +1417,8 @@ def test_locate_does_not_apply_where_the_load_refused_for_another_reason(elsewhe
     assert not offered_in_open_step(panel0), f"{case}: Locate is offered: {offered_in_open_step(panel0)}"
     ok(loc)
     assert not loc["finished"], f"{case}: Locate store accepted the store here"
-    assert any(w in loc["error"].lower() for w in REASON[case]), f"{case}: the refusal does not say why: {loc['error']!r}"
+    reason = REASON[case.removesuffix("_bad_store")]
+    assert any(w in loc["error"].lower() for w in reason), f"{case}: the refusal does not say why: {loc['error']!r}"
     assert loc["memory"]["scenes"] == ok(mem0)["memory"]["scenes"], f"{case}: Scene properties changed"
     assert ok(mem1)["memory"]["scenes"] == ok(mem0)["memory"]["scenes"]
     assert ok(ctl0)["controls"] == NO_FIELDS and ok(ctl1)["controls"] == NO_FIELDS, f"{case}: edit fields appeared"
@@ -1612,3 +1628,82 @@ def test_a_selection_that_could_not_be_shown_is_kept_by_save(result_kept):
         done(result_kept["s"][i][3], "Save")
         ref = file_ref(result_kept["r"][i][real(base["A"])])
         assert ref["selection"] == want, f"after save {i + 1} the selection is {ref['selection']}, saved was {want}"
+
+
+# --- ruling 88 (a) as amended: a store at the saved place that does not verify, a good copy elsewhere ---------------
+
+NOT_VERIFIED_LINE, MISSING_LINE = "The scene store did not verify.", "The scene store is missing."
+
+
+@pytest.fixture(scope="module", params=["blob_byte", "other_id"])
+def unverified(request, archive, tmp_path_factory) -> dict:
+    """A's store copied completely elsewhere (the good copy); then at the saved place either one blob byte changed
+    (same size) or another store (same bytes, another id). Reopen A: look; Locate the damaged folder itself; look;
+    Locate the good copy; look; Save; read by a second process; reopened in a new Blender."""
+    blender_exe()
+    root = tmp_path_factory.mktemp(f"c02_locate_unverified_{request.param}")
+    base = make_base(root / "base", archive)
+    good = root / "elsewhere" / "搬家 store"
+    shutil.copytree(base["store"], good)
+    if request.param == "blob_byte":
+        blob = base["store"] / "blobs" / sha((base["run"] / "tissue.obj").read_bytes())
+        data = bytearray(blob.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        blob.write_bytes(bytes(data))
+    else:
+        (base["store"] / "store.json").write_bytes(canonical({"format": "asrp-store/1", "store_id": str(uuid.uuid4())}))
+    bad_before, good_before = snapshot(base["store"]), snapshot(good)
+    out = run_blender(root / "s", [
+        {"do": "open_file", "filepath": str(base["A"])},  # 0
+        *LOOK,  # 1 2 3 4
+        {"do": "locate", "store": str(base["store"])},  # 5
+        {"do": "controls"}, {"do": "dump"},  # 6 7
+        {"do": "locate", "store": str(good)},  # 8
+        {"do": "controls"}, {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "panel"},  # 9 10 11 12
+        {"do": "save", "how": "save"}])  # 13
+    read = read_files(root / "r", [base["A"]])
+    reopen = run_blender(root / "reopen", [{"do": "open_file", "filepath": str(base["A"])}, {"do": "frame", "frame": 1},
+                                           {"do": "dump"}])
+    return {"case": request.param, "base": base, "good": good, "out": out, "read": read, "reopen": reopen,
+            "bad_before": bad_before, "bad_after": snapshot(base["store"]), "good_before": good_before,
+            "good_after": snapshot(good)}
+
+
+def test_a_store_that_does_not_verify_is_offered_locate_and_a_good_copy_binds(unverified):
+    """Ruling 88 (a) as amended: the store at the saved place does not verify (a blob byte / another store id). On
+    reopen the Scene is not bound (no fields, nothing plays); the Open step draws "The scene store did not verify."
+    (not "is missing") with Locate store and Open asset. Locate to that folder itself is refused and changes nothing.
+    Locate to the good copy binds (fields), restores the saved selection (the final layer plays, the selection and
+    U/R as saved), its hint leads to the copy; after Save a second process reads the hint to the copy and a new Blender
+    plays the layer again. Neither folder's bytes change."""
+    base, out, case = unverified["base"], unverified["out"], unverified["case"]
+    done(out[0], "File > Open of A")
+    assert ok(out[3])["controls"] == NO_FIELDS, f"{case}: the Scene is bound although its store did not verify"
+    assert not tissue(out[4])["enabled"], f"{case}: a cache plays although the store did not verify"
+    items = ok(out[1])["panel"]["panels"]["ASRP_PT_asset"]["items"]
+    labels = [i["text"] for i in items if i["what"] == "label"]
+    ops = {i["idname"]: i["enabled"] for i in items if i["what"] == "op"}
+    assert NOT_VERIFIED_LINE in labels and MISSING_LINE not in labels, f"{case}: the Open step says {labels}"
+    assert ops.get(LOCATE_OP) is True and ops.get("asrp.open_asset") is True, f"{case}: the Open step draws {ops}"
+    mem0 = ok(out[2])["memory"]
+    bad = ok(out[5])
+    assert not bad["finished"], f"{case}: Locate accepted the folder that did not verify"
+    assert bad["memory"]["scenes"] == mem0["scenes"], f"{case}: the refused Locate changed Scene properties"
+    assert ok(out[6])["controls"] == NO_FIELDS and objects_state(out[7]) == objects_state(out[4])
+    good = done(out[8], "Locate store to the good copy")
+    ref = mem_ref(good["memory"])
+    assert (ref["store_id"], ref["revision"]) == (base["U"], base["R"]), ref
+    assert resolve_hint(ref["store_hint"], base["A"]) == real(unverified["good"]), ref["store_hint"]
+    same_selection(ref["selection"], base["refs"]["A"]["selection"], base["A"], base["run"], f"{case} in memory")
+    assert ok(out[9])["controls"] != NO_FIELDS, f"{case}: Locate did not bind the view (no edit fields)"
+    state = tissue(out[11])
+    assert state["enabled"] and state["row2"] == PLAYS, f"{case}: the saved selection was not restored: {state}"
+    assert LOCATE_OP not in [i.get("idname") for i in ok(out[12])["panel"]["panels"]["ASRP_PT_asset"]["items"]]
+    done(out[13], "Save")
+    saved = file_ref(unverified["read"][real(base["A"])])
+    assert resolve_hint(saved["store_hint"], base["A"]) == real(unverified["good"]), saved["store_hint"]
+    done(unverified["reopen"][0], "File > Open of A")
+    again = tissue(unverified["reopen"][2])
+    assert again["enabled"] and again["row2"] == PLAYS, f"{case}: the reopened file does not play: {again}"
+    assert unverified["bad_after"] == unverified["bad_before"], f"{case}: the folder that did not verify was changed"
+    assert unverified["good_after"] == unverified["good_before"], f"{case}: the good copy was changed"
