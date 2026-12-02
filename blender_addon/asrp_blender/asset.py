@@ -822,6 +822,7 @@ def set_cache(obj, folder: Path, manifest: dict, cache_file: str, first: float =
     cache.frame_scale = 1.0
     cache.forward_axis = "POS_Y"  # solver and Blender are both Z-up
     cache.up_axis = "POS_Z"
+    cache.show_viewport = cache.show_render = True  # on only after the checks above (a saved file holds it off)
 
 
 def show_layer(scene, run_dir: Path, layer: str) -> None:

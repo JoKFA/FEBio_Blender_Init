@@ -656,14 +656,9 @@ def on_load_post(*_args) -> None:
     blend_ref.on_load()  # the references saved in the file are verified and their results attached again, before anything follows them
     if compare.SESSION.state in ("done", "failed"):
         compare.SESSION.reset()
-    try:
-        compare.sync(bpy.context)  # a file saved with the colours or Ziva's lips on: the handler is armed again
-    except (RuntimeError, ValueError, OSError):
-        pass
-    try:
-        asset.follow_lips(bpy.context.scene)  # the highlight is verified again against the file just loaded (ruling 73)
-    except (RuntimeError, ValueError, OSError):
-        pass
+    # every Blender Scene, not only the current one: its Advanced results, Ziva's lips and the colours (a file saved with them on
+    # arms the handler again) and the highlight points (ruling 73) are verified against the file just loaded; each stays off unless it passes
+    blend_ref.verify_overlays()
     if SESSION.state == "running":
         show_entry(bpy.context.scene, -1)  # the opened file's saved shown result is not this run's
         ensure_timer()
