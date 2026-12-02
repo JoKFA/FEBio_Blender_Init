@@ -387,7 +387,8 @@ def run_blender(tmp: Path, steps: list[dict], script: Path = DRIVER_SCRIPT, time
     result = tmp / "result.json"
     spec.write_text(json.dumps({"result": str(result), "steps": steps}, ensure_ascii=False), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
-    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8"})
+    # every export (and a Run's folder) goes under this test's temporary folder, never into <repo>/runs
+    env.update({"ASRP_PROJECT": str(REPO), "ASRP_RUNS_DIR": str(tmp / "asrp_runs"), "PYTHONIOENCODING": "utf-8"})
     done = subprocess.run([str(blender_exe()), "--background", "--factory-startup", "--python-exit-code", "1",
                            "--python", str(script), "--", str(spec)], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout, cwd=tmp, env=env)

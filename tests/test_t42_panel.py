@@ -16,6 +16,7 @@ The fixed phrases the card lists must be gone from what the panel draws and from
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -44,9 +45,11 @@ def run_blender(tmp: Path, jobs: list[dict]) -> list[dict]:
     spec = tmp / "jobs.json"
     result = tmp / "result.json"
     spec.write_text(json.dumps({"result": str(result), "jobs": jobs}), encoding="utf-8")
+    # every export goes under this test's temporary folder, never into <repo>/runs
+    env = {**os.environ, "ASRP_RUNS_DIR": str(tmp / "asrp_runs")}
     done = subprocess.run([str(blender_exe()), "--background", "--factory-startup", "--python-exit-code", "1",
                            "--python", str(SCRIPT), "--", str(spec)], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=600, cwd=REPO)
+                          encoding="utf-8", errors="replace", timeout=600, cwd=REPO, env=env)
     assert done.returncode == 0 and result.is_file(), done.stdout[-3000:] + done.stderr[-3000:]
     return json.loads(result.read_text(encoding="utf-8"))["jobs"]
 
