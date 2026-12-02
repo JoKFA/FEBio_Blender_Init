@@ -27,6 +27,13 @@ Steps:
     {"do": "open_file", "filepath"}                     bpy.ops.wm.open_mainfile(filepath=, load_ui=False): the add-on's
                                                         load handlers run, as on File > Open
     {"do": "dump"}                                      every object of the current scene, with the evaluated mesh
+    {"do": "copy_scene"}                                bpy.ops.scene.new(type="FULL_COPY"): Blender's own Scene copy
+    {"do": "ziva_folder", "folder"}                     asrp_blender.set_ziva_preference(folder) (Compare with Ziva, once)
+    {"do": "compare"}                                   bpy.ops.asrp.compare(), then its timer until the comparison ended
+    {"do": "prop", "name", "value"}                     setattr(scene, name, value): a panel check box (its update runs)
+    {"do": "load_run_folder", "directory"}              bpy.ops.asrp.load_run_folder(directory=) (Advanced)
+    {"do": "scene_state", "name"}                       the objects of the Blender Scene `name` (current or not), without
+                                                        switching to it: visibility and every Mesh Cache modifier
 
 The memory state, read from Blender's own data: bpy.data.filepath; per Blender Scene every custom property and every
 bpy.props-defined property whose name starts with "asrp" (Blender 5 keeps the two apart); per mesh its asrp_* marks; per
@@ -41,6 +48,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -174,6 +182,34 @@ def dump() -> dict:
     return {"scene": scene.name, "frame": scene.frame_current, "objects": objects}
 
 
+def scene_state(name: str) -> dict:
+    scene = bpy.data.scenes[name]
+    objects = []
+    for obj in sorted(scene.objects, key=lambda o: o.name):
+        caches = []
+        for m in obj.modifiers:
+            if m.type == "MESH_CACHE":
+                file = real(m.filepath)
+                caches.append({"show_viewport": m.show_viewport, "show_render": m.show_render, "file": file,
+                               "bytes": Path(file).stat().st_size if file and Path(file).is_file() else None})
+        objects.append({"name": obj.name, "type": obj.type, "hide_viewport": obj.hide_viewport,
+                        "hide_render": obj.hide_render, "marks": marks(obj.data) if obj.type == "MESH" else {},
+                        "caches": caches})
+    return {"scene": name, "current": bpy.context.scene.name, "objects": objects}
+
+
+def compare_and_wait():
+    state = bpy.ops.asrp.compare()
+    if "FINISHED" not in state:
+        return state
+    deadline = time.monotonic() + 900
+    while time.monotonic() < deadline:
+        if asrp_blender.compare_tick() is None:
+            return state
+        time.sleep(0.2)
+    raise RuntimeError("the comparison did not end within 900 s")
+
+
 def save(step: dict) -> dict:
     how = step["how"]
     if how == "as":
@@ -220,6 +256,22 @@ def run(step: dict) -> dict:
         return out
     if do == "dump":
         return {"dump": dump()}
+    if do == "copy_scene":
+        out = press(lambda: bpy.ops.scene.new(type="FULL_COPY"))
+        out["scene"] = bpy.context.scene.name
+        return out
+    if do == "ziva_folder":
+        asrp_blender.set_ziva_preference(step["folder"])
+        return {"folder": asrp_blender.ziva_folder()}
+    if do == "compare":
+        return press(compare_and_wait)
+    if do == "prop":
+        setattr(bpy.context.scene, step["name"], step["value"])
+        return {"value": plain(getattr(bpy.context.scene, step["name"]))}
+    if do == "load_run_folder":
+        return press(lambda: bpy.ops.asrp.load_run_folder(directory=step["directory"]))
+    if do == "scene_state":
+        return {"state": scene_state(step["name"])}
     raise ValueError(f"unknown step {do!r}")
 
 
