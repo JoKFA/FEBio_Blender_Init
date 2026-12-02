@@ -206,6 +206,7 @@ def sync_ziva(context) -> None:
     asset.set_cache(obj, package, manifest, playback_cache(manifest, layer_name(scene)),  # the layer on display, checked above
                     first=float(sel["first"]) if sel is not None else 0.0)  # starting where our lips start
     obj.hide_viewport = obj.hide_render = False
+    install_handler()  # a frame change checks that the lips are still compared with the verified cache
 
 
 def _entry():
@@ -267,6 +268,8 @@ def heat_notes(scene) -> list[str]:
     is the wrong size."""
     if not scene.asrp_show_heat or not ready(scene):
         return []
+    if heat_lips(scene) is None and loading.selection(scene) is not None:
+        return ["The tissue does not show the checked cache. There are no colours."]
     source = heat_source(scene)
     if source is None or source[3] == 4 * source[1] * source[2]:
         return []
@@ -286,12 +289,21 @@ def heat_lips(scene):
     return found[0] if found is not None else None
 
 
+def vertices_differ(obj, data) -> bool:
+    return data[1] != len(obj.data.vertices)
+
+
 def update_heat(scene) -> None:
     """Colour the selected result's tissue by the difference of the current frame. A frame the result does not have gets no
     distance (grey): the last frame is not borrowed; a target that is no longer the checked mesh is not coloured at all."""
     obj, data = heat_lips(scene), heat_values(scene)
-    if obj is None or data is None or HEAT_ATTR not in obj.data.color_attributes:
+    if obj is None or data is None:
+        drop_colours(scene)  # the colours of an earlier, verified moment are not left on a mesh that does not show the cache
         return
+    if vertices_differ(obj, data):
+        return
+    if HEAT_ATTR not in obj.data.color_attributes:
+        asset.new_colour_attribute(obj.data, HEAT_ATTR)  # the colours were taken off while the cache was not shown: back again
     values, vertices, frames = data
     if vertices != len(obj.data.vertices):
         return
@@ -307,10 +319,28 @@ def update_heat(scene) -> None:
     obj.data.update()
 
 
+def drop_colours(scene) -> None:
+    for item in scene.asrp_asset_objects:
+        if asset.is_live(item.obj):
+            asset.drop_colour_attribute(item.obj.data, HEAT_ATTR)
+
+
+def watch_ziva(scene) -> None:
+    """Ziva's lips are shown only while the mesh they are compared with really shows the verified cache: when it stops, they are
+    hidden with the line that says why (the same check `sync_ziva` makes)."""
+    if not (scene.asrp_show_ziva and ziva_live(scene)) or scene.asrp_ziva_object.hide_viewport:
+        return
+    sel = loading.selection(scene)
+    if sel is None or loading.verified_playing(scene, sel["object_id"], fast=True) is None:
+        scene.asrp_ziva_object.hide_viewport = scene.asrp_ziva_object.hide_render = True
+        _NOTES[scene.session_uid] = "The cache is not shown by the tissue any more. Ziva's lips are hidden."
+
+
 @persistent
 def heat_handler(scene, depsgraph=None) -> None:
     if scene.asrp_show_heat:
         update_heat(scene)
+    watch_ziva(scene)
 
 
 def install_handler() -> None:
@@ -326,10 +356,9 @@ def remove_handler() -> None:
 def disable_heat(context) -> None:
     """Put the display back exactly as it was: the colour attribute removed, the active one and the views restored."""
     scene = context.scene
-    remove_handler()
-    for item in scene.asrp_asset_objects:
-        if asset.is_live(item.obj):
-            asset.drop_colour_attribute(item.obj.data, HEAT_ATTR)
+    if not (scene.asrp_show_ziva and ziva_live(scene)):
+        remove_handler()  # the same handler watches Ziva's lips
+    drop_colours(scene)
     asset.restore_views(context)
 
 
@@ -363,9 +392,11 @@ def sync(context) -> None:
 
 def drop(scene) -> None:
     """The result the comparison belongs to is going away: no colours, no Ziva object (the checkboxes stay as they are)."""
-    if scene.asrp_show_heat:
-        disable_heat(bpy.context)
     remove_ziva(scene)
+    if scene.asrp_show_heat:
+        disable_heat(bpy.context)  # after Ziva's object is gone: the handler then has nothing left to watch
+    elif not ziva_live(scene):
+        remove_handler()
     _REPORTS.clear()
 
 
