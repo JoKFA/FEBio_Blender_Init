@@ -163,6 +163,21 @@ def carried_selection(old: dict, source_folder, folder):
     return {**sel, "results_hint": relative_hint(folder, where) if where else (sel["results_hint"] if same_file(source_folder, folder) else None)}
 
 
+def keeps_selection(scene) -> bool:
+    """The Scene's saved selection could not be shown by this load and nothing has replaced it: its attach record is still what the
+    load left, or names a package (a package plays on its own preview mesh and is not the Scene's selection, rulings 42, 59)."""
+    if scene.session_uid not in _KEEP_SELECTION:
+        return False
+    record = scene.asrp_attached
+    if record == _KEEP_SELECTION[scene.session_uid]:
+        return True
+    try:
+        data = json.loads(record) if record else None
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("subject_kind") == "legacy_bundle"
+
+
 def make_ref(scene, target_folder, source_folder, binding_id: str):
     """The reference of one Scene as it is written into a file in `target_folder`: from the live binding when this session has
     it, else the reference that was read from the file (its hints made again for the target)."""
@@ -170,8 +185,7 @@ def make_ref(scene, target_folder, source_folder, binding_id: str):
     if live is not None:
         binding, store = live
         selection = live_selection(scene, target_folder, scene.frame_current)
-        if selection is None and old is not None and scene.session_uid in _KEEP_SELECTION and _KEEP_SELECTION[scene.session_uid] == scene.asrp_attached \
-                and old["revision"] == binding["revision"]:
+        if selection is None and old is not None and keeps_selection(scene) and old["revision"] == binding["revision"]:
             selection = carried_selection(old, source_folder, target_folder)  # shown nowhere now, but still the file's own
         return {"format": REF_FORMAT, "binding_id": binding_id, "store_id": binding["store_id"], "revision": binding["revision"],
                 "store_hint": relative_hint(target_folder, store), "session_id": None, "state_id": None, "selection": selection}
