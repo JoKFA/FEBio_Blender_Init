@@ -78,15 +78,6 @@ def _object(value, at) -> dict:
     return value
 
 
-def _too_large(value) -> bool:
-    """Whether a parsed JSON value holds an integer no float can hold (strict_json already refuses 1e999)."""
-    if isinstance(value, dict):
-        return any(_too_large(v) for v in value.values())
-    if isinstance(value, list):
-        return any(_too_large(v) for v in value)
-    return is_index(value) and not finite_number(value)
-
-
 def file_format(path: str, data: bytes) -> str:
     """File.format by SPEC 5.2: fixed names for NPY, OBJ, PC2 and FEBio XML; a JSON file's own format or
     format_version string (a tet mesh: asrp-tetmesh/<version>), else json; bytes that are not JSON are opaque."""
@@ -108,10 +99,12 @@ def file_format(path: str, data: bytes) -> str:
 
 def _records(prov: dict) -> tuple[dict[str, dict], set[str]]:
     """({path: {sha256, bytes}} for inputs and outputs, the input paths). Input names keep the v1 scene's rule (a
-    reference may use backslashes, put in forward-slash form); output names follow the rule of results records. One
-    file may be listed under one spelling only."""
+    reference may use backslashes, put in forward-slash form); output names follow the rule of results records.
+    Input spellings that give the same logical path with the same record are one file (a scene may write a path two
+    ways, and the writer then records both); any other second listing (another case, another record, or an output) is
+    refused."""
     recorded: dict[str, dict] = {}
-    spelling: dict[str, str] = {}
+    seen: dict[str, tuple[str, str, str]] = {}  # casefolded path -> (first spelling, path, group)
     inputs: set[str] = set()
     for group in ("inputs", "outputs"):
         table = _object(prov.get(group), f"{provenance.FILE}#/{group}")
@@ -129,9 +122,10 @@ def _records(prov: dict) -> tuple[dict[str, dict], set[str]]:
                     or not isinstance(record["sha256"], str) or not HEX64.fullmatch(record["sha256"])
                     or not is_index(record["bytes"]) or record["bytes"] < 0):
                 raise _invalid("A recorded file is {sha256, bytes}", at)
-            if spelling.setdefault(path.casefold(), name) != name or recorded.get(path, record) != record:
-                raise _invalid("The same file is listed under two spellings or with two digests", at,
-                               spelling[path.casefold()], name)
+            first, first_path, first_group = seen.setdefault(path.casefold(), (name, path, group))
+            same_input = group == first_group == "inputs" and first_path == path and recorded.get(path) == record
+            if (first, first_group) != (name, group) and not same_input:
+                raise _invalid("The same file is listed under two spellings or with two digests", at, first, name)
             recorded[path] = record
             if group == "inputs":
                 inputs.add(path)
@@ -248,27 +242,33 @@ def _scene(files: dict[str, bytes], inputs: set[str]) -> tuple[v1_revision.V1Rev
     return frozen, scene
 
 
-def _timeline(traj_data: bytes, scene: scene_module.Scene) -> tuple[trajectory.Trajectory, float, list[float]]:
+def _timeline(traj_data: bytes, scene: scene_module.Scene) -> tuple[trajectory.Trajectory, float]:
+    """The trajectory and its fps as a float. A number no float can hold is reported only where this reader
+    converts one (fps, frames, driver matrices, landmark translations); fields the writer ignores are left alone.
+    The frame times are built by the caller once the arrays have shown that `frames` is real."""
     tree = strict_json(traj_data, TRAJECTORY)
     if isinstance(tree, dict) and tree.get("format_version") != trajectory.FORMAT_VERSION:
         raise RevisionError("unsupported_format", "Unknown trajectory format", f"{TRAJECTORY}#/format_version",
                             trajectory.FORMAT_VERSION, tree.get("format_version"))
-    if _too_large(tree):
-        raise _invalid("The trajectory holds a number no float can hold", TRAJECTORY)
     try:
         traj = trajectory.from_json(tree)
     except trajectory.TrajectoryError as exc:
         raise _invalid(str(exc), TRAJECTORY) from exc
+    except OverflowError as exc:  # a driver matrix or landmark translation that no float can hold
+        raise _invalid("A driver matrix or landmark translation holds a number no float can hold", TRAJECTORY) \
+            from exc
+    for key in ("fps", "frames"):
+        if not finite_number(getattr(traj, key)):
+            raise _invalid(f"{key} is a number no float can hold", f"{TRAJECTORY}#/{key}")
     if traj.frames < 2:  # generate.build refuses it: frame 0 is the rest pose
         raise _invalid("A run needs at least 2 frames", f"{TRAJECTORY}#/frames", 2, traj.frames)
     if traj.fps != scene.solver.fps.value:
         raise _invalid("The trajectory's fps differs from the scene's solver fps", f"{TRAJECTORY}#/fps",
                        scene.solver.fps.value, traj.fps)
     fps = float(traj.fps)  # always a float in the manifest (ruling 15)
-    seconds = [i / fps for i in range(traj.frames)]
-    if not finite_number(seconds[-1]):
+    if not finite_number((traj.frames - 1) / fps):
         raise _invalid("fps is too small for the frame times to be finite", f"{TRAJECTORY}#/fps", actual=fps)
-    return traj, fps, seconds
+    return traj, fps
 
 
 def _landmark_layer(root: Path, scene: scene_module.Scene, traj: trajectory.Trajectory, points: int) -> None:
@@ -467,26 +467,28 @@ def read_run_folder(root: Path) -> results.ResultsRead:
     if len(scene.soft_tissues) != 1:
         raise _invalid("A v1 run displays exactly one soft tissue", f"{SCENE}#/soft_tissues", 1,
                        len(scene.soft_tissues))
-    traj, fps, seconds = _timeline(files[TRAJECTORY], scene)
+    traj, fps = _timeline(files[TRAJECTORY], scene)
 
-    surfaces, rests = [], {}
+    surfaces, rests = [], {}  # rests by object id: a tissue and a bone may share a name
     for kind, items in (("tissue", scene.soft_tissues), ("bone", scene.bones)):
         for item in items:
             path = v1_revision.logical_path(item.mesh.path)
-            rests[item.name] = scene_view.read_obj(files[path], path)
             object_id = f"{kind}.{item.name}"
+            rests[object_id] = scene_view.read_obj(files[path], path)
             surfaces.append({"object_id": object_id, "surface_id": f"surface.{object_id}.rest",
-                             "reference_sha256": scene_view.reference_sha256(*rests[item.name]),
+                             "reference_sha256": scene_view.reference_sha256(*rests[object_id]),
                              "rest": results.file_ref(path, "obj", files[path]), "order_scope": "archived_reference"})
 
     tissue = scene.soft_tissues[0]
-    points = len(rests[tissue.name][0])
+    rest = rests[f"tissue.{tissue.name}"]
+    points = len(rest[0])
     layers = ["physics", "final"] if final else ["physics"]
     if final:
         _landmark_layer(root, scene, traj, points)
-    _check_playback(files[PLAYBACK], fps, traj.frames, tissue, rests[tissue.name], sha256(files[run.FEB_NAME]), final)
+    _check_playback(files[PLAYBACK], fps, traj.frames, tissue, rest, sha256(files[run.FEB_NAME]), final)
     for layer in layers:
         _check_layer(layer, files, fps, traj.frames, tissue.mesh.path, points)
+    seconds = [i / fps for i in range(traj.frames)]  # frames is now the arrays' own frame count
     tracks = _rigid_tracks(scene, traj)
 
     evidence = {path: results.file_ref(path, file_format(path, data), data) for path, data in files.items()}
