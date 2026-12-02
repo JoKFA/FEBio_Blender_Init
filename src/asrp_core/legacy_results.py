@@ -342,7 +342,7 @@ def _check_playback(data: bytes, fps: float, frames: int, tissue: scene_module.S
                        pb.get("versions"))
 
 
-def _array(data: bytes, at: str, shape: tuple[int, int, int]) -> np.ndarray:
+def read_npy(data: bytes, at: str, shape: tuple[int, int, int]) -> np.ndarray:
     """A .npy file strictly: the npy format only, no pickle, no trailing bytes, little-endian float64 of the given
     shape, finite."""
     stream = io.BytesIO(data)
@@ -375,7 +375,7 @@ def _check_layer(layer: str, files: dict[str, bytes], fps: float, frames: int, m
                            value, header.get(key))
     if not _same_number(header.get("fps"), fps):
         raise _invalid("fps differs from the trajectory", f"{header_path}#/fps", fps, header.get("fps"))
-    array = _array(files[array_path], array_path, (frames, points, 3))
+    array = read_npy(files[array_path], array_path, (frames, points, 3))
     cache = read_pc2(files[cache_path], cache_path)
     if cache.shape != array.shape:
         raise _invalid("The cache's frames or points differ from the array", cache_path, list(array.shape),
