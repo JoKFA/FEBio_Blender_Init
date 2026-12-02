@@ -561,8 +561,8 @@ REFUSALS = {
     "list value": ({"ops": [GOOD, {"op": "set_mass_damping", "value": [0.1]}]}, INVALID),
     "float overflow": ({"raw": b'{"format":"asrp-scene-patch/1","ops":[{"op":"set_mass_damping","value":0.1},'
                                b'{"op":"set_material","id":"tissue.tissue","field":"E_mpa","value":1e999}]}'}, INVALID),
-    "integer too big for a float": ({"raw": b'{"format":"asrp-scene-patch/1","ops":[{"op":"set_mass_damping",'
-                                            b'"value":1' + b"0" * 400 + b"}]}"}, INVALID),
+    # Ruling 92: a valid first edit and an integer outside the finite float range in the second.
+    "integer too big for a float": ({"ops": [GOOD, _op(value=10**400)]}, INVALID),
     "NaN": ({"raw": b'{"format":"asrp-scene-patch/1","ops":[{"op":"set_mass_damping","value":NaN}]}'}, INVALID),
     "duplicate key": ({"raw": b'{"format":"asrp-scene-patch/1","ops":[{"op":"set_mass_damping","value":0.1,'
                               b'"value":0.2}]}'}, INVALID),

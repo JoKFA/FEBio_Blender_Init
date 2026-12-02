@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_t44_formats import bound_source as bound_source
+from test_t44_formats import run_case as run_case
 
 from asrp_core import playback
 
@@ -683,6 +685,22 @@ def test_C02_a_damaged_results_json_beside_a_package_is_not_read_as_a_package(tm
     before = tree(folder)
     refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="results.json")  # strict read, no fall-back
     assert tree(folder) == before
+
+
+def test_C02_a_results_manifest_with_an_overflowing_integer_is_refused(tmp_path, run_case):
+    """Ruling 92: change only one integer in a published manifest with verified evidence."""
+    folder = tmp_path / "run"
+    shutil.copytree(run_case.run, folder)
+    path = folder / "results.json"
+    work = tmp_path / "work"
+    manifest = succeeded(inspect(path, cwd=work))
+    assert canonical(manifest) == canonical(run_case.published)
+    manifest["timeline"]["absolute_frames"][1] = 10**400
+    path.write_bytes(canonical(manifest))
+
+    before = tree(tmp_path)
+    refused(inspect(path, cwd=work), "invalid", where="results.json")
+    assert tree(tmp_path) == before
 
 
 def test_C02_a_results_json_of_an_unknown_format_is_unsupported(tmp_path):

@@ -796,6 +796,18 @@ def test_C02_a_job_request_that_does_not_match_argv_or_the_rules_is_refused_befo
     assert not any(p.name.startswith("escape") for p in s["tmp"].rglob("*")), "a job id wrote outside the store"
 
 
+def test_C02_a_job_request_with_an_overflowing_integer_records_nothing(start):
+    """Ruling 92: refuse the integer even in a request field that requires null."""
+    s = start
+    path = write_request(s["tmp"] / "request.json", s["request"] | {"session_id": 10**400})
+    before = tree(s["tmp"])
+    proc = asrp(*job_args(s["R"], s["motion"], s["store"], s["U"], path, s["runs"]), cwd=s["tmp"])
+    err = failed_json(proc)
+    assert err["code"] == "invalid", err
+    assert tree(s["tmp"]) == before
+    assert not s["runs"].exists()
+
+
 def test_C02_a_job_id_already_recorded_is_not_started_again(start):
     s = start
     rec = write_record(s["store"], s["request"], "failed", diagnostic="an earlier attempt")
@@ -1054,6 +1066,40 @@ def test_C02_jobs_list_on_a_healthy_store_answers_an_empty_unreadable_list(mailb
     got, bad = answer(jobs_list(m["store"], m["U"], m["dA"], m["bA"], m["a"], m["tmp"]))
     assert bad == []
     assert got == [m["recs"]["a_0"], m["recs"]["a_8"], m["recs"]["a_f"]]
+
+
+def test_C02_jobs_list_puts_invalid_record_fields_in_unreadable(mailbox):
+    """Rulings 92 and 93: use the file name to report a record whose fields cannot be trusted."""
+    m = mailbox
+    base = m["recs"]["a_f"]
+    request = base["request"]
+    cases = {
+        "status": {"status": "done"},
+        "run_hint": {"run_hint": []},
+        "results_sha256_type": {"results_sha256": 1},
+        "results_sha256_length": {"results_sha256": "0" * 63},
+        "results_sha256_uppercase": {"results_sha256": "A" * 64},
+        "results_sha256_non_hex": {"results_sha256": "g" * 64},
+        "diagnostic": {"diagnostic": {"message": "failed"}},
+        "request_not_object": {"request": []},
+        "request_missing_field": {"request": {k: v for k, v in request.items() if k != "target"}},
+        "request_extra_field": {"request": request | {"extra": None}},
+        "integer_overflow": {"diagnostic": 10**400},
+    }
+    expected_bad = {}
+    for case, fields in cases.items():
+        job_id = str(uuid.uuid4())
+        record = base | fields
+        if isinstance(record["request"], dict):
+            record["request"] = record["request"] | {"job_id": job_id}
+        job_record_path(m["store"], job_id).write_bytes(canonical(record))
+        expected_bad[job_id] = case
+
+    before = tree(m["tmp"])
+    got, bad = answer(jobs_list(m["store"], m["U"], m["dA"], m["bA"], m["a"], m["tmp"]))
+    assert tree(m["tmp"]) == before
+    assert bad == sorted(expected_bad), {case: job_id in bad for job_id, case in expected_bad.items()}
+    assert got == [m["recs"]["a_0"], m["recs"]["a_8"], base], got
 
 
 def _newer_format(w):
