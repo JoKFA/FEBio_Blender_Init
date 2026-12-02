@@ -34,6 +34,17 @@ the files a modifier points at, never from what the add-on says about itself. St
     {"do": "swap_reference_final"}                     in the reference (Ziva) package the scene plays from, overwrite
                                                        playback_final.pc2 with the bytes of playback.pc2 (same size)
     {"do": "copy_file", "src", "dst"}                  overwrite dst with the bytes of src
+    {"do": "frame", "frame", "trap": true}             as "frame", with every frame_change_post handler wrapped for the
+                                                       step so that an exception it raises is recorded ("handler_errors";
+                                                       Blender itself only prints it) and raised on as before
+    {"do": "mod_add", "object_id", "type", "name", "index"?, "pc2"?}
+                                                       a hand-made modifier on the object (a Mesh Cache on `pc2`), at the
+                                                       end of the stack or at `index`
+    {"do": "mod_set", "object_id", "prop", "value"}    one setting of the object's one Mesh Cache modifier
+    {"do": "mod_remove", "object_id", "name"}          remove the modifier of that name
+    {"do": "truncate", "folder", "pattern"}            cut every file of folder matching pattern to half its bytes
+    {"do": "save", "path"} / {"do": "load", "path"}    bpy.ops.wm.save_as_mainfile / bpy.ops.wm.open_mainfile (the
+                                                       add-on's load_post handler runs)
 
 The operators, the frame and prop steps record every file the add-on's Python opens while they run (builtins.open,
 io.open, os.open; Path.read_text/read_bytes go through io.open) and every command line it starts (subprocess.Popen).
@@ -42,6 +53,9 @@ Faults (spec section 6 step 1: the host checks what the core returns), as in tes
 with a fault runs, every `results export-playback ... --out D` the add-on starts runs for real; when it has exited 0, D
 is damaged as named:
     other_layer   D and stdout replaced by a real export of the other layer (a whole, self-consistent export)
+One fault acts on another command: while the step runs, every `scene inspect <fault_revision> ...` that exits 0 has its
+printed view changed:
+    view_no_reference   the surface entry of `fault_object` loses its reference_sha256 (a malformed view)
 """
 
 import builtins
@@ -78,7 +92,7 @@ def sha(data: bytes) -> str:
 _REAL = {"open": builtins.open, "io_open": io.open, "os_open": os.open, "popen": subprocess.Popen}
 READS: list = []
 SPAWNED: list = []
-FAULT = {"kind": None, "hits": 0, "damaged": []}
+FAULT = {"kind": None, "hits": 0, "damaged": [], "revision": None, "object": None}
 
 
 def _name(path) -> str:
@@ -141,6 +155,19 @@ class _WatchedPopen(_REAL["popen"]):
 
     def _asrp_after(self, stdout):
         a = self._asrp_args
+        if FAULT["kind"] == "view_no_reference":
+            if self._asrp_done or self.returncode != 0 or stdout is None or not (
+                    "scene" in a and "inspect" in a and FAULT["revision"] in a):
+                return stdout
+            self._asrp_done = True
+            text = stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
+            view = json.loads(text)
+            hit = [s for s in view["surfaces"] if s.get("object_id") == FAULT["object"]]
+            for s in hit:
+                del s["reference_sha256"]
+            FAULT["hits"] += len(hit)
+            text = json.dumps(view)
+            return text.encode("utf-8") if isinstance(stdout, bytes) else text
         if self._asrp_done or FAULT["kind"] is None or not ("export-playback" in a and "--out" in a) or self.returncode != 0:
             return stdout
         self._asrp_done = True
@@ -168,12 +195,13 @@ def watch(on: bool) -> None:
     subprocess.Popen = _WatchedPopen if on else _REAL["popen"]
 
 
-def watched(call, fault=None, operator=True) -> dict:
+def watched(call, fault=None, operator=True, step=None) -> dict:
     """Run `call` with the watch on. For an operator: FINISHED or the error it reported (bpy raises for a reported
     error). A fault-damaged export folder is renamed away afterwards, so a later request finds its folder free."""
     READS.clear()
     SPAWNED.clear()
     FAULT["kind"], FAULT["hits"], FAULT["damaged"] = fault, 0, []
+    FAULT["revision"], FAULT["object"] = (step or {}).get("fault_revision"), (step or {}).get("fault_object")
     watch(True)
     out = {}
     try:
@@ -500,7 +528,7 @@ def run(step: dict) -> dict:
     if do == "attach":
         return watched(lambda: bpy.ops.asrp.attach_result(results=step["results"], object_id=step["object_id"],
                                                           surface_id=step["surface_id"], layer=step["layer"]),
-                       fault=step.get("fault"))
+                       fault=step.get("fault"), step=step)
     if do == "load_run_folder":
         return watched(lambda: bpy.ops.asrp.load_run_folder(directory=step["directory"]))
     if do == "load_playback":
@@ -520,9 +548,63 @@ def run(step: dict) -> dict:
     if do == "prop":
         return watched(lambda: setattr(scene, step["name"], step["value"]), operator=False)
     if do == "frame":
-        out = watched(lambda: scene.frame_set(int(step["frame"])), operator=False)
-        out["frame"] = scene.frame_current
+        if not step.get("trap"):
+            out = watched(lambda: scene.frame_set(int(step["frame"])), operator=False)
+            out["frame"] = scene.frame_current
+            return out
+        errors, handlers = [], bpy.app.handlers.frame_change_post
+        originals = list(handlers)
+
+        def trapped(fn):
+            def call(*args, **kw):
+                try:
+                    return fn(*args, **kw)
+                except BaseException:
+                    errors.append(f"{getattr(fn, '__qualname__', fn)}: {traceback.format_exc(limit=6)}")
+                    raise
+            return call
+
+        handlers.clear()
+        handlers.extend(trapped(fn) for fn in originals)
+        try:
+            out = watched(lambda: scene.frame_set(int(step["frame"])), operator=False)
+        finally:
+            handlers.clear()
+            handlers.extend(originals)
+        out["frame"], out["handler_errors"] = scene.frame_current, errors
         return out
+    if do == "mod_add":
+        obj = the(step["object_id"])
+        mod = obj.modifiers.new(step["name"], step["type"])
+        if step["type"] == "MESH_CACHE":
+            mod.cache_format, mod.filepath = "PC2", step["pc2"]
+        if "index" in step:
+            obj.modifiers.move(len(obj.modifiers) - 1, int(step["index"]))
+        return {"object": obj.name, "modifiers": [m.name for m in obj.modifiers]}
+    if do == "mod_set":
+        obj = the(step["object_id"])
+        mods = [m for m in obj.modifiers if m.type == "MESH_CACHE"]
+        if len(mods) != 1:
+            raise RuntimeError(f"test set-up: {len(mods)} Mesh Cache modifiers on {obj.name}")
+        setattr(mods[0], step["prop"], step["value"])
+        return {"object": obj.name, step["prop"]: plain(getattr(mods[0], step["prop"]))}
+    if do == "mod_remove":
+        obj = the(step["object_id"])
+        obj.modifiers.remove(obj.modifiers[step["name"]])
+        return {"object": obj.name, "modifiers": [m.name for m in obj.modifiers]}
+    if do == "truncate":
+        cut = []
+        for p in sorted(Path(step["folder"]).glob(step["pattern"])):
+            data = p.read_bytes()
+            p.write_bytes(data[:len(data) // 2])
+            cut.append([str(p), len(data), len(data) // 2])
+        if not cut:
+            raise RuntimeError(f"test set-up: no {step['pattern']} in {step['folder']}")
+        return {"cut": cut}
+    if do == "save":
+        return watched(lambda: bpy.ops.wm.save_as_mainfile(filepath=step["path"]))
+    if do == "load":
+        return watched(lambda: bpy.ops.wm.open_mainfile(filepath=step["path"]))
     if do == "dump":
         return {"dump": dump(step.get("scene"))}
     if do == "panel":
