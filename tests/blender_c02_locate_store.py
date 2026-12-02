@@ -30,6 +30,16 @@ observed and the next step goes on whatever happened (an exception is recorded, 
     {"do": "set", "owner_id", "field", "value"}        write that parameter's drawn control (a float to a FLOAT
                                                        property, repr of the number to a STRING one)
     {"do": "apply"}                                    bpy.ops.asrp.apply_edits(), every subprocess it starts recorded
+    {"do": "new_scene", "name"} / {"do": "switch_scene", "name"}   make / show another Blender Scene in the window
+    {"do": "copy_scene", "type", "name"}               bpy.ops.scene.new(type=) (Blender's own copy), renamed, the
+                                                       current Scene set back
+    {"do": "set_layer", "layer"}                       bpy.ops.asrp.set_layer(layer=): the Results panel's layer button
+    {"do": "stage_running", "on"}                      asrp_blender.SESSION.state = "running" / "idle" (the add-on's run
+                                                       session as its panels read it; no process is started)
+    {"do": "sha", "path"}                              the sha256 of a file's bytes
+
+{"mode": "edit", "result": <path>, "edits": [{"src", "dst", "scene", "prop", "value"}]}: the add-on is NOT imported;
+each edit opens src, sets (value null: deletes) one custom property of one Blender Scene and saves as dst.
 
 {"mode": "read", "result": <path>, "files": [...]}: the add-on is NOT imported; each .blend is opened as an
 independent process sees it (scene properties, the three names spec section 7 gives read as plain strings, mesh
@@ -193,7 +203,12 @@ def dump() -> dict:
             em.vertices.foreach_get("co", co)
         finally:
             ev.to_mesh_clear()
-        objects.append({"name": obj.name, "marks": marks(obj.data),
+        attr = obj.data.attributes.get("asrp_source_row")
+        rows = None
+        if attr is not None and attr.domain == "POINT" and attr.data_type == "INT":
+            rows = [0] * len(obj.data.vertices)
+            attr.data.foreach_get("value", rows)
+        objects.append({"name": obj.name, "marks": marks(obj.data), "rows": rows,
                         "eval_local_f32_hex": struct.pack(f"<{len(co)}f", *co).hex(),
                         "caches": [{"show_viewport": m.show_viewport, "show_render": m.show_render, "file": real(m.filepath)}
                                    for m in obj.modifiers if m.type == "MESH_CACHE"]})
@@ -232,10 +247,18 @@ class Rec:
     def label(self, text="", **kw):
         self.log.append({"what": "label", "text": str(text), "h": self.scale_y, "line": self.line()})
 
+    def effective_enabled(self) -> bool:
+        node = self
+        while node is not None:
+            if not node.enabled:
+                return False
+            node = node.parent
+        return True
+
     def operator(self, idname, text="", **kw):
         op = types.SimpleNamespace()
         self.log.append({"what": "op", "idname": idname, "text": str(text or ""), "h": self.scale_y,
-                         "line": self.line(), "props": op})
+                         "line": self.line(), "props": op, "enabled": self.effective_enabled()})
         return op
 
     def prop(self, *args, **kw):
@@ -294,8 +317,10 @@ def panel(asrp_blender) -> dict:
     for name in [n for n in dir(asrp_blender) if n.startswith("ASRP_PT_")]:
         cls = getattr(asrp_blender, name)
         meta = {"parent": getattr(cls, "bl_parent_id", ""), "options": sorted(getattr(cls, "bl_options", ())),
-                "items": []}
+                "items": [], "poll": True}
         try:
+            poll = getattr(cls, "poll", None)
+            meta["poll"] = bool(poll(bpy.context)) if poll is not None else True
             log = draw(cls)
         except Exception:  # noqa: BLE001
             out["errors"][name] = traceback.format_exc(limit=4)
@@ -303,8 +328,9 @@ def panel(asrp_blender) -> dict:
         for r in log:
             item = {"what": r["what"], "text": r["text"]}
             if r["what"] == "op":
-                item.update(idname=r["idname"], shown=r["text"] or op_label(r["idname"]))
+                item.update(idname=r["idname"], shown=r["text"] or op_label(r["idname"]), enabled=r["enabled"])
             meta["items"].append(item)
+        meta["rows"] = rows_of(log)  # the panel's drawn rows, counted as tools/check_panel.py counts them
         out["panels"][name] = meta
     px = 0.0
     for name in ORDER:
@@ -451,6 +477,28 @@ def run(step: dict, asrp_blender) -> dict:
         return has_locate()
     if do == "controls":
         return {"controls": controls_state(asrp_blender)}
+    if do == "new_scene":
+        bpy.context.window.scene = bpy.data.scenes.new(step["name"])
+        return {"scene": bpy.context.scene.name}
+    if do == "switch_scene":
+        bpy.context.window.scene = bpy.data.scenes[step["name"]]
+        return {"scene": bpy.context.scene.name}
+    if do == "copy_scene":  # Blender's own Scene copy (Scene > New > Full Copy), the current Scene set back
+        source = bpy.context.scene
+        before = {s.name for s in bpy.data.scenes}
+        bpy.ops.scene.new(type=step["type"])
+        [new] = [s for s in bpy.data.scenes if s.name not in before]
+        new.name = step["name"]
+        bpy.context.window.scene = source
+        return {"scene": new.name}
+    if do == "set_layer":
+        return press(lambda: bpy.ops.asrp.set_layer(layer=step["layer"]))
+    if do == "stage_running":  # the add-on's run session in the state its panels read as running (no process)
+        asrp_blender.SESSION.state = "running" if step["on"] else "idle"
+        return {"running": asrp_blender.SESSION.running}
+    if do == "sha":
+        p = Path(step["path"])
+        return {"sha256": sha(p.read_bytes()) if p.is_file() else None}
     if do == "set":
         return set_control(step, asrp_blender)
     if do == "apply":
@@ -497,7 +545,26 @@ def steps_mode() -> None:
     Path(job["result"]).write_text(json.dumps({"steps": results}, ensure_ascii=False), encoding="utf-8")
 
 
+def edit_mode() -> None:
+    """Without the add-on: open `src`, set (or, for value null, delete) one custom property of one Blender Scene, and
+    save the file as `dst`, as a user with a plain Blender could."""
+    done = []
+    for e in job["edits"]:
+        bpy.ops.wm.open_mainfile(filepath=e["src"], load_ui=False)
+        scene = bpy.data.scenes[e["scene"]]
+        if e["value"] is None:
+            del scene[e["prop"]]
+        else:
+            scene[e["prop"]] = e["value"]
+        bpy.ops.wm.save_as_mainfile(filepath=e["dst"])
+        done.append(e["dst"])
+    assert "asrp_blender" not in sys.modules, "the add-on was loaded into the editing process"
+    Path(job["result"]).write_text(json.dumps({"saved": done}, ensure_ascii=False), encoding="utf-8")
+
+
 if job["mode"] == "read":
     read_mode()
+elif job["mode"] == "edit":
+    edit_mode()
 else:
     steps_mode()
