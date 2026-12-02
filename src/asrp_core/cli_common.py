@@ -11,10 +11,21 @@ def write_json(stream, value) -> None:
     stream.buffer.flush()
 
 
+def _encodable(value):
+    """The value itself when canonical JSON can hold it, else its ASCII repr (a NaN, a lone surrogate, an object)."""
+    try:
+        canonical(value)
+    except (ValueError, TypeError, RecursionError):
+        return ascii(value)
+    return value
+
+
 def error_exit(error: RevisionError) -> int:
-    """Print the error object on stderr; 2 for a usage error, 1 for any other."""
-    write_json(sys.stderr, error.details)
-    return 2 if error.details["code"] == "usage" else 1
+    """Print the error object on stderr; 2 for a usage error, 1 for any other. No details value can make this
+    raise: a value that canonical JSON cannot hold is printed as text."""
+    details = {key: _encodable(value) for key, value in error.details.items()}
+    write_json(sys.stderr, details)
+    return 2 if details["code"] == "usage" else 1
 
 
 class JsonArgumentParser(argparse.ArgumentParser):
