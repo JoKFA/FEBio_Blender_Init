@@ -542,7 +542,7 @@ def verified_modifier(obj, cache_path, first: int):
     import bpy
 
     mods = [m for m in obj.modifiers if m.type == "MESH_CACHE"]
-    if len(mods) != 1 or obj.modifiers[0] is not mods[0]:
+    if len(mods) != 1 or obj.modifiers[0] != mods[0]:  # not `is`: Blender hands out a new wrapper at every access
         return None
     for key, want in modifier_settings(cache_path, first).items():
         have = getattr(mods[0], key)
