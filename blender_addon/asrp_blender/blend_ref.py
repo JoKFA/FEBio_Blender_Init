@@ -54,8 +54,6 @@ ABSENT = object()
 
 _PROBLEMS: dict = {}  # scene.session_uid -> why this Scene's saved reference was not restored (memory only, never saved)
 _REFUSED: dict = {}  # scene.session_uid -> "missing" | "unverified": this load refused the Scene because of its store (Locate, case a)
-_KEEP_SELECTION: dict = {}  # scene.session_uid -> its attach record (`asrp_attached`) right after the load that could not show the saved
-# selection: a save writes that selection again only while the record is still that (any attach ends it)
 
 
 # --- paths --------------------------------------------------------------------------------------------------------------
@@ -169,12 +167,9 @@ def make_ref(scene, target_folder, source_folder, binding_id: str):
     live, old = live_binding(scene), parse_ref(scene)
     if live is not None:
         binding, store = live
-        selection = live_selection(scene, target_folder, scene.frame_current)
-        if selection is None and old is not None and scene.session_uid in _KEEP_SELECTION and _KEEP_SELECTION[scene.session_uid] == scene.asrp_attached \
-                and old["revision"] == binding["revision"]:
-            selection = carried_selection(old, source_folder, target_folder)  # shown nowhere now, but still the file's own
         return {"format": REF_FORMAT, "binding_id": binding_id, "store_id": binding["store_id"], "revision": binding["revision"],
-                "store_hint": relative_hint(target_folder, store), "session_id": None, "state_id": None, "selection": selection}
+                "store_hint": relative_hint(target_folder, store), "session_id": None, "state_id": None,
+                "selection": live_selection(scene, target_folder, scene.frame_current)}
     if old is None:
         return None
     store = resolve_hint(old["store_hint"], source_folder) if source_folder else None
@@ -470,7 +465,6 @@ def save_post_fail(target=None, *_args) -> None:
 def on_open(scene) -> None:
     """A scene was opened in `scene` (Open scene or Open asset): it joins its file's document, with a binding of its own."""
     _PROBLEMS.pop(scene.session_uid, None)
-    _KEEP_SELECTION.pop(scene.session_uid, None)
     _REFUSED.pop(scene.session_uid, None)
     live = live_binding(scene)
     if live is None:
@@ -550,21 +544,11 @@ READ_ERRORS = (ValueError, OSError, RuntimeError, KeyError, TypeError, subproces
 
 
 def restore_selection(scene, ref: dict, folder: str) -> None:
-    """The saved selection of a Scene whose store was verified and bound (see `attach_saved`). When it could not be shown, the
-    attach record as it is now is remembered: the selection is kept only while that record stays."""
-    attach_saved(scene, ref, folder)
-    if scene.session_uid in _KEEP_SELECTION:
-        _KEEP_SELECTION[scene.session_uid] = scene.asrp_attached
-
-
-def attach_saved(scene, ref: dict, folder: str) -> None:
     """The saved selection of a Scene whose store was verified and bound: find its results, check them and attach. What cannot be
-    proven leaves the cache off and says why; the saved selection is then kept for the next save, not replaced."""
-    _KEEP_SELECTION.pop(scene.session_uid, None)
+    proven leaves the cache off and says why."""
     sel = ref["selection"]
     if sel is None:
         return
-    _KEEP_SELECTION[scene.session_uid] = None
     results = resolve_hint(sel["results_hint"], folder)
     if results is None or not os.path.exists(results):
         problem(scene, "The results this file was showing are not where they were saved. The cache stays off.")
@@ -581,14 +565,12 @@ def attach_saved(scene, ref: dict, folder: str) -> None:
     except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
         problem(scene, f"The saved result was not shown again: {explain(exc)}")
         return
-    _KEEP_SELECTION.pop(scene.session_uid, None)
 
 
 def on_load() -> None:
     """File > Open: every Scene that carries a reference is checked and, when everything holds, shows its result again. It
     never raises: a Scene that cannot be restored says why in the File reference panel."""
     _PROBLEMS.clear()
-    _KEEP_SELECTION.clear()
     _REFUSED.clear()
     edit_fields.forget_all()
     for scene in bpy.data.scenes:  # what came with the file is never an edit field: they are made again, from a verified view, below
@@ -599,9 +581,6 @@ def on_load() -> None:
         restore_all(os.path.dirname(real(bpy.data.filepath)))
     finally:
         settle_blank_records(os.path.dirname(real(bpy.data.filepath)))
-        for scene in bpy.data.scenes:  # the attach record the load leaves is the one a kept selection is compared with
-            if scene.session_uid in _KEEP_SELECTION:
-                _KEEP_SELECTION[scene.session_uid] = scene.asrp_attached
 
 
 def settle_blank_records(folder: str) -> None:
