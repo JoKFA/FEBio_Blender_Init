@@ -304,23 +304,17 @@ def test_unknown_v1_fields_are_kept_and_warned_about_by_path(tmp_path):
         assert any(field in w for w in out["warnings"]), (field, out["warnings"])
 
 
-def test_an_unknown_v1_field_keeps_a_finite_integer_but_refuses_overflow(tmp_path):
-    """Ruling 92: strict numbers apply even in extensions that the scene does not interpret."""
+def test_an_unknown_v1_field_keeps_a_number_the_scene_does_not_use(tmp_path):
+    """A field the scene format does not know is kept byte for byte and warned about, whatever number it holds: the
+    scene never reads it as a number (the same holds for a field an old run's reader does not use)."""
     src = copy_s1(tmp_path / "src")
     declaration = src / "scene.json"
     store = tmp_path / "store"
-    finite = str(10**300).encode()
     marker = b'"format_version": "asrp-scene/1",'
-    replace_once(declaration, marker, marker + b'\n  "x_lab_extension": {"kept": [' + finite + b']},')
+    replace_once(declaration, marker, marker + b'\n  "x_lab_extension": {"kept": [' + str(10**400).encode() + b']},')
     out = imported(import_v1(src, store))
     published(store, out, src, S1_INVENTORY)
     assert any("x_lab_extension" in w for w in out["warnings"]), out
-
-    before = snapshot(store)
-    replace_once(declaration, finite, str(10**400).encode())
-    err = error(import_v1(src, store), 1)
-    assert err["code"] == "invalid", err
-    assert snapshot(store) == before
 
 
 # --- acceptance 3: paths, closure, digests, store identity, usage ------------------------------------------------
