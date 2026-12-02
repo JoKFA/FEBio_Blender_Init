@@ -23,6 +23,7 @@ from . import (
     session,
 )
 from .attach_panel import ASRP_OT_attach_result, ASRP_PT_results_source
+from .blend_ref import ASRP_PT_file_reference  # noqa: F401  the panel is found by name in this module
 from .scene_edits import ASRP_PT_edit  # noqa: F401  the panel is found by name in this module
 from .session import (
     ENDED,
@@ -1144,6 +1145,7 @@ class ASRP_PT_asset(bpy.types.Panel):
         row = layout.row()
         row.enabled = not SESSION.running
         row.operator(ASRP_OT_open_asset.bl_idname, icon="IMPORT")
+        blend_ref.draw_locate(context, layout, scene, missing_only=True)  # the store of this Scene is missing: say so, offer Locate
         items = list(scene.asrp_asset_objects)
         if not items:
             layout.label(text="No asset is open")
@@ -1527,6 +1529,7 @@ class ASRP_PT_advanced(bpy.types.Panel):
         layout.operator(ASRP_OT_choose_project.bl_idname, text="Change project folder" if project is not None else "Choose project folder",
                         icon="FILE_FOLDER")
         layout.operator(ASRP_OT_check_backend.bl_idname, text="Check backend", icon="FILE_REFRESH")
+        blend_ref.draw_locate(context, layout, context.scene, missing_only=False)
         status = context.window_manager.asrp_status
         if status:
             for check in json.loads(status):

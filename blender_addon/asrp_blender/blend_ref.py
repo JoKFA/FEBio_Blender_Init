@@ -53,6 +53,8 @@ HIGHLIGHT_KEY = asset.HIGHLIGHT_SOURCE_KEY  # the highlight object's own custom 
 ABSENT = object()
 
 _PROBLEMS: dict = {}  # scene.session_uid -> why this Scene's saved reference was not restored (memory only, never saved)
+_REFUSED: set = set()  # scene.session_uid refused by this load only because its store has no saved place or is not there (Locate, case a)
+_KEEP_SELECTION: set = set()  # scene.session_uid of a Scene whose saved selection could not be shown: a save writes it again
 
 
 # --- paths --------------------------------------------------------------------------------------------------------------
@@ -166,9 +168,11 @@ def make_ref(scene, target_folder, source_folder, binding_id: str):
     live, old = live_binding(scene), parse_ref(scene)
     if live is not None:
         binding, store = live
+        selection = live_selection(scene, target_folder, scene.frame_current)
+        if selection is None and old is not None and scene.session_uid in _KEEP_SELECTION and old["revision"] == binding["revision"]:
+            selection = carried_selection(old, source_folder, target_folder)  # shown nowhere now, but still the file's own
         return {"format": REF_FORMAT, "binding_id": binding_id, "store_id": binding["store_id"], "revision": binding["revision"],
-                "store_hint": relative_hint(target_folder, store), "session_id": None, "state_id": None,
-                "selection": live_selection(scene, target_folder, scene.frame_current)}
+                "store_hint": relative_hint(target_folder, store), "session_id": None, "state_id": None, "selection": selection}
     if old is None:
         return None
     store = resolve_hint(old["store_hint"], source_folder) if source_folder else None
@@ -464,6 +468,8 @@ def save_post_fail(target=None, *_args) -> None:
 def on_open(scene) -> None:
     """A scene was opened in `scene` (Open scene or Open asset): it joins its file's document, with a binding of its own."""
     _PROBLEMS.pop(scene.session_uid, None)
+    _KEEP_SELECTION.discard(scene.session_uid)
+    _REFUSED.discard(scene.session_uid)
     live = live_binding(scene)
     if live is None:
         return
@@ -494,22 +500,42 @@ def explain(exc: BaseException) -> str:
 def restore_scene(scene, ref: dict, folder: str) -> None:
     """One bound Scene of a file that was just loaded: find the store, verify the revision, then attach the saved selection."""
     store = resolve_hint(ref["store_hint"], folder)
+    if store is None or not os.path.isdir(store):
+        _REFUSED.add(scene.session_uid)
     if store is None:
-        problem(scene, "The scene store of this file has no saved place (it was on another drive than the file).")
+        problem(scene, "The scene store of this file has no saved place (it was on another drive than the file). "
+                       "Press Locate store.")
         return
     if not os.path.isdir(store):
-        problem(scene, "The scene store of this file is not where it was saved. Move it back beside the file as it was.")
+        problem(scene, "The scene store of this file is not where it was saved. Press Locate store and choose its folder.")
         return
     try:
-        view = scene_view.inspect(store, ref["revision"], ref["store_id"])
-        read = asset.read_view(view)
-    except (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        view, read = verify_store(store, ref)
+    except READ_ERRORS as exc:
         problem(scene, f"The scene of this file could not be verified in its store: {explain(exc)}")
         return
     asset.bind_view(scene, view, store, read)  # the rows, the store the attach reads from, and the edit fields
+    restore_selection(scene, ref, folder)
+
+
+def verify_store(store: str, ref: dict) -> tuple[dict, dict]:
+    """(the view, what `asset.bind_view` writes from it) of the revision `ref` names, read from the store folder `store`: the core
+    checks the store's id, the revision's bytes and its whole closure. Raises and changes nothing when anything is wrong."""
+    view = scene_view.inspect(store, ref["revision"], ref["store_id"])
+    return view, asset.read_view(view)
+
+
+READ_ERRORS = (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired)
+
+
+def restore_selection(scene, ref: dict, folder: str) -> None:
+    """The saved selection of a Scene whose store was verified and bound: find its results, check them and attach. What cannot be
+    proven leaves the cache off and says why; the saved selection is then kept for the next save, not replaced."""
+    _KEEP_SELECTION.discard(scene.session_uid)
     sel = ref["selection"]
     if sel is None:
         return
+    _KEEP_SELECTION.add(scene.session_uid)
     results = resolve_hint(sel["results_hint"], folder)
     if results is None or not os.path.exists(results):
         problem(scene, "The results this file was showing are not where they were saved. The cache stays off.")
@@ -525,12 +551,16 @@ def restore_scene(scene, ref: dict, folder: str) -> None:
             cache_binding.attach(bpy.context, results, sel["object_id"], sel["surface_id"], sel["layer"], read=(manifest, digest))
     except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
         problem(scene, f"The saved result was not shown again: {explain(exc)}")
+        return
+    _KEEP_SELECTION.discard(scene.session_uid)
 
 
 def on_load() -> None:
     """File > Open: every Scene that carries a reference is checked and, when everything holds, shows its result again. It
     never raises: a Scene that cannot be restored says why in the File reference panel."""
     _PROBLEMS.clear()
+    _KEEP_SELECTION.clear()
+    _REFUSED.clear()
     edit_fields.forget_all()
     for scene in bpy.data.scenes:  # what came with the file is never an edit field: they are made again, from a verified view, below
         edit_fields.clear(scene)
@@ -622,6 +652,106 @@ def restore_all(folder: str) -> None:
             problem(scene, f"The saved reference could not be restored: {explain(exc)}")
 
 
+# --- locating a moved store (ruling 58, 59) -------------------------------------------------------------------------------
+
+
+def needs_locate(scene) -> bool:
+    """Locate case (a): this load refused the Scene only because its store has no saved place or is not there."""
+    return scene.session_uid in _REFUSED and parse_ref(scene) is not None and live_binding(scene) is None
+
+
+def is_bound(scene) -> bool:
+    """Locate case (b): a verified view was bound to this Scene in this session (its store folder is in memory)."""
+    return live_binding(scene) is not None and asset._OPEN_STORES.get(scene.session_uid) is not None
+
+
+def run_in_progress() -> bool:
+    return bool(sys.modules[__package__].SESSION.running)
+
+
+class ASRP_OT_locate_store(bpy.types.Operator):
+    bl_idname = "asrp.locate_store"
+    bl_label = "Locate store"
+    bl_description = ("Point this Blender Scene at the folder its scene store is in now. The folder is checked first (store id, "
+                      "revision, every file); the saved place changes only in memory, and in the file when you save")
+
+    store: bpy.props.StringProperty(subtype="DIR_PATH", description="The folder that holds the scene store",
+                                options={"SKIP_SAVE"})
+    directory: bpy.props.StringProperty(subtype="DIR_PATH", options={"HIDDEN", "SKIP_SAVE"})  # what Blender's folder chooser fills in
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        scene = context.scene
+        chosen = self.store or self.directory
+        try:
+            note = locate_store(scene, bpy.path.abspath(chosen) if chosen else "")
+        except READ_ERRORS as exc:
+            self.report({"ERROR"}, explain(exc))
+            return {"CANCELLED"}
+        self.report({"WARNING"} if note else {"INFO"}, note or "Scene store located.")
+        return {"FINISHED"}
+
+
+def locate_store(scene, chosen: str) -> str:
+    """Point `scene`'s binding at the store folder `chosen` (ruling 88). Either (a) this load refused the Scene for its store: the
+    candidate is verified like a load does, and the view, the edit fields and the saved selection are bound as the load would
+    have; or (b) the Scene is bound in this session: the candidate is verified and only the store's place moves (the folder in
+    memory and the hint), the shown result, selection, rows, edit fields and typed values stay. Anything else is refused. The
+    file changes only with Blender's own Save. Raises ValueError and changes nothing when refused. Returns a line about the result
+    when the store was located but the saved result could not be shown ("" otherwise)."""
+    if run_in_progress():
+        raise ValueError("A run is in progress. Wait for it or cancel it first.")
+    ref = parse_ref(scene)
+    bound, missing = is_bound(scene), needs_locate(scene)
+    if ref is None or not (bound or missing):
+        why = _PROBLEMS.get(scene.session_uid) or "This Blender Scene has no scene reference of this file."
+        raise ValueError(f"Locate store does not apply to this Blender Scene. {why}")
+    if not chosen or not os.path.isdir(chosen):
+        raise ValueError("Choose the folder of the scene store.")
+    candidate = os.path.abspath(chosen)
+    want = ref
+    if bound:
+        binding = live_binding(scene)[0]
+        want = {**ref, "store_id": binding["store_id"], "revision": binding["revision"]}
+    try:
+        view, read = verify_store(candidate, want)
+    except READ_ERRORS as exc:
+        raise ValueError(f"This folder is not the scene store of this file: {explain(exc)}") from exc
+    reach("hint_pending", candidate)  # test machinery: the candidate verified, nothing of the Scene has changed yet
+    folder = os.path.dirname(real(bpy.data.filepath)) if bpy.data.filepath else None
+    located = {**ref, "store_hint": relative_hint(folder, candidate) if folder else None}
+    if bound:
+        asset._OPEN_STORES[scene.session_uid] = os.path.abspath(candidate)
+        scene[PROP_REF] = dumps_ref(located)
+    else:
+        asset.bind_view(scene, view, candidate, read)
+        _REFUSED.discard(scene.session_uid)
+        _PROBLEMS.pop(scene.session_uid, None)
+        scene[PROP_REF] = dumps_ref(located)
+        if folder is not None:
+            restore_selection(scene, located, folder)
+    try:
+        bpy.ops.ed.undo_push(message="Locate store")  # property writes alone do not mark the file as changed
+    except RuntimeError:
+        pass
+    text = _PROBLEMS.get(scene.session_uid, "") if not bound else ""
+    return f"Scene store located. {text}" if text else ""
+
+
+def draw_locate(context, layout, scene, missing_only: bool) -> None:
+    """The Locate store button: in the Open step while the store is missing (with a line that says so), and always under Advanced."""
+    if missing_only and not needs_locate(scene):
+        return
+    if missing_only:
+        sys.modules[__package__].wrapped(context, layout, "The scene store is missing.", "ERROR", alert=True)
+    row = layout.row()
+    row.enabled = not run_in_progress()
+    row.operator(ASRP_OT_locate_store.bl_idname, icon="FILE_FOLDER")
+
+
 # --- the panel ----------------------------------------------------------------------------------------------------------
 
 
@@ -642,6 +772,7 @@ class ASRP_PT_file_reference(bpy.types.Panel):
 
 
 def register() -> None:
+    bpy.utils.register_class(ASRP_OT_locate_store)
     bpy.utils.register_class(ASRP_PT_file_reference)
     for handlers, fn in ((bpy.app.handlers.save_pre, save_pre), (bpy.app.handlers.save_post, save_post),
                          (bpy.app.handlers.save_post_fail, save_post_fail)):
@@ -657,6 +788,7 @@ def unregister() -> None:
             handlers.remove(fn)
     _PENDING = None
     bpy.utils.unregister_class(ASRP_PT_file_reference)
+    bpy.utils.unregister_class(ASRP_OT_locate_store)
 
 
 # --- test machinery: a barrier inside Blender's own save ------------------------------------------------------------------
