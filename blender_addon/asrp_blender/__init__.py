@@ -1142,10 +1142,12 @@ class ASRP_PT_asset(bpy.types.Panel):
         wrapped(context, layout, asset.tet_line(scene.asrp_tet_choice or "coarse"), small=True)
         if scene.asrp_asset_objects and scene.asrp_asset_tet and scene.asrp_asset_tet != scene.asrp_tet_choice:
             wrapped(context, layout, "Press Open asset again to use this mesh.", "INFO", alert=True)
-        row = layout.row()
-        row.enabled = not SESSION.running
-        row.operator(ASRP_OT_open_asset.bl_idname, icon="IMPORT")
-        blend_ref.draw_locate(context, layout, scene, missing_only=True)
+        if blend_ref.needs_locate(scene):  # the store of this Scene is missing: Locate takes the place of the normal action
+            blend_ref.draw_locate(context, layout, scene, missing_only=True)
+        else:
+            row = layout.row()
+            row.enabled = not SESSION.running
+            row.operator(ASRP_OT_open_asset.bl_idname, icon="IMPORT")
         items = list(scene.asrp_asset_objects)
         if not items:
             layout.label(text="No asset is open")
