@@ -29,6 +29,7 @@ card looks like, and the tests keep testing the read-only adapter.
 import hashlib
 import json
 import math
+import os
 import shutil
 import struct
 import subprocess
@@ -205,11 +206,12 @@ def historical(run_dir: Path) -> Path:
 # --- running things -----------------------------------------------------------------------------------------
 
 
-def inspect(target: Path, *extra, cwd: Path) -> subprocess.CompletedProcess:
+def inspect(target: Path, *extra, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
     """The real entry point, `asrp results inspect`, as a subprocess, from a working folder of its own."""
     cwd.mkdir(parents=True, exist_ok=True)
     return subprocess.run([sys.executable, "-m", "asrp_core.cli", "results", "inspect", str(target), *map(str, extra)],
-                          cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+                          cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                          env=env)
 
 
 def said(proc: subprocess.CompletedProcess) -> str:
@@ -225,19 +227,24 @@ def succeeded(proc: subprocess.CompletedProcess) -> dict:
     return manifest
 
 
-def refused(proc: subprocess.CompletedProcess, codes, where=None, exit_code: int = 1) -> dict:
+def refused(proc: subprocess.CompletedProcess, codes, where=None, exit_code: int = 1, root: Path | None = None) -> dict:
     """SPEC section 2: no success output; stderr is exactly one JSON object {code,message,at,expected,actual} + LF.
-    where: a name (or names) of which one must be in `at`, the file the error is about."""
+    where: a name (or names) of which one must be in `at`, the file the error is about.
+    root: the run folder, whose absolute path must not appear in `at` or `message` (revision 1, ruling 10)."""
     codes = {codes} if isinstance(codes, str) else set(codes)
     assert proc.returncode == exit_code, said(proc)
     assert proc.stdout == "", said(proc)
-    assert proc.stderr.endswith("\n") and proc.stderr.count("\n") == 1, said(proc)
+    assert proc.stderr.endswith("\n") and proc.stderr.count("\n") == 1, said(proc)  # one object, no traceback
     err = json.loads(proc.stderr)
     assert set(err) == {"code", "message", "at", "expected", "actual"}, err
     assert err["code"] in ERROR_CODES and err["code"] in codes, err
     if where is not None:
         names = [where] if isinstance(where, str) else list(where)
         assert any(n in str(err["at"]) for n in names), f"the error must point at one of {names}: {err}"
+    if root is not None:
+        text = str(err["at"]) + "\n" + str(err["message"])
+        for form in {str(root), root.as_posix(), str(root.resolve()), root.resolve().as_posix()}:
+            assert form.lower() not in text.lower(), f"an absolute path of the run folder leaks: {err}"
     return err
 
 
@@ -707,9 +714,7 @@ CORRUPT = {
     "array_header_shape_lies": (lambda r: _with_array(r, "physics", lambda a: a[:, :-1], cache=False), True,
                                 "invalid", ("physics/display", "playback.pc2")),
     "cache_one_float32_off": (_bump_pc2, True, "invalid", "playback_final.pc2"),
-    "playback_feb_digest_changed": (
-        lambda r: edit_json(r, "playback.json", lambda d: d["source"].update(feb_sha256="0" * 64)), True,
-        "invalid", ("playback.json", "model.feb")),
+    # playback.json's source.feb_sha256: revision 1, ruling 9 (its own test below, digest_mismatch)
     "report_status_failed": (lambda r: edit_json(r, "run_report.json", lambda d: d.update(status="failed")), True,
                              "invalid", ("run_report.json", "provenance.json")),
     "report_run_id_other": (lambda r: edit_json(r, "run_report.json", lambda d: d.update(run_id="another-run")), True,
@@ -720,7 +725,7 @@ CORRUPT = {
                                           ("run_report.json", "final/display", "playback_final.pc2")),
     "results_required_marker_without_results": (
         lambda r: (r / "results-required.json").write_bytes(canonical({"format": "asrp-results-required/1"})), False,
-        "missing", None),
+        "missing", "results-required.json"),  # revision 1, ruling 10: `at` is the marker
 }
 
 
@@ -733,7 +738,7 @@ def test_C02_a_broken_or_contradicting_run_folder_is_refused_and_left_as_it_is(t
         reseal(root)
     before = tree(root)
     proc = inspect(root, cwd=tmp_path / "work")
-    refused(proc, codes, where)
+    refused(proc, codes, where, root=root)
     assert "legacy_bundle" not in proc.stderr  # a broken complete run is not quietly read as a package
     assert tree(root) == before  # the bad bytes stay; nothing is repaired, re-exported or published
 
@@ -772,3 +777,287 @@ def test_C02_final_files_present_while_the_report_says_no_layer_is_refused(physi
     before = tree(root)
     refused(inspect(root, cwd=tmp_path / "work"), {"invalid"}, ("final/display", "playback_final.pc2", "run_report.json"))
     assert tree(root) == before
+
+
+# --- revision 1 of ticket 006 (the coordinator's REVISION_006 rulings 1 to 11) -----------------------------
+# Built as the reviewer built them: a real run folder, exactly one thing changed, the affected provenance digests
+# resealed with hashlib so the digest check is not what refuses it, then the real command.
+
+
+def refuse_case(root: Path, work: Path, codes, where, env=None) -> dict:
+    """Run the command on a prepared folder: refused as given, the folder byte for byte as it was."""
+    before = tree(root)
+    proc = inspect(root, cwd=work, env=env)
+    err = refused(proc, codes, where, root=root)
+    assert "Traceback" not in proc.stderr and "legacy_bundle" not in proc.stderr
+    assert tree(root) == before
+    return err
+
+
+def set_skin(root: Path, data: bytes) -> None:
+    """Replace the landmark weights and the digest scene.json declares for them, so the declaration still holds."""
+    (root / "skin_mm.json").write_bytes(data)
+    edit_json(root, "scene.json", lambda d: d["landmarks"]["weights"].update(sha256=sha(data)))
+
+
+def _skin(root: Path, change) -> bytes:
+    skin = read_json(root, "skin_mm.json")
+    change(skin)
+    return json.dumps(skin).encode("utf-8")
+
+
+RULING_1 = {
+    # name: (change, the record that is missing or wrong)
+    "no_landmark_motion": (lambda r: edit_json(r, "trajectory.json", lambda d: d.pop("landmarks")), "trajectory.json"),
+    "unknown_landmark_name": (
+        lambda r: edit_json(r, "trajectory.json", lambda d: d["landmarks"]["names"].__setitem__(1, "lm_unknown")),
+        "trajectory.json"),
+    "one_weights_row_missing": (lambda r: set_skin(r, _skin(r, lambda s: s["weights"].pop())), "skin_mm.json"),
+    "weights_file_empty_object": (lambda r: set_skin(r, b"{}"), "skin_mm.json"),
+    "weights_names_in_another_order": (lambda r: set_skin(r, _skin(r, lambda s: s["names"].reverse())),
+                                       ("skin_mm.json", "scene.json")),
+}
+
+
+@pytest.mark.parametrize("case", list(RULING_1))
+def test_C02_rev1_r1_final_needs_what_the_writer_needs(two_layers, tmp_path, case):
+    change, where = RULING_1[case]
+    root = copy_run(two_layers, tmp_path / "run")
+    change(root)
+    reseal(root)
+    assert read_json(root, "run_report.json")["landmark_layer"]["applied"] is True
+    refuse_case(root, tmp_path / "work", "invalid", where)
+
+
+RULING_2 = {
+    # name: (change to playback.json, allowed codes)
+    "top_level_topology": (lambda d: d.update(topology="fixed topology note"), "unsupported_format"),
+    "material_named_after_a_bone": (lambda d: d.update(materials=["skull"]), "invalid"),
+    "node_ids_filled_with_solver_nodes": (lambda d: d.update(node_ids=list(range(1, len(d["vertices"]) + 1))),
+                                          "invalid"),
+    "face_material_index_off": (lambda d: d.update(face_materials=[1] * len(d["faces"])), "invalid"),
+}
+
+
+@pytest.mark.parametrize("case", list(RULING_2))
+def test_C02_rev1_r2_playback_json_is_the_one_the_writer_writes(two_layers, tmp_path, case):
+    change, codes = RULING_2[case]
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "playback.json", change)
+    reseal(root)
+    refuse_case(root, tmp_path / "work", codes, "playback.json")
+
+
+@pytest.mark.parametrize("output", ["physics/positions.json", "physics/positions.npy"])
+def test_C02_rev1_r3_an_output_the_writer_always_records_must_be_recorded(two_layers, tmp_path, output):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "provenance.json", lambda d: d["outputs"].pop(output))
+    assert (root / output).is_file()  # the file is still there; only its record is gone
+    refuse_case(root, tmp_path / "work", "invalid", "provenance.json")
+
+
+def test_C02_rev1_r3_a_one_frame_run_is_refused(two_layers, tmp_path):
+    # the writer refuses a one-frame trajectory (generate.build), so such a run folder cannot be a real one
+    root = copy_run(two_layers, tmp_path / "run")
+
+    def one_frame(d):
+        d["frames"] = 1
+        d["drivers"] = {k: v[:1] for k, v in d["drivers"].items()}
+        d["landmarks"]["translations_mm"] = d["landmarks"]["translations_mm"][:1]
+    edit_json(root, "trajectory.json", one_frame)
+    for layer in ("physics", "final"):
+        _with_array(root, layer, lambda a: a[:1], lambda d: d.update(frames=1, shape=[1, d["vertex_count"], 3]))
+    edit_json(root, "playback.json", lambda d: d.update(frame_count=1))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid",
+                ("trajectory.json", "physics/display", "final/display", "playback"))
+
+
+def test_C02_rev1_r4_a_driven_body_whose_first_frame_is_not_the_rest_pose_is_refused(two_layers, tmp_path):
+    # the plate is driven and holds the spring attachment "bottom"; generate.build refuses frame 0 off identity
+    root = copy_run(two_layers, tmp_path / "run")
+    moved = list(IDENTITY)
+    moved[3] = 1.0  # 1 mm along x, row-major translation
+    edit_json(root, "trajectory.json", lambda d: d["drivers"]["plate_drive"].__setitem__(0, moved))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "trajectory.json")
+
+
+# TICKET-007-REPLACE: ruling 5 holds only until ticket 007 teaches the reader to verify scene-binding.json. The
+# author of ticket 007's tests replaces this test with the real check of the binding.
+@pytest.mark.parametrize("content", [
+    canonical({"format": "asrp-run-binding/1", "store_id": None, "revision": "0" * 64, "display_names": {},
+               "scene_input_sha256": "0" * 64}),
+    b"{oops"], ids=["well_formed", "broken"])
+def test_C02_rev1_r5_TICKET_007_REPLACE_a_scene_binding_is_never_accepted_unread(two_layers, tmp_path, content):
+    root = copy_run(two_layers, tmp_path / "run")
+    (root / "scene-binding.json").write_bytes(content)
+    refuse_case(root, tmp_path / "work", "unsupported_format", "scene-binding.json")
+
+
+def test_C02_rev1_r6_a_recorded_failure_beside_complete_is_refused(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "provenance.json", lambda d: d.update(failure={"frame": None, "message": "FEBio stopped"}))
+    refuse_case(root, tmp_path / "work", "invalid", "provenance.json")
+
+
+def _flip_check(d):
+    d["checks"]["b"]["passed"] = False  # passed stays true: the writer's rule makes it false
+
+
+def _flip_passed(d):
+    assert all(c["passed"] is not False for c in d["checks"].values()) and d["checks"]["a"]["passed"] is True
+    d["passed"] = False  # every check is true or not run: the writer's rule makes it true
+
+
+@pytest.mark.parametrize("change", [_flip_check, _flip_passed], ids=["one_check_failed", "passed_flipped"])
+def test_C02_rev1_r6_passed_must_follow_the_checks_by_the_writers_rule(two_layers, tmp_path, change):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "run_report.json", change)
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "run_report.json")
+
+
+@pytest.mark.parametrize("field", ["start_nan", "rate_infinite"])
+def test_C02_rev1_r7_a_cache_header_with_a_non_finite_number_is_an_error_not_a_traceback(two_layers, tmp_path, field):
+    # ruling 7 through a run folder (the package file belongs to another author): start at byte 20, rate at 24
+    root = copy_run(two_layers, tmp_path / "run")
+    raw = bytearray((root / "playback.pc2").read_bytes())
+    at, value = (20, float("nan")) if field == "start_nan" else (24, float("inf"))
+    raw[at:at + 4] = struct.pack("<f", value)
+    (root / "playback.pc2").write_bytes(bytes(raw))
+    assert not math.isfinite(struct.unpack(PC2_HEAD, bytes(raw[:32]))[3 if at == 20 else 4])
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "playback.pc2")
+
+
+def test_C02_rev1_r8a_reading_writes_no_temporary_file(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    env = {**os.environ, "TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp)}
+    control = tmp_path / "control"  # the write-time check below can see a file made and removed again
+    control.mkdir()
+    was = control.stat().st_mtime_ns
+    subprocess.run([sys.executable, "-c", "import tempfile; tempfile.TemporaryDirectory().cleanup()"], check=True,
+                   env={**env, "TEMP": str(control), "TMP": str(control), "TMPDIR": str(control)})
+    assert list(control.iterdir()) == [] and control.stat().st_mtime_ns != was
+    before = tree(root)
+    stamp = temp.stat().st_mtime_ns  # a folder's write time moves when an entry is made in it, even if removed again
+    check_run_manifest(succeeded(inspect(root, cwd=tmp_path / "work", env=env)), root)
+    assert list(temp.iterdir()) == []  # nothing left behind
+    assert temp.stat().st_mtime_ns == stamp, "a temporary file or folder was made and removed while reading"
+    assert tree(root) == before
+
+
+def test_C02_rev1_r8b_reading_does_not_run_todays_import_check(two_layers, tmp_path):
+    # scene.check refuses a name outside ASCII letters, digits, _ - . (it goes into the FEBio input); an attachment's
+    # name is only a label in a finished run, and no file, digest or format the reader checks depends on it
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "scene.json", lambda d: d["attachments"][0].update(name="top hold"))
+    reseal(root)
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    check_run_manifest(m, root)  # R from the archived bytes as they are, by the import's formula
+    assert tree(root) == before
+
+
+def test_C02_rev1_r9_the_playback_model_digest_is_a_digest_mismatch_with_both_values(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "playback.json", lambda d: d["source"].update(feb_sha256="0" * 64))
+    reseal(root)
+    err = refuse_case(root, tmp_path / "work", "digest_mismatch", "playback.json")
+    assert err["expected"] == "0" * 64 and err["actual"] == sha((root / "model.feb").read_bytes()), err
+
+
+def test_C02_rev1_r9_the_declared_tet_content_digest_is_a_digest_mismatch_with_both_values(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    real = read_json(root, "tissue_tet.json")["content_sha256"]  # what the tet file records for its content
+    declared = "1" * 64
+    edit_json(root, "scene.json", lambda d: d["soft_tissues"][0]["tet_mesh"].update(content_sha256=declared))
+    reseal(root)
+    err = refuse_case(root, tmp_path / "work", "digest_mismatch", "scene.json")
+    assert err["expected"] == declared and err["actual"] == real, err
+
+
+def test_C02_rev1_r10_a_reversed_face_points_at_faces(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "playback.json", lambda d: d["faces"][0].reverse())
+    reseal(root)
+    err = refuse_case(root, tmp_path / "work", "invalid", "playback.json")
+    assert "faces" in str(err["at"]) and "vertices" not in str(err["at"]), err
+
+
+def test_C02_rev1_r10_an_unknown_trajectory_version_is_unsupported(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "trajectory.json", lambda d: d.update(format_version="asrp-trajectory/9"))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "unsupported_format", "trajectory.json")
+
+
+def test_C02_rev1_r10_a_number_no_float_can_hold_in_the_trajectory_is_invalid(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "trajectory.json", lambda d: d["landmarks"]["translations_mm"][3][0].__setitem__(0, 123456.25))
+    text = (root / "trajectory.json").read_text(encoding="utf-8")
+    assert text.count("123456.25") == 1
+    (root / "trajectory.json").write_text(text.replace("123456.25", "1e999"), encoding="utf-8", newline="\n")
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "trajectory.json")
+
+
+def test_C02_rev1_r10_a_display_header_of_another_version_is_reported_before_its_files(two_layers, tmp_path):
+    # an older or newer layout has other files; the version is what is wrong, not the array it does not have
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "physics/display.json", lambda d: d.update(format="asrp-display/3"))
+    (root / "physics/display.npy").unlink()
+    edit_json(root, "provenance.json", lambda d: d["outputs"].pop("physics/display.npy"))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "unsupported_format", "physics/display.json")
+
+
+def test_C02_rev1_r10_an_empty_folder_is_missing_at_the_folder_given(tmp_path):
+    (tmp_path / "empty").mkdir()
+    # given as a relative name, so `at` can name it without an absolute path
+    proc = inspect(Path("empty"), cwd=tmp_path)
+    err = refused(proc, "missing", "empty", root=tmp_path / "empty")
+    assert list((tmp_path / "empty").iterdir()) == []
+    assert err["at"] in ("empty", "empty/", "./empty"), err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="an exclusive open is a Windows sharing mode")
+def test_C02_rev1_r10_a_member_held_open_exclusively_is_io_with_its_relative_name(two_layers, tmp_path):
+    import ctypes
+    from ctypes import wintypes
+
+    root = copy_run(two_layers, tmp_path / "run")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    generic_read, no_sharing, open_existing = 0x80000000, 0, 3
+    handle = kernel32.CreateFileW(str(root / "run_report.json"), generic_read, no_sharing, None, open_existing, 0, None)
+    assert handle not in (None, wintypes.HANDLE(-1).value), ctypes.get_last_error()
+    try:
+        with pytest.raises(PermissionError):  # the hold is real: this process cannot read it either
+            (root / "run_report.json").read_bytes()
+        refused(inspect(root, cwd=tmp_path / "work"), "io", "run_report.json", root=root)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _respell(old: str, new: str):
+    def change(d):
+        d["outputs"] = {(new if k == old else k): v for k, v in d["outputs"].items()}
+    return change
+
+
+def test_C02_rev1_r11_an_output_name_with_a_backslash_is_invalid(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "provenance.json", _respell("physics/display.json", "physics\\display.json"))
+    refuse_case(root, tmp_path / "work", "invalid", "provenance.json")
+
+
+def test_C02_rev1_r11_one_file_listed_under_two_spellings_is_invalid(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "provenance.json", lambda d: d["outputs"].update({"PLAYBACK.json": d["outputs"]["playback.json"]}))
+    refuse_case(root, tmp_path / "work", "invalid", "provenance.json")
