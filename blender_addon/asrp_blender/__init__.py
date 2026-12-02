@@ -647,7 +647,10 @@ def tick():
                 scene = job_owner.legacy_scene(SESSION)
                 if scene is not None:
                     with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
-                        add_run_folder(bpy.context, SESSION.run_dir)
+                        if SESSION.target == "asset":
+                            asset.apply_result(bpy.context, SESSION.run_dir)  # onto the five objects of Open asset
+                        else:
+                            add_run_folder(bpy.context, SESSION.run_dir)
                     LOADED_AT[0] = time.monotonic()
     except Exception as exc:  # noqa: BLE001  a timer that raises is unregistered silently: end in a visible error instead
         SESSION.handled = True

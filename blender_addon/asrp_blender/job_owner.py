@@ -99,7 +99,9 @@ def session_here(scene) -> bool:
 def legacy_scene(session):
     """The Blender Scene an old-style run started from, when no file has been loaded since; else None (the result goes nowhere)."""
     origin = session.origin
-    if origin is None or origin[1] != LOADS[0]:
+    if origin is None:  # a session that was not started through start_run has no recorded place: the current Scene, as before
+        return bpy.context.scene
+    if origin[1] != LOADS[0]:
         return None
     return next((s for s in bpy.data.scenes if s.session_uid == origin[0]), None)
 
