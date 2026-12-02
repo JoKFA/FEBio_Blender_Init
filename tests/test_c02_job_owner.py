@@ -71,6 +71,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from c02_job_hold import command_index
 
 from asrp_core import doctor
 
@@ -231,9 +232,10 @@ def blender_exe() -> Path:
 
 def child_env(tmp: Path) -> dict:
     """No ASRP_* of this shell, the repository as the project, and ASRP_RUNS_DIR in the test's temporary folder, so the
-    add-on's own exports never land in <repo>/runs."""
+    add-on's own exports never land in <repo>/runs. Every Blender process of one scenario (its folders p1, p2, read
+    are siblings) shares one runs folder, as a user's Blender sessions do."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
-    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8", "ASRP_RUNS_DIR": str(tmp / "asrp_runs")})
+    env.update({"ASRP_PROJECT": str(REPO), "PYTHONIOENCODING": "utf-8", "ASRP_RUNS_DIR": str(tmp.parent / "asrp_runs")})
     return env
 
 
@@ -336,8 +338,7 @@ def started_job(run_step: dict, what: str) -> dict:
     rec = runs[0]
     assert rec["held"], f"{what}: the run command was not the one held"
     argv = rec["argv"]
-    i = next(i for i, a in enumerate(argv) if Path(a).name.lower() in ("asrp", "asrp.exe") or a == "asrp_core.cli")
-    args = argv[i + 1:]
+    args = argv[command_index(argv):]
     assert "--job" in args, f"{what}: the Run started a run without --job: {args}"
     assert "request_text" in rec, f"{what}: the --job file did not exist when the process started: {args}"
     return {"args": args, "request": json.loads(rec["request_text"])}
@@ -619,6 +620,23 @@ def test_C02_job_owner_helpers_reproduce_the_pinned_s1_revision_and_tell_the_mot
                           "(a) Motion completed"]) == []
 
 
+def test_C02_job_owner_command_index_finds_the_command_word_not_a_folder_named_asrp():
+    """The rule the driver and the tests use to find the core's command word in a command line the add-on built: a
+    project folder named asrp (the main checkout is E:/.../asrp) must not be taken for the command."""
+    uv = r"C:\Users\x\.local\bin\uv.exe"
+    for project in (r"E:\Codebase\asrp", r"E:\Codebase\asrp\.claude\worktrees\agent-x", "/home/u/asrp"):
+        argv = [uv, "run", "--no-sync", "--project", project, "asrp", "run", "R", "t.json", "--job", "q.json"]
+        assert argv[command_index(argv)] == "run", (project, command_index(argv))
+        argv = [uv, "run", "--no-sync", "--project", project, "asrp", "jobs", "list", "--store", r"E:\asrp\store"]
+        assert argv[command_index(argv):command_index(argv) + 2] == ["jobs", "list"], project
+    assert command_index([sys.executable, "-B", "-m", "asrp_core.cli", "run", "R"]) == 4
+    assert command_index([r"E:\asrp\.venv\Scripts\asrp.exe", "scene", "inspect"]) == 1
+    assert command_index([uv, "run", "python", "x.py"]) is None
+    old = next(i for i, a in enumerate([uv, "run", "--project", r"E:\Codebase\asrp", "asrp", "run"])
+               if Path(a).name.lower() == "asrp")
+    assert old == 3, "the previous rule took the project folder: this test would prove nothing"
+
+
 STAND_IN = """
 import json, msvcrt, os, sys
 fd = msvcrt.open_osfhandle(int(os.environ["ASRP_TEST_BARRIER_PIPE"]), os.O_WRONLY | os.O_BINARY)
@@ -795,10 +813,9 @@ def test_C02_job_owner_a_claim_does_not_write_the_file_and_the_save_names_the_re
 def _jobs_lists(argvs: list) -> list:
     out = []
     for argv in argvs:
-        i = next((i for i, a in enumerate(argv) if Path(a).name.lower() in ("asrp", "asrp.exe") or a == "asrp_core.cli"),
-                 None)
-        if i is not None and argv[i + 1:i + 3] == ["jobs", "list"]:
-            out.append(argv[i + 3:])
+        c = command_index(argv)
+        if c is not None and argv[c:c + 2] == ["jobs", "list"]:
+            out.append(argv[c + 2:])
     return out
 
 

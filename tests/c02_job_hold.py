@@ -33,6 +33,24 @@ HOLD_LIMIT_S = 900.0
 WINDOWS = sys.platform == "win32"
 
 
+def command_index(argv: list) -> int | None:
+    """Where the core's command word sits in a command line the add-on built (None when it is not a core command):
+    `uv run [--no-sync] --project <repo> asrp <command> ...` (session.core_command): the argument after `asrp`, which is
+    the argument that follows the project argument; or `python -m asrp_core.cli <command> ...`; or a whole argument
+    `asrp` / `asrp.exe` (a path ending in it). A folder named asrp inside another argument (--project E:/x/asrp) never
+    counts: --project is skipped with its value."""
+    argv = [str(a) for a in argv]
+    if "--project" in argv:
+        i = argv.index("--project") + 2  # the program uv runs: asrp
+        if i + 1 < len(argv) and Path(argv[i]).name.lower() in ("asrp", "asrp.exe"):
+            return i + 1
+        return None
+    for i, a in enumerate(argv):
+        if a == "asrp_core.cli" or Path(a).name.lower() in ("asrp", "asrp.exe"):
+            return i + 1 if i + 1 < len(argv) else None
+    return None
+
+
 def put(folder: Path, name: str, value) -> None:
     tmp = folder / (name + ".tmp")
     tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
