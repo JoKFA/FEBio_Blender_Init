@@ -19,6 +19,15 @@ Where expected values come from (never from the export command's own output):
 - `results_sha256` and the manifest's own fields are read from `asrp results inspect` (the reader of tickets 005
   and 006): the receipt must carry exactly what the verified manifest says. A failure of that reader, or of
   `asrp run`, is reported as "SET-UP FAILED", so it cannot be mistaken for a failure of the export.
+
+OWED once ticket 007 (the reader of a published results.json) is merged; both need a hand-written results.json
+that the reader accepts:
+(a) `test_C02_a_timeline_one_pc2_cannot_carry_is_refused` passes before 007 only because reading any results.json
+    is refused, so it proves nothing about the timeline rule yet; make its results.json readable apart from the
+    one timeline change.
+(b) a stream whose `first_row` is not 0, or whose array has more rows than the timeline, must be refused as
+    `invalid` (coordinator ruling: nothing in this card produces one, and the export must not silently take rows
+    0..T-1).
 """
 
 import copy
@@ -971,3 +980,89 @@ def test_C02_export_without_a_required_argument_is_a_usage_error(tmp_path, drop)
     del args[i:i + 2]
     refused(cli(*args, cwd=tmp_path / "work"), "usage", exit_code=2)
     assert not (tmp_path / "D").exists()
+
+
+# --- review round: damaged exports, links at D, nothing left behind -----------------------------------------
+
+
+@pytest.mark.parametrize("damaged", ["cache", "receipt"])
+def test_C02_a_damaged_existing_export_names_the_file_and_both_digests(tmp_path, damaged):
+    # coordinator ruling 1: expected/actual are the two digests of the damaged file, `at` names that file
+    src = hand_package(tmp_path / "pkg")
+    out_dir = tmp_path / "D"
+    check_export(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), out_dir,
+                 expected_from_bundle(src, "final"))
+    good_receipt = (out_dir / "playback.json").read_bytes()
+    if damaged == "cache":
+        _flip_cache_byte(out_dir)
+        name = "playback.pc2"
+        want = json.loads(good_receipt)["cache"]["sha256"]  # what the receipt records
+    else:
+        # one byte that leaves the receipt disagreeing with itself (no longer JSON), not one that could read as
+        # a self-consistent receipt of another request
+        assert good_receipt.endswith(b"}")
+        (out_dir / "playback.json").write_bytes(good_receipt[:-1] + b"]")
+        name = "playback.json"
+        want = sha(good_receipt)  # the receipt this request builds (the first export wrote exactly it)
+    files = tree(out_dir)
+    err = refused(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), "digest_mismatch")
+    assert err["expected"] == want, err
+    assert err["actual"] == sha((out_dir / name).read_bytes()) != want, err
+    assert str(err["at"]).replace("\\", "/").endswith(name), err
+    assert tree(out_dir) == files
+
+
+def _make_link(link: Path, target: Path, kind: str) -> None:
+    if kind == "junction":
+        if sys.platform != "win32":
+            pytest.skip("a junction is a Windows reparse point; this machine is not Windows")
+        proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+        if proc.returncode != 0 or not link.exists():
+            pytest.skip(f"this machine cannot create a junction: {proc.stdout} {proc.stderr}")
+    else:
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, NotImplementedError) as e:
+            pytest.skip(f"this machine cannot create a directory symlink (needs the privilege): {e}")
+
+
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+@pytest.mark.parametrize("target_holds", ["this_export", "nothing"])
+def test_C02_a_link_at_d_is_a_conflict_and_nothing_is_written_through_it(tmp_path, kind, target_holds):
+    # coordinator ruling 2: D must be a real folder
+    src = hand_package(tmp_path / "pkg")
+    target = tmp_path / "target"
+    if target_holds == "this_export":
+        check_export(export(src, BUNDLE_O, BUNDLE_F, "final", target, cwd=tmp_path / "work"), target,
+                     expected_from_bundle(src, "final"))
+    else:
+        target.mkdir()
+    out_dir = tmp_path / "out" / "D"
+    out_dir.parent.mkdir()
+    _make_link(out_dir, target, kind)
+    held = tree(target)
+    refused(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), "conflict")
+    assert tree(target) == held
+    assert os.path.lexists(out_dir) and [p.name for p in out_dir.parent.iterdir()] == ["D"]
+
+
+DEEP_REFUSALS = {
+    # name: (selection, --out below a fresh folder); the first three fail after the parents could be made
+    "bad_char_in_a_parent": ((BUNDLE_O, BUNDLE_F, "physics"), "n1/n2/x?y/D"),
+    "stream_name_in_d": ((BUNDLE_O, BUNDLE_F, "physics"), "n1/n2/n3/D:alt"),
+    "over_long_parent": ((BUNDLE_O, BUNDLE_F, "physics"), "n1/n2/" + "a" * 300 + "/D"),
+    "selection_mismatch": ((TISSUE, TISSUE_SURFACE, "physics"), "n1/n2/n3/D"),
+    "layer_unavailable": ((BUNDLE_O, BUNDLE_F, "final"), "n1/n2/n3/D"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(DEEP_REFUSALS))
+def test_C02_a_refusal_leaves_no_new_folder_outside_d(tmp_path, case):
+    # coordinator ruling 3: no folder that did not exist before the call exists after it
+    src = hand_package(tmp_path / "pkg", layers=1)
+    (o, f, layer), rel = DEEP_REFUSALS[case]
+    base = tmp_path / "base"
+    base.mkdir()
+    refused_any(export(src, o, f, layer, base / rel, cwd=tmp_path / "work"))
+    assert tree(base) == {}, sorted(tree(base))
