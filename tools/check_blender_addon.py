@@ -21,7 +21,7 @@ try:
     assert result == {"FINISHED"}, f"operator returned {result}"
     checks = json.loads(bpy.context.window_manager.asrp_status)
     names = [c["name"] for c in checks]
-    assert names == ["python", "febio", "blender", "ascii path"], names
+    assert names == ["python", "uv", "febio", "blender", "ascii path"], names
     print(f"blender {bpy.app.version_string}, python {sys.version.split()[0]}")
     for c in checks:
         print(f"  [{c['status']:5}] {c['name']:12} {c['detail']}")

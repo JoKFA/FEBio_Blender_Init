@@ -25,7 +25,7 @@ Blender 在这条流程里是播放器和遥控器：面板上的按钮只是调
 下面这些不属于流程本身，但不做的话第一步就会卡住。
 完整的命令在仓库根目录 [README](../README.md) 的 "Setup (Windows)" 和 "Install the Blender add-on"，以及 [15](15-prototype.md) 第 2.1 节。
 
-1. **核心程序**：装 `uv`，装 FEBio（在 febio.org 免费注册后下载），在项目文件夹里运行 `uv sync`，再运行 `uv run asrp doctor`，每一行都是 `ok`；
+1. **核心程序**：装 `uv`，装 FEBio（在 febio.org 免费注册后下载），在项目文件夹里运行 `uv sync`，再运行 `uv run asrp doctor`，每一行都是 `ok`（含 `uv` 一行：面板用 `uv run --no-sync` 起核心程序，不联网同步环境，所以先在项目文件夹里 `uv sync` 一次）；
 2. **Blender 插件**：在项目文件夹里用 Blender 的 `extension build` 命令打出插件包，到 `dist/` 下；在 Blender 里 Edit > Preferences > Add-ons > Install from Disk，选这个包，勾上 ASRP；
 3. **项目文件夹**：第一次打开面板（3D 视图里按 N，ASRP 标签）时，按提示选一次项目文件夹（Choose project folder）。面板靠它找到 `data/` 和 `asrp` 命令；
 4. **Ziva 参考数据**（只有做 ⑫ 才需要）：在面板里选一次 Ziva 导出所在的文件夹（Ziva reference folder）。它是实验室的数据，在仓库外，位置只记在插件的偏好设置里。
@@ -112,7 +112,7 @@ Blender 在这条流程里是播放器和遥控器：面板上的按钮只是调
 **新的运动**：实验室控制器的输出是 Python pickle 文件（`combined_checkpoints.pkl`），用一条命令转换，**不需要写新的代码**：
 
 ```bash
-uv run asrp convert-motion <实验室的运动文件> <scene.json> <输出的 trajectory.json> --starts-at-rest --title "<面板上显示的名字>"
+uv run asrp convert-motion <实验室的运动文件> <scene.json> <输出的 trajectory.json> --starts-at-rest --transitions <过渡表> --title "<面板上显示的名字>"
 ```
 
 - `src/asrp_core/trajectory.py`：运动文件的格式、读写、校验；铰链运动生成；`read_lab_motion` 安全读实验室 pickle（只接受基本容器和数组，不执行文件内代码），`from_lab_motion` 做转换。
@@ -121,7 +121,7 @@ uv run asrp convert-motion <实验室的运动文件> <scene.json> <输出的 tr
 
 `asrp set-motion-title <文件> "<标题>"` 可以改面板显示的名字。
 现在的转换只处理“从中性出发的一段过渡”；实验室一般的运动文件怎么转，还在 [T-10](tasks/T-10.md) 里。
-`--starts-at-rest` 现在只是一句声明，程序不检查起点：不从中性出发的文件带上它也会转出错的结果而不报错。用之前自己确认这一段确实从中性出发（[T-42](tasks/T-42.md) 修）。格式信息见 [04](archive/prototype/04-v1-architecture.md) 第 5.2 节，字段写法见 `trajectory.py` 开头说明。
+运动文件自己不带起点，说明起点的是实验室的过渡表（每条过渡叫“<起点> to <终点>”，并指向它的运动文件所在的作业和运行文件夹；取回的数据里是 `probes/inventory.json`）。`--transitions` 必填，由调用方明确给出过渡表，程序不会自己去找；它按运动文件所在的作业和运行文件夹在表里找到这条过渡，起点是中性才转换，表里找不到、起点不是中性、没给过渡表都报错拒绝并说明原因。`--starts-at-rest` 仍要写，是调用方的声明。转换结果的 `source` 记下用的是表里哪条过渡（[T-42](tasks/T-42.md)）。格式信息见 [04](archive/prototype/04-v1-architecture.md) 第 5.2 节，字段写法见 `trajectory.py` 开头说明。
 
 ## 6. ⑤–⑩ 一次运行：`asrp run`
 

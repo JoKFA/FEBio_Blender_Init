@@ -357,8 +357,8 @@ def test_save_and_load_round_trip_bit_for_bit(tmp_path):
 def test_load_refuses_an_edited_mesh(tmp_path):
     path = tmp_path / "m.json"
     tetmesh.save(path, LIPS_SURFACE, META)
-    text = path.read_text()
-    path.write_text(text.replace("[-6.0, 0.0, 0.0]", "[-6.0, 0.0, 0.001]", 1))
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("[-6.0, 0.0, 0.0]", "[-6.0, 0.0, 0.001]", 1), encoding="utf-8")
     with pytest.raises(ValueError, match="changed since it was written"):
         tetmesh.load(path)
 
@@ -366,9 +366,9 @@ def test_load_refuses_an_edited_mesh(tmp_path):
 def test_load_refuses_another_format_version(tmp_path):
     path = tmp_path / "m.json"
     tetmesh.save(path, LIPS_SURFACE, META)
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     data["format_version"] = 99
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="not an asrp-tetmesh v1"):
         tetmesh.load(path)
 
@@ -376,7 +376,7 @@ def test_load_refuses_another_format_version(tmp_path):
 @pytest.mark.parametrize("text", ["[]", "null", "3", '"lips"'])
 def test_load_refuses_json_that_is_not_an_object(tmp_path, text):
     path = tmp_path / "m.json"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match="not an asrp-tetmesh v1"):
         tetmesh.load(path)
 
@@ -387,9 +387,9 @@ def test_load_refuses_json_that_is_not_an_object(tmp_path, text):
 def test_load_names_a_missing_field_instead_of_raising_key_error(tmp_path, field):
     path = tmp_path / "m.json"
     tetmesh.save(path, LIPS_SURFACE, META)
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     del data[field]
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match=f"missing {field}"):
         tetmesh.load(path)
 
@@ -403,11 +403,11 @@ def test_load_names_a_source_without_a_hash(tmp_path):
 
 def test_load_with_a_surface_also_checks_the_source(tmp_path):
     surface = tmp_path / "s.obj"
-    surface.write_text("v 0 0 0\n")
+    surface.write_text("v 0 0 0\n", encoding="utf-8")
     path = tmp_path / "m.json"
     tetmesh.save(path, LIPS_SURFACE, {**META, "source": {"sha256": tetmesh.file_sha256(surface)}})
     tetmesh.load(path, surface=surface)  # the matching surface is fine
-    surface.write_text("v 0 0 1\n")
+    surface.write_text("v 0 0 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="not the surface"):
         tetmesh.load(path, surface=surface)
     tetmesh.load(path)  # without a surface nothing is compared
@@ -427,10 +427,10 @@ def test_importing_and_loading_does_not_import_ftetwild():
 
 def test_check_source_notices_a_new_surface(tmp_path):
     surface = tmp_path / "s.obj"
-    surface.write_text("v 0 0 0\n")
+    surface.write_text("v 0 0 0\n", encoding="utf-8")
     meta = {"source": {"sha256": tetmesh.file_sha256(surface)}}
     tetmesh.check_source(meta, surface)
-    surface.write_text("v 0 0 1\n")
+    surface.write_text("v 0 0 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="not the surface"):
         tetmesh.check_source(meta, surface)
 

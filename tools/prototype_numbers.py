@@ -33,6 +33,8 @@ import re
 import sys
 from pathlib import Path
 
+from asrp_core import plausibility
+
 REPO = Path(__file__).resolve().parents[1]
 DOC = REPO / "docs" / "15-prototype.md"
 PREVIEW = REPO / "data" / "preview"
@@ -92,6 +94,27 @@ def verdict(check: dict) -> str:
     return {True: "通过", False: "**不通过**", None: "没运行"}[check["passed"]]
 
 
+def rejudge_d(report: dict) -> dict:
+    """A copy of a run report whose check (d) is judged by the rule in force now (docs/07 section 3).
+
+    The archived reports were written when (d) looked only at the tets' orientation; the files stay as the product wrote
+    them (they are the archive). Their recorded smallest and largest volume ratio are judged against the bound in
+    asrp_core.plausibility, and a report that passed then and lies outside it is shown as failed, with the numbers and
+    the reason. A check that did not run, or already failed, is left as it is."""
+    d = report["checks"]["d"]
+    n = d.get("numbers") or {}
+    if d["passed"] is not True or n.get("min_volume_ratio") is None or n.get("max_volume_ratio") is None:
+        return report
+    low, high = plausibility.VOLUME_RATIO_MIN, plausibility.VOLUME_RATIO_MAX
+    if low <= n["min_volume_ratio"] and n["max_volume_ratio"] <= high:
+        return report
+    message = (f"volume / rest volume is between {n['min_volume_ratio']:.3f} (frame {n['min_volume_ratio_frame']}) and "
+               f"{n['max_volume_ratio']:.3f}, outside [{low}, {high}]; the archived report was written when (d) looked "
+               "only at the orientation")
+    return {**report, "passed": False,  # a failed check fails the run, as `asrp run` reports it
+            "checks": {**report["checks"], "d": {**d, "passed": False, "message": message}}}
+
+
 def triple(layer: dict, frame: int) -> str:
     return " / ".join(num(layer[key][frame]) for key in ("mean_mm", "p95_mm", "max_mm"))
 
@@ -106,7 +129,8 @@ class Archive:
     def __init__(self, preview: Path = PREVIEW):
         self.compare = {(m, r): read_json(preview / f"prototype_compare_{m}_{r}.json") for m in MESHES for r in REFERENCES}
         self.zc = {m: read_json(preview / f"prototype_ziva_comparison_{m}.json") for m in MESHES}
-        self.run = {(m, k): read_json(preview / f"prototype_run_{m}_{k}.json") for m in MESHES for k in ("aa", "jaw")}
+        self.run = {(m, k): rejudge_d(read_json(preview / f"prototype_run_{m}_{k}.json"))
+                    for m in MESHES for k in ("aa", "jaw")}
         self.manifest = read_json(preview / "prototype_archive_manifest.json")
         self.landmark = read_json(preview / "landmark_layer_check.json")
         self.old_run = read_json(preview / "prototype_run_report.json")  # the earlier run the README's picture came from

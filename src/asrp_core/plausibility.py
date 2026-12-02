@@ -23,9 +23,14 @@ Five checks, each a function of plain arrays so that a test can make it fail on 
     sign, a unit off by 100, E or the density off by 10 times or more); it does not prove the scale.
 
 (d) `tet_mesh_valid`: on every frame, every tet's signed volume has the sign it had at rest (ratio of its
-    volume to its rest volume above 0). A tet turned inside out means the solution is not a real deformation
-    and the display mesh it carries is wrong even though the run "converged". The same function reports the
-    smallest and largest volume ratio.
+    volume to its rest volume above 0), and the ratio stays inside [VOLUME_RATIO_MIN, VOLUME_RATIO_MAX] =
+    [0.5, 2.0], both ends allowed. A tet turned inside out means the solution is not a real deformation and the
+    display mesh it carries is wrong even though the run "converged"; a tet that doubled or halved its volume is
+    deformed further than the tissue's stiffness lets gravity and a jaw deform it as a whole, so the solution is
+    not to be trusted where that tet is. The check says that it happened, not why: which tets, where and from
+    what cause has to be looked at in the run (docs/explanations/E-25 has the case of the fine lips mesh, where
+    it is a few small tets at the mouth corners, far from any attachment). The same function reports the
+    smallest and largest volume ratio and the frame of each.
 
 `relative_motion` is not a check either: how far the free display vertices move against a rigid body (the head)
 beyond a reference frame (the settled shape), per frame. Reported, not judged (T-28).
@@ -212,15 +217,19 @@ def gravity_sag(rest_display: np.ndarray, display_frames: np.ndarray, free: np.n
                  "catches a sign error or a gross error in E, density, gravity or units, not a small one", numbers)
 
 
+VOLUME_RATIO_MIN, VOLUME_RATIO_MAX = 0.5, 2.0  # check (d): each tet's volume / rest volume, every frame
+
+
 def tet_mesh_valid(rest_nodes: np.ndarray, tets: np.ndarray, node_frames: np.ndarray) -> Check:
     """(d). rest_nodes (n, 3), tets (t, 4), node_frames (F, n, 3), geometric mm. Per frame, each tet's signed volume
-    over its rest signed volume; the check fails if any ratio is not above 0 on any frame. A ratio that is not a
+    over its rest signed volume; the check fails if any ratio is not above 0 on any frame, or lies outside
+    [VOLUME_RATIO_MIN, VOLUME_RATIO_MAX] (both ends pass; `out_of_bound_tets` counts the others). A ratio that is not a
     finite number fails too (a missing or NaN position, or a tet whose rest volume is zero or not finite, which
     makes the ratio inf or NaN) and is counted in `inverted_tets`. Computed under `np.errstate`, so a flat rest tet
     gives a failed check, not a numpy RuntimeWarning."""
     rest = tetmesh.signed_volumes(rest_nodes, tets)
-    lowest, lowest_frame, highest = np.inf, 0, -np.inf
-    inverted, frames_with = 0, 0
+    lowest, lowest_frame, highest, highest_frame = np.inf, 0, -np.inf, 0
+    inverted, frames_with, outside = 0, 0, 0
     for f in range(len(node_frames)):
         with np.errstate(all="ignore"):
             ratio = tetmesh.signed_volumes(node_frames[f], tets) / rest
@@ -230,12 +239,15 @@ def tet_mesh_valid(rest_nodes: np.ndarray, tets: np.ndarray, node_frames: np.nda
         frames_with += bad > 0
         if ratio.min() < lowest:
             lowest, lowest_frame = float(ratio.min()), f
-        highest = max(highest, float(ratio.max()))
+        if ratio.max() > highest:
+            highest, highest_frame = float(ratio.max()), f
+        outside += int(((ratio > 0) & ((ratio < VOLUME_RATIO_MIN) | (ratio > VOLUME_RATIO_MAX))).sum())
     def finite(x):  # None, never NaN or inf, in the report: JSON has no such number
         return float(x) if np.isfinite(x) else None
 
     numbers = {"min_volume_ratio": finite(lowest), "min_volume_ratio_frame": lowest_frame,
-               "max_volume_ratio": finite(highest),
+               "max_volume_ratio": finite(highest), "max_volume_ratio_frame": highest_frame,
+               "volume_ratio_bound": [VOLUME_RATIO_MIN, VOLUME_RATIO_MAX], "out_of_bound_tets": outside,
                "inverted_tets": inverted, "frames_with_inverted_tets": frames_with, "tets": int(len(tets)),
                "frames": int(len(node_frames))}
     if inverted:
@@ -243,6 +255,14 @@ def tet_mesh_valid(rest_nodes: np.ndarray, tets: np.ndarray, node_frames: np.nda
                      f"{inverted} tet volumes are zero or turned inside out, on {frames_with} of {len(node_frames)} frames "
                      f"(smallest volume / rest volume {lowest:.3g} at frame {lowest_frame}); the display mesh carried by "
                      "them is wrong. Soften the motion, raise the substeps or remesh", numbers)
+    if outside:
+        return Check("the tet mesh stays valid", False,
+                     f"{outside} tet volumes leave [{VOLUME_RATIO_MIN}, {VOLUME_RATIO_MAX}] times their rest volume "
+                     f"(a tet is counted once for every frame it is out): smallest volume / rest volume {lowest:.4g} "
+                     f"at frame {lowest_frame}, largest {highest:.4g} at frame {highest_frame}; the solution is not to "
+                     "be trusted where those tets are, and the display mesh they carry may be wrong there. The check "
+                     "does not say where or why: find the tets in the run before changing anything "
+                     "(docs/explanations/E-25)", numbers)
     return Check("the tet mesh stays valid", True,
                  f"on all {len(node_frames)} frames every one of the {len(tets)} tets keeps its orientation; volume / rest "
                  f"volume is between {lowest:.3f} (frame {lowest_frame}) and {highest:.3f}", numbers)

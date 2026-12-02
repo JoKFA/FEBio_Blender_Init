@@ -30,7 +30,7 @@ mm = float(mm)
 asrp_blender.register()
 assert bpy.ops.asrp.load_playback(directory=package) == {"FINISHED"}
 ours = bpy.context.view_layer.objects.active
-manifest = json.loads((Path(package) / "playback.json").read_text())
+manifest = json.loads((Path(package) / "playback.json").read_text(encoding="utf-8"))
 frames = manifest["frame_count"]
 
 before = set(bpy.data.objects)
@@ -67,5 +67,5 @@ for frame in range(frames):
     assert mine.shape == abc_points.shape, (mine.shape, abc_points.shape)
     worst.append(float(np.linalg.norm(mine - abc_points, axis=1).max()))
 Path(result).write_text(json.dumps({"fps": scene.render.fps, "frames": frames, "max_mm": max(worst),
-                                    "per_frame_max_mm": worst}))
+                                    "per_frame_max_mm": worst}), encoding="utf-8")
 print(f"ziva package vs Alembic: {frames} frames at {scene.render.fps} fps, max {max(worst):.3e} mm")

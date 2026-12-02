@@ -113,7 +113,7 @@ def test_without_a_landmarks_section_nothing_of_the_layer_exists(tmp_path):
     assert r.report["landmark_layer"] == {"applied": False, "reason": "the trajectory has no landmarks section"}
     assert not (r.run_dir / "final").exists() and not (r.run_dir / simulate.FINAL_PLAYBACK).exists()
     assert "versions" not in json.loads((r.run_dir / "playback.json").read_text(encoding="utf-8"))
-    assert simulate.FINAL_DISPLAY not in json.loads((r.run_dir / "provenance.json").read_text())["outputs"]
+    assert simulate.FINAL_DISPLAY not in json.loads((r.run_dir / "provenance.json").read_text(encoding="utf-8"))["outputs"]
 
 
 def test_landmarks_at_rest_give_a_final_that_is_the_physics_exactly(tmp_path):
@@ -134,7 +134,7 @@ def test_landmarks_at_rest_give_a_final_that_is_the_physics_exactly(tmp_path):
     manifest = json.loads((d / "playback.json").read_text(encoding="utf-8"))
     assert manifest.pop("versions") == {"physics": "playback.pc2", "final": "playback_final.pc2"}
     assert manifest == json.loads((plain.run_dir / "playback.json").read_text(encoding="utf-8"))
-    out = json.loads((d / "provenance.json").read_text())["outputs"]
+    out = json.loads((d / "provenance.json").read_text(encoding="utf-8"))["outputs"]
     assert {simulate.FINAL_DISPLAY, simulate.FINAL_ARRAY, simulate.FINAL_PLAYBACK} <= set(out)
 
 
@@ -179,7 +179,7 @@ def assert_failed_and_clean(r, text):
     assert r.status == "failed" and r.passed is False
     for gone in ("physics", "final", "playback.json", "playback.pc2", simulate.FINAL_PLAYBACK):
         assert not (r.run_dir / gone).exists(), gone
-    prov = json.loads((r.run_dir / "provenance.json").read_text())
+    prov = json.loads((r.run_dir / "provenance.json").read_text(encoding="utf-8"))
     assert prov["status"] == "failed" and prov["outputs"] == {} and text in prov["failure"]["message"]
     report = cs.report(r.run_dir)
     assert report["status"] == "failed" and "landmark_layer" not in report and "motion" not in report

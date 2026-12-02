@@ -87,7 +87,7 @@ def test_actual_alembic_samples_not_interpolated_queries():
 def test_receipt_rejects_altered_manifest_and_empty_collection(tmp_path):
     z.write_json(str(tmp_path / "session_report.json"), {"problems": [], "streams": []})
     z.seal_capture(str(tmp_path))
-    (tmp_path / "session_report.json").write_text('{"problems":[]}')
+    (tmp_path / "session_report.json").write_text('{"problems":[]}', encoding="utf-8")
     result = z.check_capture(str(tmp_path), read_alembic=False)
     assert not result["ok"] and "changed file" in result["problems"][0]
     receipt = z.check_collection(str(tmp_path))

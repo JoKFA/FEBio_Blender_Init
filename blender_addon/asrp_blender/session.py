@@ -62,7 +62,8 @@ def core_command(*args: str) -> list[str]:
         raise RuntimeError(NO_PROJECT)
     if uv is None:
         raise RuntimeError("Cannot find uv on PATH")
-    return [uv, "run", "--project", str(project), "asrp", *args]
+    # --no-sync: run in the environment as it is; a first Run on a new machine must not go online to sync it
+    return [uv, "run", "--no-sync", "--project", str(project), "asrp", *args]
 
 
 class RunSession:

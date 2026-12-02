@@ -2,10 +2,10 @@
  "format": "asrp-ziva-comparison/1",
  "made": {
   "tool": "tools/ziva_comparison.py",
-  "date": "2026-11-13",
+  "date": "2026-11-30",
   "our_runs": {
-   "aa": "2026-11-13_aa_001",
-   "head_shake": "2026-11-13_head-shake_001"
+   "aa": "2026-11-30_aa_001",
+   "head_shake": "2026-11-30_head-shake_001"
   },
   "ziva_runs": {
    "full_face": "neutral_to_AA_export_20261112_202048_16aa06ab",
@@ -318,8 +318,8 @@
    },
    "d": {
     "name": "the tet mesh stays valid",
-    "passed": true,
-    "message": "on all 47 frames every one of the 26721 tets keeps its orientation; volume / rest volume is between 0.843 (frame 37) and 3.987"
+    "passed": false,
+    "message": "122 tet volumes leave [0.5, 2.0] times their rest volume (a tet is counted once for every frame it is out): smallest volume / rest volume 0.8431 at frame 37, largest 3.987 at frame 37; the solution is not to be trusted where those tets are, and the display mesh they carry may be wrong there. The check does not say where or why: find the tets in the run before changing anything (docs/explanations/E-25)"
    }
   },
   "physics": {
@@ -3654,10 +3654,10 @@
    "logical_processors": 16,
    "febio_threads": 4,
    "frames": 47,
-   "febio_s": 21.229,
-   "febio_s_per_frame": 0.461,
-   "generate_s": 4.31,
-   "post_s": 1.936,
+   "febio_s": 17.809,
+   "febio_s_per_frame": 0.387,
+   "generate_s": 4.436,
+   "post_s": 1.515,
    "one_step_is": "one frame (1 step per frame)",
    "mesh": {
     "nodes": 6747,

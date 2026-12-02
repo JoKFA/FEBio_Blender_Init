@@ -1459,8 +1459,8 @@ def check_tet_choice(sc):
     need(len(props) == 1 and sc.asrp_tet_choice == "coarse" and sc.asrp_asset_tet == "coarse", "tet-choice", "no tet mesh choice on the panel, or it is not Coarse by default")
     items = {i.identifier: i.name for i in sc.bl_rna.properties["asrp_tet_choice"].enum_items}
     need(items == {"coarse": "Coarse lattice (Ziva's tet size)", "fine": "Fine (lips move separately)"}, "tet-choice", f"the choices are {items}")
-    lines = {"coarse": f"{coarse[0]:,} tets. Moves the lips as one body, like Ziva. About 1 s per run.",
-             "fine": f"{fine[0]:,} tets. Upper and lower lip move separately. About 30 s per run."}
+    lines = {"coarse": f"{coarse[0]:,} tets. Moves the lips as one body, like Ziva.",
+             "fine": f"{fine[0]:,} tets. Upper and lower lip move separately."}
     need(lines["coarse"].replace(" ", "") in " ".join(labels_of(log)).replace(" ", ""), "tet-choice", f"the coarse line is missing: {labels_of(log)}")
     uid = {r: o.session_uid for r, o in asset_now().items()}
     scene_before = sc.asrp_asset_scene

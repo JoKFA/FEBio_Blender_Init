@@ -259,7 +259,11 @@ def test_the_command_wants_to_be_told_that_the_segment_starts_at_rest(tmp_path, 
     out = tmp_path / "motion.json"
     silent = _cli("convert-motion", lab_file, scene_path, out)
     assert silent.returncode == 1 and "--starts-at-rest" in silent.stdout and "T-10" in silent.stdout and not out.exists()
-    done = _cli("convert-motion", lab_file, scene_path, out, "--starts-at-rest")
+    table = tmp_path / "transitions.json"  # the lab's table as the trip carries it: both folders start at neutral
+    table.write_text(json.dumps({"transitions": {"deformation_paths": {
+        "dataV22_AU0_neutral to dataV22_phoneme_AA": {"path": "//lab/results/job/run"},
+        "dataV22_AU0_neutral to dataV22_AU0_lipsclosed": {"path": "//lab/results/job2/run2"}}}}), encoding="utf-8")
+    done = _cli("convert-motion", lab_file, scene_path, out, "--starts-at-rest", "--transitions", table)
     assert done.returncode == 0, done.stdout + done.stderr
     assert "convert PASSED" in done.stdout and "29 frames" in done.stdout
     motion = trajectory.read(out)
@@ -271,7 +275,10 @@ def test_the_command_wants_to_be_told_that_the_segment_starts_at_rest(tmp_path, 
     assert np.abs(m[:3, :3] @ pivot + m[:3, 3] - pivot).max() < 1e-9  # the scene's own pivot
     hostile = tmp_path / "hostile.pkl"
     hostile.write_bytes(pickle.dumps([_Touch(tmp_path / "ran.txt")]))
-    refused = _cli("convert-motion", hostile, scene_path, tmp_path / "no.json", "--starts-at-rest")
+    (tmp_path / "job2" / "run2").mkdir(parents=True)
+    hostile = hostile.rename(tmp_path / "job2" / "run2" / "hostile.pkl")  # listed in the table, so the file is read
+    refused = _cli("convert-motion", hostile, scene_path, tmp_path / "no.json", "--starts-at-rest",
+                   "--transitions", table)
     assert refused.returncode == 1 and "Nothing from the file was run" in refused.stdout
     assert not (tmp_path / "ran.txt").exists() and not (tmp_path / "no.json").exists()
 
@@ -293,7 +300,7 @@ def ours(trip, scene_path, tmp_path_factory) -> trajectory.Trajectory:
     one the committed motion carries for the Blender panel; everything else comes from the lab's file."""
     out = tmp_path_factory.mktemp("lab_motion_aa") / "neutral_to_AA.json"
     done = _cli("convert-motion", trip / AA_JOB / "combined_checkpoints.pkl", scene_path, out, "--starts-at-rest",
-                "--title", "Prototype 2: neutral to AA")
+                "--transitions", trip / "probes" / "inventory.json", "--title", "Prototype 2: neutral to AA")
     assert done.returncode == 0, done.stdout + done.stderr
     assert "47 frames at 30 fps" in done.stdout and "-5.16416 degrees" in done.stdout
     return trajectory.read(out)

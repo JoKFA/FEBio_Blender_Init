@@ -32,7 +32,7 @@ Data = positions
 
 def test_read_node_data_keeps_only_the_named_series(tmp_path):
     log = tmp_path / "run.log"
-    log.write_text(LOG)
+    log.write_text(LOG, encoding="utf-8")
 
     hist = febio.read_node_data(log, "positions")
 
@@ -43,7 +43,7 @@ def test_read_node_data_keeps_only_the_named_series(tmp_path):
 
 def test_read_node_data_unknown_name_is_empty(tmp_path):
     log = tmp_path / "run.log"
-    log.write_text(LOG)
+    log.write_text(LOG, encoding="utf-8")
 
     assert febio.read_node_data(log, "velocity").times == []
 
@@ -59,7 +59,7 @@ def feb_naming(tmp_path, file=None):
     attr = f' file="{file}"' if file else ""
     feb = tmp_path / "m.feb"
     feb.write_text('<febio_spec version="4.0"><Output><logfile>'
-                   f'<node_data data="x;y;z" name="positions" delim=","{attr}/></logfile></Output></febio_spec>')
+                   f'<node_data data="x;y;z" name="positions" delim=","{attr}/></logfile></Output></febio_spec>', encoding="utf-8")
     return feb
 
 
@@ -77,7 +77,7 @@ def test_read_node_series_from_the_data_file_gives_numpy_arrays(tmp_path):
 
 def test_read_node_series_falls_back_to_the_log_when_the_feb_names_no_file(tmp_path):
     feb = feb_naming(tmp_path)
-    (tmp_path / "m.log").write_text(LOG)
+    (tmp_path / "m.log").write_text(LOG, encoding="utf-8")
 
     series = febio.read_node_series(feb, tmp_path / "m.log")
 

@@ -117,7 +117,7 @@ is in [06 archive](archive/prototype/06-v1-panel-details.md) sections 2 and 3.
 - **3  Run**: press **Run**.
   - A progress bar and "Frame N / M". You can press **Cancel**. When it finishes the status says Complete, and the result plays automatically on
     the five objects (Space or **Pause** pauses it).
-  - The coarse lattice takes a second or two, the fine mesh about half a minute.
+  - When the run is done the Checks section starts with the measured time of this run (the generate, solve and post-processing times of the run report added up; 3.3 to 3.6 seconds measured for the coarse lattice, longer for the fine mesh). The panel does not write seconds in advance.
 - **Results**: to change layer: press **Physics only** or **Final shape**.
   - The lips change to the other layer's shape, the bones stay. Neutral to AA shows Final shape by default. Head shake and jaw open 12° have
     Physics only.
@@ -158,7 +158,7 @@ fourth (seen from the front). The window is 1920 × 1080 and the sidebar is at i
 |---|---|
 | The panel after installing and choosing the project folder once. The three steps, Results, Compare with Ziva and Checks are all visible on one screen | ![The panel, asset not yet opened](../data/preview/walk_1_panel.png) |
 | After pressing Open asset: the five objects and the landmark dots appear, the cube is hidden, and the lab's neutral to AA is selected by default | ![After opening the asset](../data/preview/walk_2_asset_open.png) |
-| Press Run: after about two seconds it says Complete and plays automatically. Stopped at frame 36 (the last frame of the motion), final shape | ![Neutral to AA, frame 36](../data/preview/walk_3_aa_result.png) |
+| Press Run: when the solve is done it says Complete and plays automatically. Stopped at frame 36 (the last frame of the motion), final shape | ![Neutral to AA, frame 36](../data/preview/walk_3_aa_result.png) |
 | Compare with Ziva: after choosing the reference folder and pressing Compare, the numbers on the panel equal the numbers for the coarse lattice against Ziva full face at frame 46 in the table in section 3.3 | ![The comparison numbers](../data/preview/walk_4_compare_numbers.png) |
 | Tick Show difference as colours: blue places are close to Ziva, red places differ by 5 mm or more | ![The difference painted as colours](../data/preview/walk_5_difference_colours.png) |
 | Tick Show Ziva's lips: the grey-blue one is Ziva's lips, overlapping our red lips in the same place | ![Ziva's lips](../data/preview/walk_6_ziva_lips.png) |
@@ -394,7 +394,7 @@ This is only our test motion, and **there is no Ziva result to compare with**, s
 | Mesh | Frames | Times FEBio reduced the step size and recomputed | Plausibility checks |
 |---|---|---|---|
 | Coarse lattice (panel default) | 51 | 0 | passed 4, not run 1 (b), failed 0 |
-| Fine mesh | 51 | 0 | passed 5, not run 0, failed 0 |
+| Fine mesh | 51 | 0 | passed 4, not run 0, failed 1 (d) |
 
 The animation seen from the front with bones (frames 0 to 50, physics layer, coarse lattice on the left, fine mesh on the right). What to look
 at: the jaw goes down, the coarse lattice's mouth opens only a crack,
@@ -449,7 +449,7 @@ the physics is right, [07](07-validation.md) section 3):
 | (b) Hard attachments | Do the hard-attached vertices follow the bones (not run on a mesh with no hard attachment) |
 | (b2) Spring anchors | Do the spring anchor points follow the jaw and the mouth corner anchors |
 | (c) Gravity sag | Did the free lip vertices sink, and is the amount within one tenth to ten times the estimate |
-| (d) Tet mesh valid | Is every tetrahedron free of flipping throughout |
+| (d) Tet mesh valid | Is every tetrahedron free of flipping throughout, with its volume between 0.5 and 2 times its rest volume |
 
 The results of this neutral to AA run:
 
@@ -459,8 +459,10 @@ The results of this neutral to AA run:
 | (b) Hard attachments | not run: no hard attachment in this scene | passed |
 | (b2) Spring anchors | passed | passed |
 | (c) Gravity sag | passed | passed |
-| (d) Tet mesh valid | passed | passed |
+| (d) Tet mesh valid | passed | **failed**: volume / rest volume is between 0.843 (frame 37) and 3.987, outside [0.5, 2.0]; the archived report was written when (d) looked only at the orientation |
 | Times FEBio reduced the step size and recomputed | 0 | 0 |
+
+The volume range of (d) was added by T-42. The archived run reports were written when (d) looked only at flipping, and the report files stay as they were; the table above and the jaw table judge their recorded smallest and largest volume ratios again by the range in force now: the two fine-mesh runs (largest 3.987 and 5.017) fail, the two coarse-lattice runs (0.880 to 1.716) pass. `asrp run` returns 1 for a run that fails a check, and still writes its result files.
 
 (b) and (b2) hold by construction. They are regression checks that show at once if a transform convention is changed and something is written
 wrong, and they are not evidence that the physics is right.

@@ -43,7 +43,7 @@ def test_the_conversion_wants_points_and_a_positive_scale():
 
 def test_obj_reading_keeps_order_drops_texture_indices_and_fans_quads(tmp_path):
     path = tmp_path / "a.obj"
-    path.write_text("# c\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1/1 2/2 3/3 4/4\nf 3 2 1\n")
+    path.write_text("# c\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1/1 2/2 3/3 4/4\nf 3 2 1\n", encoding="utf-8")
     vertices, faces = coords.read_obj(path)
     assert vertices.shape == (4, 3) and faces == [[0, 1, 2, 3], [2, 1, 0]]
     assert coords.triangulate(faces).tolist() == [[0, 1, 2], [0, 2, 3], [2, 1, 0]]
@@ -65,7 +65,7 @@ def imported(tmp_path_factory):
 
 def raw_vertices(path: Path) -> np.ndarray:
     # Read independently of coords.read_obj, so a bug there cannot hide here.
-    return np.array([[float(c) for c in line.split()[1:4]] for line in path.read_text().splitlines()
+    return np.array([[float(c) for c in line.split()[1:4]] for line in path.read_text(encoding="utf-8").splitlines()
                      if line.startswith("v ")])
 
 
@@ -93,7 +93,7 @@ def test_every_vertex_is_scene_times_the_factor_with_the_axes_turned(imported):
 @needs_export
 def test_sizes_agree_with_maya_own_report_and_the_jaw_is_150_mm(imported):
     _, result = imported
-    report = json.loads((EXPORT / "mesh_report.json").read_text())
+    report = json.loads((EXPORT / "mesh_report.json").read_text(encoding="utf-8"))
     for m in result.report["meshes"]:
         sx, sy, sz = report["meshes"][m["maya_mesh"]]["size"]
         assert np.allclose(m["size_mm"], [0.962 * sx, 0.962 * sz, 0.962 * sy], atol=1e-6)
@@ -118,7 +118,7 @@ def test_the_scene_has_the_roles_of_docs_03(imported):
     assert [(a.name, a.driver) for a in s.anchors] == [("lip_corner_anchor", "lip_corner_blend")]
     assert jaw01.name == "jaw01" and np.allclose(jaw01.hinge.pivot_mm, [0.0, -121.7126, -54.6536], atol=1e-3)
     assert np.allclose(jaw01.hinge.axis, [1, 0, 0], atol=1e-9)  # left-right
-    raw = json.loads((out / "scene.json").read_text())
+    raw = json.loads((out / "scene.json").read_text(encoding="utf-8"))
     k = raw["units"]["physics_length_scale"]
     assert k["value"] == 0.67 and k["source"] == "ours" and "ADR-31" in k["note"]
     assert raw["units"]["mm_per_scene_unit"]["value"] == 0.962
@@ -137,7 +137,7 @@ def test_the_landmark_skin_is_written_converted_and_the_raw_export_is_not_copied
     s = scene.load(out / "scene.json")
     assert s.landmarks.weights.path == "landmarks/skin_mm.json"
     assert not (out / "landmarks" / lab.SKIN).exists()
-    raw = json.loads((out / "landmarks" / "skin_mm.json").read_text())
+    raw = json.loads((out / "landmarks" / "skin_mm.json").read_text(encoding="utf-8"))
     assert raw["format"] == "asrp-skin/1" and raw["axes"] == coords.AXES and raw["units"] == "mm"
     assert raw["source"] == {"file": lab.SKIN, "sha256": hashlib.sha256((EXPORT / lab.SKIN).read_bytes()).hexdigest()}
     skin = skinning.load(out / "landmarks" / "skin_mm.json")
@@ -172,7 +172,7 @@ def test_the_four_lip_attachments_are_in_the_scene_as_docs_05_section_3_says(imp
     assert len({p.value for p in springs}) == 1 and springs[0].value > 0
     assert all(p.source == "ours" and "provisional" in p.note for p in springs)
     # The weights are the file's, vertex for vertex.
-    groups = {g["attachment"]: g for g in json.loads((EXPORT / "lip_attachments.json").read_text())["groups"]}
+    groups = {g["attachment"]: g for g in json.loads((EXPORT / "lip_attachments.json").read_text(encoding="utf-8"))["groups"]}
     assert by_name["lower_lip_on_jaw"].weights == groups["zAttachment2"]["vertices"]
     # The stiffness is T-07's rule: 100 x E x h, h = median tet edge x k.
     mesh, _ = tetmesh.load(TET)
@@ -191,9 +191,9 @@ def test_the_four_lip_attachments_are_in_the_scene_as_docs_05_section_3_says(imp
 def test_an_attachments_file_for_another_mesh_is_refused(tmp_path):
     export = tmp_path / "export"
     shutil.copytree(EXPORT, export, ignore=shutil.ignore_patterns())
-    data = json.loads((export / "lip_attachments.json").read_text())
+    data = json.loads((export / "lip_attachments.json").read_text(encoding="utf-8"))
     data["groups"][0]["vertices"] = data["groups"][0]["vertices"][:-1]
-    (export / "lip_attachments.json").write_text(json.dumps(data))
+    (export / "lip_attachments.json").write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(lab.AssetError, match="zAttachment1 with 74 vertices, found 73"):
         lab.import_asset(export, tmp_path / "out", TET)
 
@@ -234,7 +234,7 @@ def test_the_factor_is_a_setting_and_a_tet_mesh_for_another_factor_is_refused(tm
 @pytest.mark.parametrize("text", ["[]", "null", "not json at all"])
 def test_a_tet_mesh_file_that_cannot_be_read_is_refused_before_anything_is_written(tmp_path, text):
     bad = tmp_path / "lips.json"
-    bad.write_text(text)
+    bad.write_text(text, encoding="utf-8")
     out = tmp_path / "lab"
     with pytest.raises(lab.AssetError):
         lab.import_asset(EXPORT, out, bad)
@@ -244,9 +244,9 @@ def test_a_tet_mesh_file_that_cannot_be_read_is_refused_before_anything_is_writt
 @needs_export
 def test_an_edited_tet_mesh_is_refused_with_how_to_restore_it(tmp_path):
     edited = tmp_path / "lips.json"
-    data = json.loads(TET.read_text())
+    data = json.loads(TET.read_text(encoding="utf-8"))
     data["nodes"][0][0] += 0.5
-    edited.write_text(json.dumps(data))
+    edited.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(lab.AssetError, match="has been changed since it was written.*tools/build_tetmesh.py"):
         lab.import_asset(EXPORT, tmp_path / "lab", edited)
 
@@ -255,9 +255,9 @@ def test_an_edited_tet_mesh_is_refused_with_how_to_restore_it(tmp_path):
 def test_obj_files_not_in_scene_coordinates_are_refused(tmp_path):
     export = tmp_path / "export"
     export.mkdir()
-    report = json.loads((EXPORT / "mesh_report.json").read_text())
+    report = json.loads((EXPORT / "mesh_report.json").read_text(encoding="utf-8"))
     report["obj_coordinates"] = "object"
-    (export / "mesh_report.json").write_text(json.dumps(report))
+    (export / "mesh_report.json").write_text(json.dumps(report), encoding="utf-8")
     with pytest.raises(lab.AssetError, match="expects 'scene' \\(ADR-18\\).*Do not apply world_matrix"):
         lab.import_asset(export, tmp_path / "out", TET)
 
@@ -374,7 +374,7 @@ def test_the_default_attachments_are_unchanged_and_ziva_soft_is_four_springs(imp
             area = 0.5 * np.linalg.norm(np.cross(mm[tri[1]] - mm[tri[0]], mm[tri[2]] - mm[tri[0]]))
             for v in tri:
                 per_vertex[v] += area / 3
-    groups = {g["attachment"]: g for g in json.loads((EXPORT / "lip_attachments.json").read_text())["groups"]}
+    groups = {g["attachment"]: g for g in json.loads((EXPORT / "lip_attachments.json").read_text(encoding="utf-8"))["groups"]}
     expected_area = {"upper_lip_on_skull": ("zAttachment1", 2.339), "lower_lip_on_jaw": ("zAttachment2", 2.526),
                      "left_corner_on_anchor": ("zAttachment9", 0.907), "right_corner_on_anchor": ("zAttachment10", 0.960)}
     for name, (maya, spike) in expected_area.items():

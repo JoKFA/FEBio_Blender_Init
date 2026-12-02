@@ -124,7 +124,7 @@ def test_load_refuses_a_wrong_format_wrong_shapes_and_weights_that_do_not_sum_to
 
     def write(**change):
         path = tmp_path / "s.json"
-        path.write_text(json.dumps({**good, **change}))
+        path.write_text(json.dumps({**good, **change}), encoding="utf-8")
         return path
 
     skin = skinning.load(write())
