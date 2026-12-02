@@ -1061,3 +1061,65 @@ def test_C02_rev1_r11_one_file_listed_under_two_spellings_is_invalid(two_layers,
     root = copy_run(two_layers, tmp_path / "run")
     edit_json(root, "provenance.json", lambda d: d["outputs"].update({"PLAYBACK.json": d["outputs"]["playback.json"]}))
     refuse_case(root, tmp_path / "work", "invalid", "provenance.json")
+
+
+# --- breakages the verifier made one at a time that the tests above did not catch ------------------------------
+
+
+def test_C02_rev1_v1_the_recorded_length_is_checked_on_its_own(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "provenance.json", lambda d: d["outputs"]["playback.json"].update(
+        bytes=d["outputs"]["playback.json"]["bytes"] + 1))  # sha256 left right
+    refuse_case(root, tmp_path / "work", "invalid", ("provenance.json", "playback.json"))
+
+
+def test_C02_rev1_v2_the_trajectory_fps_must_equal_the_scene_solver_fps(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "trajectory.json", lambda d: d.update(fps=25))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "trajectory.json")
+
+
+def test_C02_rev1_v3_a_two_layer_run_whose_playback_lost_versions_is_refused(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "playback.json", lambda d: d.pop("versions"))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "playback.json")
+
+
+def test_C02_rev1_v3_a_physics_only_run_whose_playback_gained_versions_is_refused(physics_only, tmp_path):
+    root = copy_run(physics_only, tmp_path / "run")
+    edit_json(root, "playback.json", lambda d: d.update(versions={"physics": "playback.pc2",
+                                                                  "final": "playback_final.pc2"}))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "playback.json")
+
+
+def test_C02_rev1_v4_bytes_after_the_end_of_an_array_are_refused(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    path = root / "physics/display.npy"
+    path.write_bytes(path.read_bytes() + b"\0" * 24)  # the array itself and its cache still agree
+    assert np.array_equal(np.load(path, allow_pickle=False), load(two_layers, "physics/display.npy"))
+    reseal(root)
+    refuse_case(root, tmp_path / "work", "invalid", "physics/display.npy")
+
+
+def test_C02_rev1_v5_timeline_fps_is_a_float_even_when_the_trajectory_wrote_an_integer(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    assert type(read_json(root, "trajectory.json")["fps"]) is int  # the real run's trajectory says 30, not 30.0
+    proc = inspect(root, cwd=tmp_path / "work")
+    m = succeeded(proc)
+    assert type(m["timeline"]["fps"]) is float and '"fps":30.0' in proc.stdout.replace(" ", ""), proc.stdout[:300]
+    # the digest computed here with a float fps (ruling 15) is the one the command accepts
+    mine = json.loads(json.dumps(m))
+    mine["timeline"]["fps"] = float(read_json(root, "trajectory.json")["fps"])
+    assert canonical(mine).count(b'"fps":30.0') == 1
+    succeeded(inspect(root, "--expect-sha256", sha(canonical(mine)), cwd=tmp_path / "work"))
+
+
+def test_C02_rev1_v6_a_scene_file_the_run_did_not_record_as_an_input_is_named(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "provenance.json", lambda d: d["inputs"].pop("skull.obj"))
+    assert (root / "skull.obj").is_file()  # still on disk; only the record is gone
+    err = refuse_case(root, tmp_path / "work", "invalid", None)
+    assert "skull.obj" in json.dumps(err), err
