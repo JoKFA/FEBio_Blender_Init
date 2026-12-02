@@ -156,8 +156,38 @@ class Watched(_REAL_POPEN):
                 rec["held"] = hold["dir"]
                 HELD.add(hold["dir"])
                 args = [sys.executable, "-B", str(SHIM), hold["dir"], hold["stage"], "--", *argv]
+        if c is not None and argv[c:c + 2] == ["jobs", "list"] and FAULT["jobs_list"]:
+            rec["faulted"] = FAULT["jobs_list"]
+            args = [sys.executable, "-c", JOBS_LIST_STAND_IN[FAULT["jobs_list"]]]  # the core is not asked
         SPAWNED.append(rec)
         super().__init__(args, *a, **k)
+
+
+FAULT: dict = {"jobs_list": None}
+LONG_WORDS = " ".join(f"QQQ{i:02d}" for i in range(60))  # a long error text whose drawn lines can be counted
+JOBS_LIST_STAND_IN = {
+    # the listing fails: one JSON error object on stderr, exit 1 (spec section 2's error shape)
+    "fail": "import sys; sys.stderr.write('{\"code\":\"io\",\"message\":\"stand-in: the job list failed\",\"at\":null,"
+            "\"expected\":null,\"actual\":null}\\n'); sys.exit(1)",
+    # the listing answers, but holds no job at all
+    "empty": "import sys; sys.stdout.write('{\"jobs\":[],\"unreadable\":[]}\\n')",
+    # the listing fails with a long message
+    "long": "import sys; sys.stderr.write('{\"code\":\"io\",\"message\":\"" + LONG_WORDS + "\",\"at\":null,"
+            "\"expected\":null,\"actual\":null}\\n'); sys.exit(1)",
+}
+
+
+class EqRaises:
+    """A frame_change_post handler that does nothing when called but raises when compared: any membership test on Blender's
+    handler list made after it was appended raises TypeError (an injection through Blender's own handler list)."""
+
+    def __call__(self, *args):
+        return None
+
+    def __eq__(self, other):
+        raise TypeError("stand-in: a handler that cannot be compared")
+
+    __hash__ = object.__hash__
 
 
 subprocess.Popen = Watched
@@ -177,8 +207,17 @@ class Rec:
 
     def operator(self, idname, text="", **kw):
         op = types.SimpleNamespace()
-        self.log.append({"what": "op", "idname": idname, "text": str(text or ""), "props": op})
+        self.log.append({"what": "op", "idname": idname, "text": str(text or ""), "props": op, "rec": self})
         return op
+
+    def drawn_enabled(self) -> bool:
+        """The layout and every layout it sits in are enabled (read after the panel has drawn)."""
+        node = self
+        while node is not None:
+            if not node.enabled:
+                return False
+            node = node.parent
+        return True
 
     def prop(self, data, name="", **kw):
         self.log.append({"what": "prop", "data": data, "name": name, "text": str(kw.get("text") or "")})
@@ -212,7 +251,7 @@ def panel_classes() -> dict:
 
 
 def panel() -> dict:
-    out = {"texts": [], "too_long": [], "errors": {}}
+    out = {"texts": [], "too_long": [], "errors": {}, "ops": []}
     for name, cls in panel_classes().items():
         try:
             log = draw(cls)
@@ -220,6 +259,8 @@ def panel() -> dict:
             out["errors"][name] = traceback.format_exc(limit=4)
             continue
         for r in log:
+            if r["what"] == "op":
+                out["ops"].append([name, r["idname"], r["text"], r["rec"].drawn_enabled()])
             if r["what"] in ("label", "op", "prop") and r["text"].strip():
                 out["texts"].append([name, r["text"]])
                 if len(r["text"].rstrip()) > LABEL_MAX:
@@ -552,6 +593,56 @@ def run(step: dict) -> dict:
         out = press(lambda: bpy.ops.scene.new(type="LINK_COPY"))
         out["copy"] = bpy.context.window.scene.name
         bpy.context.window.scene = original
+        return out
+    if do == "scene_copy":  # Blender's own copy of the current Scene ("FULL_COPY" / "LINK_COPY"), optionally renamed
+        original = bpy.context.window.scene
+        out = press(lambda: bpy.ops.scene.new(type=step.get("type", "FULL_COPY")))
+        copy = bpy.context.window.scene
+        if step.get("rename"):
+            copy.name = step["rename"]
+        out.update(copy=copy.name, order=[s.name for s in bpy.data.scenes])
+        if not step.get("stay"):
+            bpy.context.window.scene = original
+        return out
+    if do == "drop_ref_field":  # the current Scene's asrp_ref with one field removed, written back where it is kept
+        scene = bpy.context.scene
+        ref = json.loads(scene_value(scene, "asrp_ref"))
+        ref.pop(step["field"], None)
+        text = json.dumps(ref)
+        if "asrp_ref" in scene.keys():
+            scene["asrp_ref"] = text
+        else:
+            scene.asrp_ref = text
+        return {"ref": ref}
+    if do == "set_custom":  # a custom property of the current Scene, whatever the add-on registers
+        bpy.context.scene[step["name"]] = step["value"]
+        return {}
+    if do == "fault":
+        FAULT["jobs_list"] = step.get("jobs_list")
+        return {}
+    if do == "arm_eq":
+        bpy.app.handlers.frame_change_post.append(EqRaises())
+        return {}
+    if do == "disarm_eq":
+        handlers = bpy.app.handlers.frame_change_post
+        for h in [h for h in list(handlers) if type(h) is EqRaises]:
+            for i in range(len(handlers)):
+                if handlers[i] is h:
+                    del handlers[i]
+                    break
+        return {}
+    if do == "raw_start":  # a run session started WITHOUT the product's Run (ruling 102b): the session object directly
+        sess = asrp_blender.SESSION
+        Path(step["runs_dir"]).mkdir(parents=True, exist_ok=True)
+        HOLD["armed"] = step.get("hold")
+        before = len(SPAWNED)
+        try:
+            sess.start(step["scene"], step["trajectory"], step["runs_dir"], "raw")
+            out = {"started": True}
+        except Exception as exc:  # noqa: BLE001
+            out = {"started": False, "error": f"{type(exc).__name__}: {exc}"}
+        HOLD["armed"] = None
+        out["spawned"] = SPAWNED[before:]
         return out
     if do == "share_mesh":  # another object in the Scene that uses the mesh of the object marked object_id
         scene = bpy.context.scene
