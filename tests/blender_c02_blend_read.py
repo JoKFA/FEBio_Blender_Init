@@ -7,8 +7,9 @@ job.json: {"result": <path>, "files": [<.blend path>, ...]}. Each file is opened
 (load_ui=False); the add-on is never imported or registered here, so nothing of it can repair or fill in what the file
 holds. Per file: whether it opened (and the error if not), its first 12 bytes, the path of its uncompressed bytes
 (<index>.raw beside the result; Blender 5.2 compresses with zstd by default) and their first 12 bytes, and
-    per Blender Scene: every custom property (name -> value as JSON), and the values of asrp_ref, asrp_document_id
-        and asrp_first_save_owner when they are stored as bpy.props-defined string properties ("" when not);
+    per Blender Scene: every custom property (name -> value as JSON), and the values of asrp_ref, asrp_document_id,
+        asrp_first_save_owner and the other names in REGISTERED when they are stored as bpy.props-defined string
+        properties ("" when not);
     per mesh object: the mesh's asrp_* marks, its attributes, the asrp_source_row values when that is a POINT/INT
         attribute, the float32 bytes of its coordinates, its polygons, and its Mesh Cache modifiers (show_viewport,
         show_render, the stored file path and that path resolved against the opened file).
@@ -27,8 +28,12 @@ job = json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text(encoding="ut
 
 # Since Blender 5.0 a property defined with bpy.props is stored apart from custom properties: scene.keys() does not
 # list it, and a process reads it only after defining a property of that name (measured on 5.2.1). So the reader
-# defines the three names spec section 7 gives, as plain strings, to read them whichever way the add-on stores them.
-REGISTERED = ("asrp_ref", "asrp_document_id", "asrp_first_save_owner")
+# defines the three names spec section 7 gives, as plain strings, to read them whichever way the add-on stores them,
+# and the add-on's string properties that may hold a path (the record an attach leaves, the run and runs folders), so
+# that a search for absolute paths (ruling 77) sees them too.
+REGISTERED = ("asrp_ref", "asrp_document_id", "asrp_first_save_owner", "asrp_attached", "asrp_source_result",
+              "asrp_source_open", "asrp_asset_run", "asrp_runs_dir", "asrp_asset_export", "asrp_asset_scene",
+              "asrp_scene_path", "asrp_trajectory_path")
 for _name in REGISTERED:
     setattr(bpy.types.Scene, _name, bpy.props.StringProperty())
 
