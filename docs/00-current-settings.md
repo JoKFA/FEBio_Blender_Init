@@ -40,7 +40,7 @@
 | 帧间插值 `[现行]` / `[地基]` | 原型 `motion_between_frames` 默认 `linear`（可选 `smooth`）；**地基新会话默认分段线性**，旧整段平滑显式保留 | 每帧 1 步时两者相同；地基段提交后样本封存，追加绝不改写历史 | [05](05-ziva-to-febio.md) §4 · [ADR-54](decisions/ADR-54.md) |
 | 静默误算警告当失败 `[现行]` | 孤立节点被删、无法解析数字变 0、空输入、未知非零通道（地基）均按错误拦截 | FEBio 遇到 `np.float64(0.1)` 或孤立节点会静默继续，必须前置或后置拦截 | [05 坑 16/18](05-febio-pits.md) · [architecture/sessions-and-results.md](architecture/sessions-and-results.md) |
 | 壳单元类型 `[地基]` | **必须用 `ANS` 壳**，严禁 `EAS` 壳 | 实测 FEBio 4.13 的 `EAS` 壳在重启续算时崩溃（`ANS` 通过 70 节点及 8 组织组合门槛） | [05 坑 21](05-febio-pits.md) · [E-22](explanations/E-22.md) |
-| 续算存档与 `Step` 规则 `[地基]` | 续算须复制校验父档至独立 `attempts/`，**严禁原地覆写父档**；多阶段整算每段均写 `Step` | 原地覆写重试实测 12 次里 11 次“正常结束”却错走到第 70 帧；顶层 `Control` 后跟普通 `Step` 会覆盖顶层 `Control` | [05 坑 24](05-febio-pits.md) · [ADR-49](decisions/ADR-49.md) · [E-23](archive/explanations/E-23.md) |
+| 续算存档与 `Step` 规则 `[地基]` | 续算使用经校验的父档副本，在私有尝试目录执行；多阶段整算每阶段各写 `Step` | 防中断重试走错帧，以及混用顶层 `Control` 与普通 `Step` 时丢掉首阶段 | [会话与结果](architecture/sessions-and-results.md) · [05 坑 24](05-febio-pits.md) · [ADR-49](decisions/ADR-49.md) |
 
 ---
 
@@ -145,7 +145,7 @@
 |---|---|---|---|
 | Ziva 求解设置（实测） | 每帧 `1` 子步、牛顿最多 `5` 次、30 fps、`BackwardEuler`、`Direct`、刚度阻尼 `0.001`、质量阻尼 `0`、碰撞关 | 源码注释写“全质量子步 2”，以场景实测为准；整张脸 AA 子步 2 对 1 差 `0.165 mm`（沉降）/ `0.075 mm`（运动） | [03](03-asset.md) §5 · [E-11](explanations/E-11.md) |
 | Ziva 求解速度（实验室 16 核机） | 整张脸平均每步 **`1.47–1.60 s`**（单步有 `>3 s`）；只留嘴唇每步 **`0.0095 s`** | 纯求解日志；含写文件导出为整张脸 `2.55 s/帧`、只留嘴唇 `1.03 s/帧`（不混用）；Ziva 实际线程数未量 | [02](02-requirements.md) N-07 · [E-15](archive/explanations/E-15.md) |
-| Ziva 实际求解的规模（估算） | 41 块组织按各自 `tetSize` 估约 **`2,143` 点 / `4,452` 四面体**；两层皮肤 **`63,047`** 个顶点 | 按我们的实测规律：软组织约 `0.2–0.3 s/步`；皮肤照 Ziva 分辨率约 `7–8 s/步`（外推）；用粗的计算网格则合计 `1 s` 以内（推算，没有实测） | [E-22](explanations/E-22.md) |
+| Ziva 实际求解的规模（估算） | 41 块组织按各自 `tetSize` 估约 **`2,143` 点 / `4,452` 四面体**；两层皮肤 **`63,047`** 个顶点 | 软组织约 `0.2–0.3 s/步`（推算）；合成皮肤实测下界及适用条件见来源 | [E-22](explanations/E-22.md) |
 | AA 第 36 帧对 Ziva 整张脸（物理层） | **粗格子：平均 `1.88` / 最大 `5.12 mm`**；**细网格：平均 `2.21` / 最大 `7.64 mm`** | 全部 `10,240` 嘴唇顶点；物理尺度未对齐前只报差别不解释原因（[15](15-prototype.md) 为绑定源） | [15](15-prototype.md) · [E-19](13-explanations.md) · [E-20](explanations/E-20.md) |
 | Ziva 整张脸 vs Ziva 只留嘴唇 | 第 36 帧平均 `1.98` / 最大 `7.98 mm`（第 14 帧平均 `1.51` / 最大 `5.09 mm`） | 关掉其余 42 个物体的整体影响（边界条件不同，不代表求解器差异） | [07](07-validation.md) §4 · [E-15](archive/explanations/E-15.md) |
 | 前 14 帧重力下垂（全部顶点平均 / 最大） | Ziva 整张脸 `0.29 / 1.2 mm`；Ziva 只留嘴唇 `1.78 / 5.39 mm`（未停稳）；我方原型细网格 `0.122 / 0.497 mm`（12 kPa，[15](15-prototype.md) 第 3.3 节的表） | Ziva 只留嘴唇第 14 帧仍在下落（相邻帧差 `0.365 mm`），停稳值待 [D17](11-risks-and-questions.md) | [07](07-validation.md) §4 · [11](11-risks-and-questions.md) §4 |
@@ -163,7 +163,7 @@
 | Python / 依赖管理 | 核心 **Python `3.13`**（匹配 Blender 5.2），用 **`uv`** 管理；`asrp_query` 独立包守 **Python `3.9`** 兼容线（仅标准库 + 兼容 NumPy，禁导 `asrp_core`） | `pyproject.toml` · [ADR-53](decisions/ADR-53.md) |
 | Blender / FEBio | **Blender `5.2.x LTS`**（插件 manifest 最低写 `4.2.0`，未在 4.2 实测）；**FEBio `4.13.0`** | [08](08-engineering-standards.md) §2 · `blender_manifest.toml` |
 | 版本号同步位置 | `pyproject.toml`、`blender_manifest.toml`、`src/asrp_core/__init__.py` 三处保持一致（现 `0.0.1`） | [08](08-engineering-standards.md) §8 |
-| 验证门分级 | `--level docs`（~10 s，不跑 `test_lab_facts.py`）→ `--level core`（~3 min）→ `full` 不带参（6 min+，合并前唯一定义）；`--level auto` 仅用于开发过程 | `tools/verify.py` · [08](08-engineering-standards.md) §5 |
+| 验证门分级 | `docs`、`fast`、`merge`（默认）、`release`、`panel`；`auto` 在 `docs` 与 `fast` 中选 | `tools/verify.py` · [08](08-engineering-standards.md) §5 |
 
 ---
 

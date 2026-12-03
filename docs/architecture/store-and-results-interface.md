@@ -4,17 +4,9 @@
 > 关联决策：[ADR-46](../decisions/ADR-46.md)、[ADR-52](../decisions/ADR-52.md)、[ADR-55](../decisions/ADR-55.md)–[ADR-60](../decisions/ADR-60.md)
 > 给谁看：调用命令行、读写版本库/结果/回放/作业文件或接入宿主扩展的工程师。
 
-## 1. 已冻结边界与留待后续的扩展
+## 1. 适用范围
 
-| 领域 | 当前已冻结（变更须版本分派并兼容旧件） | 留待后续扩展 |
-|---|---|---|
-| **场景版本库与编辑** | `asrp-store/1`、`asrp-v1-revision/1`、规范 JSON、SHA-256 定版、相对逻辑路径、实体/表面稳定 ID、历史事件、`asrp-scene-patch/1`（改名、neo-Hookean 三项材料与质量阻尼） | `asrp-scene/2` 导入与未知字段拒收、多对象导入台账、已发布版本的显式回收策略 |
-| **运行前视图** | `asrp-scene-view/1` 结构、坐标约定（几何 mm、Z 向上、世界坐标、0 基原行序）、参考表面指纹算法及按需只读生成契约 | 新场景声明下的扩展视图项（按边查询、多组 landmark、纤维来源项） |
-| **运行与建造** | 带库冷启动 `asrp run <R> <trajectory> --store <S>`、`asrp-run-binding/1`、`asrp-results-required/1` 与既有单组织冷启动兼容 | 独立建造配置与不可变建造记录、多组织/皮肤求解、规则格子建造、可动骨头通道预分配 |
-| **结果与回放** | `asrp-results/1` 清单、`physics`/`final` 双层与不可用原因码、历史运行与 `asrp-playback/1` 只读适配、`asrp-playback/2` 与 PC2 32 字节头 | `asrp-display/3` 任意首帧头、多表面与刚体 `physics` 顶点数组、皮肤/眼周/额肌 `final`、按帧读 `.npy` 命令 |
-| **会话与查询** | 预留 `session_id`/`state_id`/`parent_state_id`/`build_id` 字段（冷启动固定为 `null`，`continuable: false`） | 会话状态树（`subject.kind="state"`）、分叉续算与缓存重放、Python 3.9 独立训练查询包 `asrp_query` |
-| **`.blend` 引用** | 绑定 Scene 的 `asrp-blend-ref/1`（`//…` 相对提示）、`asrp_document_id`、`asrp_first_save_owner`、网格 `asrp_source_row` 与保存禁缓存 | 真实会话 `session_id`/`state_id` 填充、复制 Scene 独立绑定、插件面板排布优化 |
-| **后台作业** | `asrp-job/1` 作业邮箱、`asrp-run-job/1` 绑定、`jobs list` 检索与原文档/Scene 归属领取规则 | 会话态续算作业（非空 `session_id`/`parent_state_id`）与存储布局优化 |
+下列命令与例子用于 T-44 已有的版本库、视图、编辑、结果、回放、作业和原型引用。v1 专用读取由 [T-55](../tasks/T-55.md) 在仍用的工具改读新格式后退役。新场景及会话分别见 [场景与数据](scene-and-data.md) 和 [会话与结果](sessions-and-results.md)。首次交付的外部契约由 [ADR-62](../decisions/ADR-62.md) 管理。
 
 ## 2. 命令行接口与示例
 

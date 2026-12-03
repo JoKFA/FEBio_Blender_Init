@@ -2,7 +2,7 @@
 
 > **Scope:** This page records the delivered prototype (v1, single lip) 12-step pipeline.
 > For the foundation stage (v2) CLI commands, see [architecture/README.md](architecture/README.md);
-> this page will be updated after [T-47](tasks/T-47.md) switches `asrp run`.
+> this page will be updated after [T-55](tasks/T-55.md) switches `asrp run`.
 
 > **English translation.** The Chinese page [16-pipeline.md](16-pipeline.md) is the source; where the two differ, the Chinese page is right. The
 > other documents this page links to are in Chinese.

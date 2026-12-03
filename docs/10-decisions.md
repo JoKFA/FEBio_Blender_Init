@@ -15,14 +15,15 @@
 - **先打稳地基、宿主开放（[ADR-45](decisions/ADR-45.md)）**：先在实验室原本用 Ziva 的方式下替代物理层，核心长期演进不推翻重写；优先 Blender，Maya 保留为可选宿主。
 - **场景版本库（[ADR-46](decisions/ADR-46.md)）**：场景归 `scene` 管理，按规范化清单 SHA-256 定版，`blobs/` 共享大文件；`.blend` 只存 `store_id` + 版本与状态引用；对外发只读**场景视图**；已发布版本首版不自动删除。
 - **建造与网格（[ADR-47](decisions/ADR-47.md)）**：建造配置独立于场景，不可变**建造记录**封存网格、绑定、粘连与编号表；细网格离线生成锁哈希禁运行时调 fTetWild，规则格子可在建造时生成并封存。
-- **骨头预分配与旧嘴唇兼容（[ADR-48](decisions/ADR-48.md)）**：纳入建造的可驱动骨头首段即分配完整通道（首段未动给零位移，不留兼容开关，回归门限 `1e-9 mm`）；两种旧嘴唇共用 `legacy-v1`，改材料不重算旧弹簧。
-- **会话状态树与原子提交（[ADR-49](decisions/ADR-49.md)、[ADR-50](decisions/ADR-50.md)）**：状态与可删 `.dmp` 缓存分目录，每次尝试独立目录禁原地覆写父档，整目录原子发布；`checks` 算判定、`sessions` 执行提交，Ziva 对照独立签收。
+- **骨头预分配与嘴唇基线（[ADR-48](decisions/ADR-48.md)）**：纳入建造的可驱动骨头首段即分配完整通道。迁移期以两种旧嘴唇核对存量弹簧行为，封存坐标迁移门限为 `1e-9 mm`。
+- **最小会话与提交（[ADR-49](decisions/ADR-49.md)、[ADR-50](decisions/ADR-50.md)）**：用父档副本续算，核验后整体发布。清理命令只删续算档，状态摘要和结果保留；缺档续算提示手工重算。Ziva 对照独立签收。
 - **粘连三层表达与候选做法（[ADR-51](decisions/ADR-51.md)）**：场景声明 / 逐点对应 / 后端记录三层贯通，按边独立积分 `k = K·A·w·e`（物理面积）不跨边合并；可变形目标先用仿射外推 + 纯罚线性约束（必写 `<laugon>0</laugon>`），可选后端 QR 合并，逐点模式作裁判。
 - **结果层与训练查询（[ADR-52](decisions/ADR-52.md)、[ADR-53](decisions/ADR-53.md)）**：公开结果层只有 `physics` 与 `final`，按 `(状态, 对象, 表面 ID, 层, 帧)` 读原序坐标；训练查询独立打包为 Python 3.9 可进程内调用的 `asrp_query`（默认静止基底，五输出）。
 - **段界插值（[ADR-54](decisions/ADR-54.md)）**：新会话默认分段线性，旧整段平滑显式保留，样本提交即封存，追加不改写历史。
 - **旧版封装与读取边界（[ADR-55](decisions/ADR-55.md)–[ADR-58](decisions/ADR-58.md)）**：`asrp-scene/1` 按原始字节封装且显示名独立于实体表、编辑限标签/已有材料/阻尼；读已发布版本不重跑导入检查；旧独立包仅播独立预览网格；历史运行读取只证封存文件自洽。
 - **`.blend` 持久化与后台作业归属（[ADR-59](decisions/ADR-59.md)、[ADR-60](decisions/ADR-60.md)）**：`.blend` 只存相对引用与文档/绑定标识且保存禁缓存；后台作业只归属发起文档、路径与 Blender Scene，多条已完成作业待领时不自动领取。
-- **迁移退场、面板延后与命令行验收（[ADR-61](decisions/ADR-61.md)）**：v1 场景与旧运行读取仅用于迁移，[T-47](tasks/T-47.md) 切换后删除；原型面板冻结于标签 `prototype-2026-12-02`，新面板延至全地基与性能优化之后；地基卡不含插件交付，按研究员步骤走命令行验收。
+- **首次交付时确认外部契约（[ADR-62](decisions/ADR-62.md)）**。登记表界定对外边界，首交按实际调用逐项确认。审查流程见 [边界怎么定](08-engineering-standards.md#边界怎么定)。
+- **迁移退场、面板延后与命令行验收（[ADR-61](decisions/ADR-61.md)）**：[T-47](tasks/T-47.md) 验收会话，[T-55](tasks/T-55.md) 改接工具、切换普通运行并退役 v1。地基按研究员步骤走命令行验收，保留内部 Blender 结果查看；新面板延至全地基与性能优化之后。
 
 ### 二、长期工程与物理铁律
 
@@ -39,10 +40,10 @@
 | [ADR-07](decisions/ADR-07.md) / [ADR-16](decisions/ADR-16.md) / [ADR-18](decisions/ADR-18.md) | 场景变换移至本机 Maya 导出时完成；全量静态包导入由 [ADR-46](decisions/ADR-46.md) 承接 |
 | [ADR-09](decisions/ADR-09.md) | PC2 保留为派生回放格式；正式结果层与身份核对以 [ADR-52](decisions/ADR-52.md) 为准 |
 | [ADR-19](decisions/ADR-19.md) | `data/briefing/` 已在 `T-38` 移出仓库，现提交仅剩 `lab_export/`、`preview/`、`tetmesh/` |
-| [ADR-20](decisions/ADR-20.md) / [ADR-32](decisions/ADR-32.md) / [ADR-36](decisions/ADR-36.md) | 嘴唇单组织细网格与 `ours`/`ziva-soft` 规则归入 `legacy-v1` 兼容配置，地基新场景按 [ADR-47](decisions/ADR-47.md)、[ADR-48](decisions/ADR-48.md)、[ADR-51](decisions/ADR-51.md) |
+| [ADR-20](decisions/ADR-20.md) / [ADR-32](decisions/ADR-32.md) / [ADR-36](decisions/ADR-36.md) | `legacy-v1` 用于迁移期嘴唇对照，地基新场景按 [ADR-47](decisions/ADR-47.md)、[ADR-48](decisions/ADR-48.md)、[ADR-51](decisions/ADR-51.md) |
 | [ADR-30](decisions/ADR-30.md) / [ADR-33](decisions/ADR-33.md) | 训练底为静止形状（非沉降帧），接口升级为 `asrp_query`（[ADR-53](decisions/ADR-53.md)）；应变能延至地基后 |
-| [ADR-55](decisions/ADR-55.md) / [ADR-57](decisions/ADR-57.md) / [ADR-58](decisions/ADR-58.md) | 仅服务迁移期；[T-47](tasks/T-47.md) 切换普通 `asrp run` 后连同 v1 读取路径一并移除（[ADR-61](decisions/ADR-61.md)） |
-| [ADR-59](decisions/ADR-59.md) / [ADR-60](decisions/ADR-60.md) | `.blend` 只存引用继续冻结；绑定在原型面板上的界面功能与作业提示不作为后续契约（[ADR-61](decisions/ADR-61.md)） |
+| [ADR-55](decisions/ADR-55.md) / [ADR-57](decisions/ADR-57.md) / [ADR-58](decisions/ADR-58.md) | 仅服务迁移期，随 [T-55](tasks/T-55.md) 的 v1 读取路径退役（[ADR-61](decisions/ADR-61.md)） |
+| [ADR-59](decisions/ADR-59.md) / [ADR-60](decisions/ADR-60.md) | `.blend` 引用是首交候选；原型界面与作业提示随原型保留（[ADR-61](decisions/ADR-61.md)、[ADR-62](decisions/ADR-62.md)） |
 
 ---
 
@@ -69,6 +70,7 @@
 | [ADR-59](decisions/ADR-59.md) | `.blend` 只存相对路径引用与文档/绑定标识，不存权威场景或绝对路径，保存时禁用缓存 | 2026-12-02 |
 | [ADR-60](decisions/ADR-60.md) | 后台运行结果归属发起它的文档、路径与 Blender Scene，多条已完成作业待领时不自动领取 | 2026-12-02 |
 | [ADR-61](decisions/ADR-61.md) | 迁移后删除 v1 读取路径、新面板延后至性能阶段后，地基按研究员步骤走命令行验收 | 2026-12-02 |
+| [ADR-62](decisions/ADR-62.md) | 首次交付时确认外部契约及实际调用者 | 2026-12-03 |
 
 ### 核心工程、物理与验证决策（33 条）
 
