@@ -1,25 +1,26 @@
-"""Which tests the everyday suite runs.
+"""Which tests the everyday run leaves out.
 
-The acceptance tests of the tickets of card T-44 (tests/test_c02_*.py) start hundreds of child processes, the
-solver and Blender. They are not part of the everyday suite. A file of them runs when:
+Two kinds of test are skipped in a plain `pytest` run, each with one line that says how to run it
+(docs/08-engineering-standards.md, section 5; the lists are in tests/tiers.py):
 
-- it is named on the command line (`pytest tests/test_c02_import.py`), which is how a ticket is worked on;
-- the code it guards changed (`tools/verify.py` names it then);
-- `ASRP_C02=1` is set, which runs all of them (before a merge request that touches what they guard).
+- heavy tests: a real lip solve, Blender, the ticket tests of a card. They run when their file is named on the
+  command line, with `ASRP_HEAVY=1` (all of them), or when `tools/verify.py` finds that the code they guard changed;
+- tests bound to the prototype panel. They run when their file is named, or through `tools/verify.py --level panel`.
 
-Otherwise its tests are skipped with one line that says so. What always runs is the acceptance of the card as a
-whole and the tests of the formats other cards depend on, which do not carry this prefix.
+`ASRP_C02=1` still runs every ticket test of card T-44 (tests/test_c02_*.py), heavy or panel.
 """
 
 import os
 from pathlib import Path
 
 import pytest
+import tiers
 
 TICKET_PREFIX = "test_c02_"
-SWITCH = "ASRP_C02"
-REASON = ("a ticket test of T-44: runs when its file is named, when the code it guards changed (tools/verify.py), "
-          "or with ASRP_C02=1")
+HEAVY_REASON = "a heavy test: runs when its file is named, with ASRP_HEAVY=1, or when tools/verify.py sees its code changed"
+PANEL_REASON = ("bound to the prototype panel: runs when its file is named or with tools/verify.py --level panel "
+                "(a heavy run, ASRP_HEAVY=1, does not include it)")
+TESTS = Path(__file__).resolve().parent
 
 
 def named_files(args) -> set[str]:
@@ -27,12 +28,25 @@ def named_files(args) -> set[str]:
     return {Path(str(arg).split("::")[0]).name for arg in args if not str(arg).startswith("-")}
 
 
+def skip_reason(file: str, function: str, named: set[str], env) -> str | None:
+    """Why a test is left out of this run, or None when it runs. `file` is repo-relative with forward slashes."""
+    heavy = file in tiers.HEAVY or f"{file}::{function}" in tiers.HEAVY
+    panel = file in tiers.PANEL
+    name = Path(file).name
+    if not (heavy or panel) or name in named:
+        return None
+    if name.startswith(TICKET_PREFIX) and env.get("ASRP_C02") == "1":
+        return None
+    if panel:
+        return PANEL_REASON
+    return None if env.get("ASRP_HEAVY") == "1" else HEAVY_REASON
+
+
 def pytest_collection_modifyitems(config, items):
-    if os.environ.get(SWITCH) == "1":
-        return
     named = named_files(config.invocation_params.args)
-    skip = pytest.mark.skip(reason=REASON)
     for item in items:
-        name = Path(str(item.fspath)).name
-        if name.startswith(TICKET_PREFIX) and name not in named:
-            item.add_marker(skip)
+        file = "tests/" + Path(str(item.fspath)).resolve().relative_to(TESTS).as_posix()
+        function = getattr(item, "originalname", None) or item.name.split("[")[0]
+        reason = skip_reason(file, function, named, os.environ)
+        if reason:
+            item.add_marker(pytest.mark.skip(reason=reason))

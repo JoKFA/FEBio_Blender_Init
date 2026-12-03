@@ -45,7 +45,7 @@ The last line printed is `run COMPLETE: 51 frames; plausibility PASSED`. The res
 | `uv run asrp run <scene.json> <trajectory.json> [--threads N]` | generate the FEBio model, solve it, run the five plausibility checks (a, b, b2, c, d), write a run folder (generated mode). FEBio uses 4 threads by default; `--threads 1` makes the playback files bit-identical between runs |
 | `uv run asrp run --feb <model.feb>` | stand-in mode: run an existing `.feb` as is, same run folder |
 | `uv run asrp compare <run folder> <Ziva export folder> --out <folder>` | compare a run of ours with a Ziva export folder: a report, heat-map data and Ziva's lips as a playback package. The output holds Ziva's shapes, so `--out` must be outside the repo or under `runs/` |
-| `uv run python tools/verify.py [--level docs\|core\|full\|auto]` | the project check, see "Checks" below; no argument means `full` |
+| `uv run python tools/verify.py [--level docs\|fast\|merge\|release\|panel\|auto]` | the project check, see "Checks" below; no argument means `merge` |
 
 `asrp run` options: `--runs-dir` (default `runs`, an English-only path), `--name`, `--timeout`.
 
@@ -83,15 +83,17 @@ uv run asrp check runs/lab_scene/scene.json
 uv run python tools/verify.py
 ```
 
-With no argument this is the full level, the definition of done before a merge request. Every level starts with `ruff check` and the check that no lab or vendor file is tracked by git (`tools/check_no_lab_files.py`). Three levels, each including the one before (docs/08 section 6):
+With no argument this is the merge level, the definition of done before a merge request. Every level starts with `ruff check` and the check that no lab or vendor file is tracked by git (`tools/check_no_lab_files.py`). Each level has a time limit (docs/08 section 5):
 
-| Level | Adds | When |
-|---|---|---|
-| `--level docs` | the tests about the documents and the gate itself | only documents changed |
-| `--level core` | all unit tests, without the slow real-lip test | code or tests changed |
-| `full` (no argument) | the test suite with `ASRP_SLOW=1` (the real-lip run), `asrp doctor`, Blender's own validation of the add-on manifest, the add-on round trip (`tools/check_blender_addon.py`), the playback check (`tools/check_playback.py`: S1 through real FEBio, loaded with the add-on, Blender's evaluated mesh compared with the FEBio log frame by frame) and the panel check | before a merge request; `blender_addon/` changed |
+| Level | Runs | Limit | When |
+|---|---|---|---|
+| `--level docs` | the tests about the documents and the gate itself | 30 s | only documents changed |
+| `--level fast` | the everyday tests: no solver, no Blender | 1 min | after every change |
+| `merge` (no argument) | `fast`, then the heavy tests that guard what the branch changed, then the Blender smoke if the add-on or the playback bridge changed | 5 min | before a merge request |
+| `--level release` | `fast` with every heavy test (real lip runs, the sealed baselines, the lab facts), `asrp doctor`, and the Blender smoke: Blender's own validation of the add-on manifest, the add-on round trip (`tools/check_blender_addon.py`) and the playback check (`tools/check_playback.py`: S1 through real FEBio, loaded with the add-on, Blender's evaluated mesh compared with the FEBio log frame by frame) | 30 min | when a task card is closed; before anything goes to the lab |
+| `--level panel` | the checks of the prototype panel (`tools/check_panel.py` and the tests bound to it) | none | by hand, when the prototype panel itself is changed |
 
-`--level auto` picks a level from the changed files (`uv run python tools/verify.py --level auto`; each machine's own settings, not part of the repo, can call it after every change). Only `full` sets `ASRP_SLOW=1`. Blender is located like `asrp doctor` does (`ASRP_BLENDER`, PATH, default install).
+`--level auto` picks `docs` or `fast` from what the branch changed against `main` (`uv run python tools/verify.py --level auto`; each machine's own settings, not part of the repo, can call it after every change). Which tests are heavy and which paths each guards is listed in `tests/tiers.py`. Blender is located like `asrp doctor` does (`ASRP_BLENDER`, PATH, default install).
 
 ## Install the Blender add-on
 
