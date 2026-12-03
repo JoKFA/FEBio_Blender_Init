@@ -22,6 +22,7 @@
 - **段界插值（[ADR-54](decisions/ADR-54.md)）**：新会话默认分段线性，旧整段平滑显式保留，样本提交即封存，追加不改写历史。
 - **旧版封装与读取边界（[ADR-55](decisions/ADR-55.md)–[ADR-58](decisions/ADR-58.md)）**：`asrp-scene/1` 按原始字节封装且显示名独立于实体表、编辑限标签/已有材料/阻尼；读已发布版本不重跑导入检查；旧独立包仅播独立预览网格；历史运行读取只证封存文件自洽。
 - **`.blend` 持久化与后台作业归属（[ADR-59](decisions/ADR-59.md)、[ADR-60](decisions/ADR-60.md)）**：`.blend` 只存相对引用与文档/绑定标识且保存禁缓存；后台作业只归属发起文档、路径与 Blender Scene，多条已完成作业待领时不自动领取。
+- **迁移退场、面板延后与命令行验收（[ADR-61](decisions/ADR-61.md)）**：v1 场景与旧运行读取仅用于迁移，[T-47](tasks/T-47.md) 切换后删除；原型面板冻结于标签 `prototype-2026-12-02`，新面板延至全地基与性能优化之后；地基卡不含插件交付，按研究员步骤走命令行验收。
 
 ### 二、长期工程与物理铁律
 
@@ -40,12 +41,14 @@
 | [ADR-19](decisions/ADR-19.md) | `data/briefing/` 已在 `T-38` 移出仓库，现提交仅剩 `lab_export/`、`preview/`、`tetmesh/` |
 | [ADR-20](decisions/ADR-20.md) / [ADR-32](decisions/ADR-32.md) / [ADR-36](decisions/ADR-36.md) | 嘴唇单组织细网格与 `ours`/`ziva-soft` 规则归入 `legacy-v1` 兼容配置，地基新场景按 [ADR-47](decisions/ADR-47.md)、[ADR-48](decisions/ADR-48.md)、[ADR-51](decisions/ADR-51.md) |
 | [ADR-30](decisions/ADR-30.md) / [ADR-33](decisions/ADR-33.md) | 训练底为静止形状（非沉降帧），接口升级为 `asrp_query`（[ADR-53](decisions/ADR-53.md)）；应变能延至地基后 |
+| [ADR-55](decisions/ADR-55.md) / [ADR-57](decisions/ADR-57.md) / [ADR-58](decisions/ADR-58.md) | 仅服务迁移期；[T-47](tasks/T-47.md) 切换普通 `asrp run` 后连同 v1 读取路径一并移除（[ADR-61](decisions/ADR-61.md)） |
+| [ADR-59](decisions/ADR-59.md) / [ADR-60](decisions/ADR-60.md) | `.blend` 只存引用继续冻结；绑定在原型面板上的界面功能与作业提示不作为后续契约（[ADR-61](decisions/ADR-61.md)） |
 
 ---
 
-## 生效决策总索引（49 条，`docs/decisions/`）
+## 生效决策总索引（50 条，`docs/decisions/`）
 
-### 地基架构决策（16 条）
+### 地基架构决策（17 条）
 
 | 编号 | 决策 | 日期 |
 |---|---|---|
@@ -65,6 +68,7 @@
 | [ADR-58](decisions/ADR-58.md) | 历史运行结果读取只证明封存文件彼此自洽，不防整目录重封，也不借当前打开场景补证 | 2026-12-02 |
 | [ADR-59](decisions/ADR-59.md) | `.blend` 只存相对路径引用与文档/绑定标识，不存权威场景或绝对路径，保存时禁用缓存 | 2026-12-02 |
 | [ADR-60](decisions/ADR-60.md) | 后台运行结果归属发起它的文档、路径与 Blender Scene，多条已完成作业待领时不自动领取 | 2026-12-02 |
+| [ADR-61](decisions/ADR-61.md) | 迁移后删除 v1 读取路径、新面板延后至性能阶段后，地基按研究员步骤走命令行验收 | 2026-12-02 |
 
 ### 核心工程、物理与验证决策（33 条）
 
