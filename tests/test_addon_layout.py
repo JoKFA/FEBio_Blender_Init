@@ -8,8 +8,7 @@ class that is itself one), no function or method named draw, execute, invoke or 
 that is not an import, a plain assignment or a def of `register`, `unregister` or a `_private` helper of theirs
 (an `if` or `try` around such statements is fine: the reload idiom of add-ons), and at most 150 lines.
 
-Standard library `ast` only, no Blender, so it belongs to the everyday suite (the comparison of what is registered
-is tests/test_c02_addon_layout.py and needs Blender). The check (`violations`) is shown to work before it is used on
+Standard library `ast` only, no Blender, so it belongs to the everyday suite. The check (`violations`) is shown to work before it is used on
 the real module: samples that must be reported (an operator class put back in each spelling, a draw method, logic at
 module level, 151 lines) and samples that must pass.
 

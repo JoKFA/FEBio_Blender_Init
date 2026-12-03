@@ -24,7 +24,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
 from test_t44_formats import bound_source as bound_source
 from test_t44_formats import run_case as run_case
@@ -154,19 +153,6 @@ def hand_package(folder: Path, layers: int = 2, **overrides) -> Path:
     (folder / "playback.pc2").write_bytes(pc2_bytes(physics))
     # indent=1 on purpose: the evidence covers the raw bytes, not a re-encoding
     (folder / "playback.json").write_bytes(json.dumps(pb, indent=1).encode("utf-8"))
-    return folder
-
-
-def writer_package(folder: Path, tmp: Path, final: bool) -> Path:
-    """A package from the old writer itself: four points, one quad, three frames at 30 fps."""
-    folder.mkdir(parents=True)
-    feb = tmp / "writer_model.feb"  # outside the package: a stand-alone package has no run inputs
-    feb.write_text("<febio_spec/>", encoding="utf-8")
-    verts = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 3.0, 0.0], [0.0, 3.0, 0.0]]
-    frames = np.array([verts] * 3, dtype=float)
-    frames[1:, 2, 2] = [0.5, 1.25]
-    finals = frames + np.array([0.0, 0.0, 4.0]) if final else None
-    playback.write_surface_bundle(folder, verts, [[0, 1, 2, 3]], frames, 30.0, feb, "lips", "lips.obj", finals)
     return folder
 
 
@@ -329,18 +315,6 @@ def test_C02_a_physics_only_package_states_why_final_is_missing(tmp_path):
     assert tree(folder) == before
 
 
-@pytest.mark.parametrize("final", [False, True], ids=["physics_only", "physics_and_final"])
-def test_C02_a_package_from_the_old_writer_is_read(tmp_path, final):
-    folder = writer_package(tmp_path / "pkg", tmp_path, final)
-    before = tree(folder)
-    m = succeeded(inspect(folder, cwd=tmp_path / "work"))
-    exp = expected(folder)
-    assert (exp["T"], exp["V"], exp["fps"]) == (3, 4, 30.0)  # read back with struct and json, not from the product
-    check_bundle_manifest(m, exp, folder)
-    assert [x["available"] for x in m["streams"]] == [True, final]
-    assert tree(folder) == before
-
-
 def test_C02_the_bundle_id_and_the_manifest_survive_moving_the_folder(tmp_path):
     folder = hand_package(tmp_path / "pkg")
     m = succeeded(inspect(folder, cwd=tmp_path / "work"))
@@ -442,23 +416,7 @@ def test_C02_a_cache_holding_a_non_finite_value_is_refused(tmp_path, case):
     assert tree(folder) == before
 
 
-def test_C02_a_cache_with_a_wrong_magic_is_refused(tmp_path):
-    folder = hand_package(tmp_path / "pkg")
-    (folder / "playback.pc2").write_bytes(pc2_bytes(_frames()[0], magic=b"POINTCACHE3\0"))
-    # SPEC does not say whether a foreign magic is 'invalid' or 'unsupported_format'; either names the file
-    refused(inspect(folder, cwd=tmp_path / "work"), {"invalid", "unsupported_format"}, where="playback.pc2")
-
-
 # --- refusals: playback.json --------------------------------------------------------------------------------
-
-
-def test_C02_a_damaged_playback_json_is_refused(tmp_path):
-    folder = hand_package(tmp_path / "pkg")
-    raw = (folder / "playback.json").read_bytes()
-    (folder / "playback.json").write_bytes(raw[: len(raw) // 2])
-    before = tree(folder)
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
-    assert tree(folder) == before
 
 
 @pytest.mark.parametrize("cache", ["playback.pc2", "playback_final.pc2"])
@@ -481,145 +439,6 @@ def test_C02_a_frame_count_that_disagrees_with_the_caches_is_refused(tmp_path):
     refused(inspect(folder, cwd=tmp_path / "work"), "invalid")
 
 
-def test_C02_a_face_index_outside_the_vertices_is_refused(tmp_path):
-    folder = hand_package(tmp_path / "pkg", faces=[[0, 1, 2], [0, 2, 4]])
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
-
-
-@pytest.mark.parametrize("where", ["parent", "absolute"])
-def test_C02_a_cache_path_outside_the_package_is_refused(tmp_path, where):
-    outside = tmp_path / "outside.pc2"
-    outside.write_bytes(pc2_bytes(_frames()[1]))  # a valid cache, so only the bounds check can refuse it
-    target = "../outside.pc2" if where == "parent" else outside.as_posix()
-    folder = hand_package(tmp_path / "pkg", versions={"physics": "playback.pc2", "final": target})
-    before = tree(tmp_path)
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
-    after = tree(tmp_path)
-    after.pop("work", None)
-    assert after == before
-
-
-@pytest.mark.parametrize("field", ["fps", "vertex"])
-def test_C02_a_number_too_large_for_a_float_is_invalid_not_a_crash(tmp_path, field):
-    # review finding: 10**400 is valid JSON (an integer) but no binary64 holds it; float() raises OverflowError.
-    # It must come back as the error object, not a traceback.
-    huge = 10**400
-    if field == "fps":
-        folder = hand_package(tmp_path / "pkg", fps=huge)
-    else:
-        vertices = [list(r) for r in REST]
-        vertices[1][0] = huge
-        folder = hand_package(tmp_path / "pkg", vertices=vertices)
-    assert str(huge) in (folder / "playback.json").read_text(encoding="utf-8")  # the literal really is in the file
-    before = tree(folder)
-    proc = inspect(folder, cwd=tmp_path / "work")
-    assert "Traceback" not in proc.stderr, said(proc)
-    refused(proc, "invalid", where="playback.json")
-    assert tree(folder) == before
-
-
-# Windows names that do not mean what they say: an 8.3 short-name form, which can alias another file, and reserved
-# device names in the forms ntpath.isreserved knows (case, extension, trailing dot or space). They are checked here
-# against the standard library so the list cannot hold a name that is not actually reserved or short.
-SHORT_NAMES = ["PLAYBA~1.PC2", "sub/PLAYBA~2/playback_final.pc2"]
-DEVICE_NAMES = ["COM1.pc2", "con.pc2", "NUL", "aux.PC2", "sub/lpt1.pc2", "CON .pc2"]
-
-
-def test_C02_the_windows_name_lists_are_what_they_claim():
-    import ntpath
-    import re
-    for name in DEVICE_NAMES:
-        assert any(ntpath.isreserved(part) for part in name.split("/")), name
-    for name in SHORT_NAMES:
-        assert any(re.search(r"~\d", part) for part in name.split("/")), name
-
-
-@pytest.mark.parametrize("name", SHORT_NAMES + DEVICE_NAMES)
-def test_C02_a_cache_name_that_is_a_short_name_or_a_device_is_refused(tmp_path, name):
-    # review finding: cache names follow the same path rules as scene references (SPEC 5.2 last paragraph, section 1).
-    # The file is not created (a device name cannot be, and a short name might alias the real cache).
-    folder = hand_package(tmp_path / "pkg", versions={"physics": "playback.pc2", "final": name})
-    before = tree(tmp_path)
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
-    after = tree(tmp_path)
-    after.pop("work", None)
-    assert after == before
-
-
-def test_C02_timeline_fps_is_a_float_even_when_playback_json_holds_an_integer(tmp_path):
-    # coordinator ruling: timeline.fps is always a float. C tells 30 from 30.0 (SPEC section 8: "canonical 1 differs
-    # from 1.0"), so a reader that kept the integer would publish a different H for the same package.
-    folder = hand_package(tmp_path / "pkg", fps=30)
-    assert '"fps": 30,' in (folder / "playback.json").read_text(encoding="utf-8")  # an integer in the source
-    before = tree(folder)
-    proc = inspect(folder, cwd=tmp_path / "work")
-    m = succeeded(proc)
-    marked = json.loads(proc.stdout, parse_int=lambda s: ("int", s), parse_float=lambda s: ("float", s))
-    kind, text = marked["timeline"]["fps"]
-    assert kind == "float" and float(text) == 30.0, marked["timeline"]["fps"]  # the stdout bytes hold a float
-    exp = expected(folder)
-    exp["fps"] = 30.0
-    check_bundle_manifest(m, exp, folder)
-
-    as_float = json.loads(json.dumps(m))
-    as_float["timeline"]["fps"] = 30.0
-    as_int = json.loads(json.dumps(m))
-    as_int["timeline"]["fps"] = 30
-    h_float, h_int = sha(canonical(as_float)), sha(canonical(as_int))
-    assert h_float != h_int
-    assert succeeded(inspect(folder, "--expect-sha256", h_float, cwd=tmp_path / "work")) == m
-    refused(inspect(folder, "--expect-sha256", h_int, cwd=tmp_path / "work"), "digest_mismatch")
-    assert tree(folder) == before
-
-
-@pytest.mark.parametrize("face", [[0, 1, 1, 2], [0, 1, 2, 1]], ids=["repeat_adjacent", "repeat_apart"])
-def test_C02_a_rest_face_that_names_one_vertex_twice_is_invalid(tmp_path, face):
-    # SPEC section 4: every face has at least three different vertices; a repeated corner is not a polygon
-    folder = hand_package(tmp_path / "pkg", faces=[face, [0, 2, 3]])
-    before = tree(folder)
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
-    assert tree(folder) == before
-
-
-@pytest.mark.parametrize("name", ["playback_final.pc2.", "playback_final.pc2 ", "sub./playback_final.pc2",
-                                  "sub /playback_final.pc2"])
-def test_C02_a_cache_name_with_a_segment_ending_in_a_dot_or_space_is_refused(tmp_path, name):
-    # Windows strips a trailing dot or space from each segment, so these names open playback_final.pc2 or
-    # sub/playback_final.pc2, which exist and are well-formed here: only a name rule can refuse them.
-    # Stripped of the trailing dot or space, no segment is a device name. (ntpath.isreserved itself also calls a
-    # segment ending in a dot or space reserved, so a device check built on it refuses these names as well.)
-    import ntpath
-    assert not any(ntpath.isreserved(part.rstrip(". ")) for part in name.split("/"))
-    assert "~" not in name and ":" not in name and "\\" not in name and ".." not in name.split("/")
-    folder = hand_package(tmp_path / "pkg", versions={"physics": "playback.pc2", "final": name})
-    (folder / "sub").mkdir()
-    shutil.copyfile(folder / "playback_final.pc2", folder / "sub" / "playback_final.pc2")
-    before = tree(tmp_path)
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
-    after = tree(tmp_path)
-    after.pop("work", None)
-    assert after == before
-
-
-def test_C02_cache_and_versions_physics_must_name_the_same_file(tmp_path):
-    # "cache" is always the physics version (playback.py docstring); here versions swaps the two layers.
-    # Both files exist and are valid PC2s of the right shape, so nothing else refuses the package.
-    folder = hand_package(tmp_path / "pkg", versions={"physics": "playback_final.pc2", "final": "playback.pc2"})
-    pb = json.loads((folder / "playback.json").read_text(encoding="utf-8"))
-    assert pb["cache"] == "playback.pc2" != pb["versions"]["physics"]
-    for name in ("playback.pc2", "playback_final.pc2"):
-        head = read_pc2(folder / name)
-        assert (head["points"], head["samples"], head["start"], head["rate"]) == (4, 2, 0.0, 1.0)
-    before = tree(folder)
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="playback.json")
-    assert tree(folder) == before
-
-
-def test_C02_an_unknown_playback_format_is_unsupported(tmp_path):
-    folder = hand_package(tmp_path / "pkg", format="asrp-playback/9")
-    refused(inspect(folder, cwd=tmp_path / "work"), "unsupported_format", where="playback.json")
-
-
 def test_C02_a_bare_pc2_without_playback_json_is_refused(tmp_path):
     folder = tmp_path / "bare"
     folder.mkdir()
@@ -634,120 +453,8 @@ def test_C02_a_bare_pc2_without_playback_json_is_refused(tmp_path):
 # --- what is not a stand-alone package ----------------------------------------------------------------------
 
 
-def _reference_content():
-    verts = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 3.0, 0.0], [0.0, 3.0, 0.0]]
-    frames = np.array([verts] * 3, dtype=float)
-    frames[1:, 2, 2] = [0.5, 1.25]
-    return verts, [[0, 1, 2], [0, 2, 3]], frames, frames + np.array([0.0, 0.0, 4.0])
-
-
-def test_C02_an_external_reference_package_is_unsupported_not_a_bundle(tmp_path):
-    # Coordinator ruling on open point 5. What marks such a package: `write_reference_bundle` always writes a
-    # top-level "topology" key (topology_note is a required argument; its one caller, ziva_compare.write_ziva_package,
-    # passes TOPOLOGY_NOTE), and neither `write_surface_bundle` nor `write_bundle` ever writes that key.
-    # source["kind"] is the caller's free choice, so it is not relied on here: the source below has only "feb".
-    folder = tmp_path / "ziva_like"
-    folder.mkdir()
-    verts, faces, frames, finals = _reference_content()
-    playback.write_reference_bundle(folder, verts, faces, frames, 30.0, {"feb": "ziva_x"}, "fixed topology note",
-                                    final_frames=finals)
-    assert "topology" in json.loads((folder / "playback.json").read_text(encoding="utf-8"))
-    before = tree(folder)
-    err = refused(inspect(folder, cwd=tmp_path / "work"), "unsupported_format")
-    assert "reference" in err["message"].lower(), err  # says it is an external reference package
-    assert tree(folder) == before
-
-
-def test_C02_the_same_content_from_the_surface_writer_is_still_a_bundle(tmp_path):
-    # guard for the rule above: same vertices, faces, frames and layers, written by the run writer, no "topology"
-    folder = tmp_path / "ours"
-    folder.mkdir()
-    feb = tmp_path / "ziva_x"
-    feb.write_text("<febio_spec/>", encoding="utf-8")
-    verts, faces, frames, finals = _reference_content()
-    playback.write_surface_bundle(folder, verts, faces, frames, 30.0, feb, "ziva", "lips.obj", finals)
-    assert "topology" not in json.loads((folder / "playback.json").read_text(encoding="utf-8"))
-    m = succeeded(inspect(folder, cwd=tmp_path / "work"))
-    check_bundle_manifest(m, expected(folder), folder)
-
-
-def test_C02_an_explicit_results_json_that_does_not_exist_is_missing(tmp_path):
-    folder = hand_package(tmp_path / "pkg")
-    refused(inspect(folder / "results.json", cwd=tmp_path / "work"), "missing", where="results.json")
-    assert not (folder / "results.json").exists()
-
-
-@pytest.mark.parametrize("content", [b"{not json", b"{}", b'{"format":"asrp-results/1"}'],
-                         ids=["broken", "empty_object", "format_only"])
-def test_C02_a_damaged_results_json_beside_a_package_is_not_read_as_a_package(tmp_path, content):
-    folder = hand_package(tmp_path / "pkg")
-    (folder / "results.json").write_bytes(content)
-    before = tree(folder)
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="results.json")  # strict read, no fall-back
-    assert tree(folder) == before
-
-
-def test_C02_a_results_manifest_with_an_overflowing_integer_is_refused(tmp_path, run_case):
-    """Ruling 92: change only one integer in a published manifest with verified evidence."""
-    folder = tmp_path / "run"
-    shutil.copytree(run_case.run, folder)
-    path = folder / "results.json"
-    work = tmp_path / "work"
-    manifest = succeeded(inspect(path, cwd=work))
-    assert canonical(manifest) == canonical(run_case.published)
-    manifest["timeline"]["absolute_frames"][1] = 10**400
-    path.write_bytes(canonical(manifest))
-
-    before = tree(tmp_path)
-    refused(inspect(path, cwd=work), "invalid", where="results.json")
-    assert tree(tmp_path) == before
-
-
 def test_C02_a_results_json_of_an_unknown_format_is_unsupported(tmp_path):
     folder = hand_package(tmp_path / "pkg")
     (folder / "results.json").write_bytes(canonical({"format": "asrp-results/99"}))
     refused(inspect(folder, cwd=tmp_path / "work"), "unsupported_format", where="results.json")
 
-
-def test_C02_a_results_required_marker_without_results_json_is_missing(tmp_path):
-    folder = hand_package(tmp_path / "pkg")
-    (folder / "results-required.json").write_bytes(canonical({"format": "asrp-results-required/1"}))
-    before = tree(folder)
-    refused(inspect(folder, cwd=tmp_path / "work"), "missing")  # 5.1: not yet published / missing, never a bundle
-    assert tree(folder) == before
-
-
-@pytest.mark.parametrize("content", [b"{oops", b'{"format":"asrp-results-required/7"}'], ids=["broken", "wrong_format"])
-def test_C02_a_damaged_results_required_marker_is_invalid(tmp_path, content):
-    folder = hand_package(tmp_path / "pkg")
-    (folder / "results-required.json").write_bytes(content)
-    refused(inspect(folder, cwd=tmp_path / "work"), "invalid", where="results-required.json")
-
-
-@pytest.mark.parametrize("record", ["provenance.json", "run_report.json"])
-def test_C02_a_partial_run_record_beside_a_package_is_not_a_package(tmp_path, record):
-    # 5.2: run records are looked at before a stand-alone /1 package; a partial one is reported, not downgraded.
-    # Which code belongs to the legacy-run reader (another ticket); this ticket owns only "not a package".
-    folder = hand_package(tmp_path / "pkg")
-    (folder / record).write_bytes(canonical({"status": "complete"}))
-    before = tree(folder)
-    refused(inspect(folder, cwd=tmp_path / "work"), ERROR_CODES - {"usage"})
-    assert tree(folder) == before
-
-
-def test_C02_a_run_report_without_provenance_is_reported_at_a_file_that_exists(tmp_path):
-    # review finding: the error must point at something present in the folder, not at the absent provenance.json
-    folder = hand_package(tmp_path / "pkg")
-    (folder / "run_report.json").write_bytes(canonical({"status": "complete"}))
-    err = refused(inspect(folder, cwd=tmp_path / "work"), ERROR_CODES - {"usage"})
-    at = err["at"]
-    assert isinstance(at, str) and at, err
-    named = Path(at) if Path(at).is_absolute() else folder / at
-    assert named.is_file(), f"`at` names {at!r}, which is not a file in the folder: {err}"
-    assert named.resolve().parent == folder.resolve()
-
-
-def test_C02_inspect_without_a_target_is_a_usage_error(tmp_path):
-    proc = subprocess.run([sys.executable, "-m", "asrp_core.cli", "results", "inspect"], cwd=tmp_path,
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-    refused(proc, "usage", exit_code=2)

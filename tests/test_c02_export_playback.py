@@ -33,12 +33,10 @@ import copy
 import dataclasses
 import hashlib
 import json
-import os
 import shutil
 import struct
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import cube_scene as cs
@@ -423,13 +421,6 @@ def two_layer_run(tmp_path_factory):
     return make_run(tmp_path_factory.mktemp("run2"), landmarks=True)
 
 
-@pytest.fixture(scope="module")
-def physics_only_run(tmp_path_factory):
-    if not HAVE_FEBIO:
-        pytest.skip("FEBio not installed")
-    return make_run(tmp_path_factory.mktemp("run1"), landmarks=False)
-
-
 def copy_run(run_dir: Path, where: Path) -> Path:
     shutil.copytree(run_dir, where)
     return where
@@ -490,26 +481,6 @@ def hand_results(run_dir: Path, cwd: Path, edit=None) -> Path:
     path = run_dir / "results.json"
     path.write_bytes(canonical(resign(manifest, run_dir)))
     return path
-
-
-def stream_of(manifest: dict, object_id: str, layer: str) -> dict:
-    (stream,) = [s for s in manifest["streams"] if (s["object_id"], s["layer"]) == (object_id, layer)]
-    return stream
-
-
-def ltree(root: Path) -> dict:
-    """Every entry under root without following links: a link or junction is recorded by its target, a regular file
-    by its bytes, a folder by its own entries."""
-    out = {}
-    for entry in sorted(os.scandir(root), key=lambda e: e.name):
-        path = Path(entry.path)
-        if os.path.islink(path) or os.path.isjunction(path):
-            out[entry.name] = ("link", os.readlink(path))
-        elif entry.is_dir(follow_symlinks=False):
-            out[entry.name] = ("dir", ltree(path))
-        else:
-            out[entry.name] = ("file", path.read_bytes())
-    return out
 
 
 # --- the helpers themselves ---------------------------------------------------------------------------------
@@ -594,24 +565,6 @@ def test_C02_two_packages_that_look_alike_are_told_apart_by_the_receipt(tmp_path
     assert not (tmp_path / "Dx").exists() and tree(bad) == before
 
 
-@pytest.mark.parametrize("head", [{"start": 1.0}, {"rate": 2.0}], ids=["start_1", "rate_2"])
-def test_C02_a_package_cache_with_a_wrong_start_or_rate_is_not_exported(tmp_path, head):
-    src = hand_package(tmp_path / "pkg", **head)
-    before = tree(src)
-    refused(export(src, BUNDLE_O, BUNDLE_F, "physics", tmp_path / "D", cwd=tmp_path / "work"), "invalid",
-            mentions=["playback.pc2"])
-    assert not (tmp_path / "D").exists() and tree(src) == before
-
-
-@pytest.mark.parametrize("o, f", [(BUNDLE_O, TISSUE_SURFACE), (TISSUE, TISSUE_SURFACE), (TISSUE, BUNDLE_F)],
-                         ids=["foreign_surface", "scene_ids_on_a_package", "foreign_object"])
-def test_C02_a_package_refuses_a_selection_outside_its_own_domain(tmp_path, o, f):
-    src = hand_package(tmp_path / "pkg")
-    before = tree(src)
-    refused(export(src, o, f, "physics", tmp_path / "D", cwd=tmp_path / "work"), {"selection_mismatch", "missing"})
-    assert not (tmp_path / "D").exists() and tree(src) == before
-
-
 # --- an old run ---------------------------------------------------------------------------------------------
 
 
@@ -655,22 +608,6 @@ def test_C02_an_old_run_with_the_ticket_values_reads_back_z_0_2_5(two_layer_run,
 
 
 @needs_febio
-def test_C02_a_results_json_given_by_path_exports_the_same_receipt(two_layer_run, tmp_path):
-    src = copy_run(two_layer_run, tmp_path / "run")
-    exp = expected_from_run(src, "final")
-    _, rec_dir = check_export(export(src, TISSUE, TISSUE_SURFACE, "final", tmp_path / "Ddir", cwd=tmp_path / "work"),
-                              tmp_path / "Ddir", exp)
-    results = src / "results.json"
-    if not results.exists():  # an old run: publish its manifest as a formal file (physical files are C)
-        results.write_bytes(canonical(inspect_manifest(src, tmp_path / "work")))
-    before = tree(src)
-    _, rec_file = check_export(export(results, TISSUE, TISSUE_SURFACE, "final", tmp_path / "Dfile",
-                                      cwd=tmp_path / "work"), tmp_path / "Dfile", exp)
-    assert rec_file == rec_dir and rec_file["results_sha256"] == sha(results.read_bytes())
-    assert tree(src) == before
-
-
-@needs_febio
 @pytest.mark.parametrize("o, f, layer", [
     (SKULL, TISSUE_SURFACE, "physics"),          # a surface of another object
     (TISSUE, SKULL_SURFACE, "final"),            # the tissue with a bone's surface
@@ -711,31 +648,6 @@ def test_C02_a_layer_name_outside_physics_and_final_is_refused(two_layer_run, tm
 
 
 @needs_febio
-@pytest.mark.parametrize("o, f", [(SKULL, SKULL_SURFACE), (PLATE, PLATE_SURFACE)], ids=["skull", "plate"])
-@pytest.mark.parametrize("layer", ["physics", "final"])
-def test_C02_a_bone_has_no_vertex_stream_layer_unavailable(two_layer_run, tmp_path, o, f, layer):
-    # SPEC 5.2: a bone's physics is legacy_no_vertex_array, its final no_display_postprocess; its rigid_track is
-    # not a vertex stream, and the tissue's stream must not be handed out in its place
-    src = copy_run(two_layer_run, tmp_path / "run")
-    before = tree(src)
-    refused(export(src, o, f, layer, tmp_path / "D", cwd=tmp_path / "work"), "layer_unavailable",
-            mentions=[o, layer])
-    assert not (tmp_path / "D").exists() and tree(src) == before
-
-
-@needs_febio
-def test_C02_final_of_a_run_without_a_landmark_layer_is_layer_unavailable(physics_only_run, tmp_path):
-    src = copy_run(physics_only_run, tmp_path / "run")
-    before = tree(src)
-    refused(export(src, TISSUE, TISSUE_SURFACE, "final", tmp_path / "D", cwd=tmp_path / "work"),
-            "layer_unavailable", mentions=["final"])
-    assert not (tmp_path / "D").exists() and tree(src) == before
-    _, rec = check_export(export(src, TISSUE, TISSUE_SURFACE, "physics", tmp_path / "D", cwd=tmp_path / "work"),
-                          tmp_path / "D", expected_from_run(src, "physics"))  # guard: physics still exports
-    check_against_manifest(rec, src, tmp_path / "work")
-
-
-@needs_febio
 def test_C02_expect_sha256_gates_the_export(two_layer_run, tmp_path):
     src = copy_run(two_layer_run, tmp_path / "run")
     before = tree(src)
@@ -773,62 +685,6 @@ def test_C02_one_changed_byte_in_a_source_stream_stops_the_export(two_layer_run,
 
 
 @needs_febio
-@pytest.mark.parametrize("head", [{"start": 1.0}, {"rate": 2.0}], ids=["start_1", "rate_2"])
-def test_C02_an_old_run_cache_with_a_wrong_start_or_rate_is_not_exported(two_layer_run, tmp_path, head):
-    src = copy_run(two_layer_run, tmp_path / "run")
-    as_old_run(src)
-    arr = layer_array(src, "physics")
-    (src / "playback.pc2").write_bytes(pc2_bytes(arr.tolist(), **head))
-    reseal(src)  # only the header is wrong
-    before = tree(src)
-    refused(export(src, TISSUE, TISSUE_SURFACE, "physics", tmp_path / "D", cwd=tmp_path / "work"), "invalid",
-            mentions=["playback.pc2"])
-    assert not (tmp_path / "D").exists() and tree(src) == before
-
-
-@needs_febio
-@pytest.mark.parametrize("case", ["layers_swapped", "frames_swapped"])
-def test_C02_an_old_run_with_streams_moved_is_refused_unless_resealed_and_then_told_apart(two_layer_run, tmp_path,
-                                                                                          case):
-    # ticket 008 check 3, on a run: the moved bytes keep every shape and point count
-    good = copy_run(two_layer_run, tmp_path / "good")
-    exp_good = expected_from_run(good, "physics")
-    _, rec_good = check_export(export(good, TISSUE, TISSUE_SURFACE, "physics", tmp_path / "D0", cwd=tmp_path / "work"),
-                               tmp_path / "D0", exp_good)
-    h_good = rec_good["results_sha256"]
-
-    def move(run_dir: Path):
-        as_old_run(run_dir)
-        p, f = layer_array(run_dir, "physics"), layer_array(run_dir, "final")
-        if case == "layers_swapped":
-            set_layer(run_dir, "physics", f)
-            set_layer(run_dir, "final", p)
-        else:
-            set_layer(run_dir, "physics", p[[1, 0, *range(2, p.shape[0])]])
-
-    stale = copy_run(two_layer_run, tmp_path / "stale")
-    move(stale)  # provenance still names the old digests
-    before = tree(stale)
-    refused(export(stale, TISSUE, TISSUE_SURFACE, "physics", tmp_path / "D1", cwd=tmp_path / "work"),
-            {"digest_mismatch", "invalid"})
-    assert not (tmp_path / "D1").exists() and tree(stale) == before
-
-    resealed = copy_run(two_layer_run, tmp_path / "resealed")
-    move(resealed)
-    reseal(resealed)  # self-consistent but not the run the host selected
-    proc = export(resealed, TISSUE, TISSUE_SURFACE, "physics", tmp_path / "D2", cwd=tmp_path / "work")
-    if proc.returncode == 0:  # if exported at all, the receipt must show it is other bytes
-        _, rec = check_export(proc, tmp_path / "D2", expected_from_run(resealed, "physics"))
-        assert rec["source_array_sha256"] != exp_good["receipt"]["source_array_sha256"]
-        assert rec["results_sha256"] != h_good
-    else:
-        refused_any(proc)
-    refused(export(resealed, TISSUE, TISSUE_SURFACE, "physics", tmp_path / "D3", "--expect-sha256", h_good,
-                   cwd=tmp_path / "work"), {"digest_mismatch", "invalid"})
-    assert not (tmp_path / "D3").exists()
-
-
-@needs_febio
 def test_C02_a_value_beyond_float32_is_refused_not_written_as_infinity(two_layer_run, tmp_path):
     src = copy_run(two_layer_run, tmp_path / "run")
     as_old_run(src)
@@ -847,92 +703,6 @@ def test_C02_a_value_beyond_float32_is_refused_not_written_as_infinity(two_layer
     refused_any(export(src, TISSUE, TISSUE_SURFACE, "final", out_parent / "D", cwd=tmp_path / "work"))
     assert tree(out_parent) == {}  # neither D nor a half-written staging folder
     assert tree(src) == before
-
-
-@needs_febio
-@pytest.mark.parametrize("case", ["frames_not_contiguous", "seconds_not_even"])
-def test_C02_a_timeline_one_pc2_cannot_carry_is_refused(two_layer_run, tmp_path, case):
-    # SPEC 6: the export needs contiguous absolute frames and evenly spaced seconds; it never fills or shifts.
-    # An old run always has [0..T-1], so the case is a hand-written results.json with that one change. No File
-    # digest depends on the timeline, so `resign` rewrites nothing; only the results H itself changes, and no file
-    # records it.
-    work = tmp_path / "work"
-    control = copy_run(two_layer_run, tmp_path / "control")
-    results = hand_results(control, work)  # control: the same hand-written results without the change
-    _, rec = check_export(export(results, TISSUE, TISSUE_SURFACE, "physics", tmp_path / "D0", cwd=work),
-                          tmp_path / "D0", expected_from_run(control, "physics"))
-    assert rec["results_sha256"] == sha(results.read_bytes())  # the export read this file, not a fallback
-
-    def change(m, _run_dir):
-        tl = m["timeline"]
-        t = len(tl["absolute_frames"])
-        assert tl["absolute_frames"] == list(range(t)) and t >= 3  # SET-UP: an old run's [0..T-1]
-        if case == "frames_not_contiguous":
-            tl["absolute_frames"] = [0, *range(2, t + 1)]  # one gap; still strictly increasing, same length
-        else:
-            tl["seconds"] = [*tl["seconds"][:-1], tl["seconds"][-1] + 0.25 / tl["fps"]]  # last step 1.25/fps
-
-    src = copy_run(two_layer_run, tmp_path / "run")
-    results = hand_results(src, work, change)
-    out_parent = tmp_path / "out"
-    out_parent.mkdir()
-    before = tree(src)
-    err = refused(export(results, TISSUE, TISSUE_SURFACE, "physics", out_parent / "D", cwd=work), "invalid")
-    assert "timeline" in str(err["at"]), err  # the refusal is about the timeline, not some other damage
-    assert tree(out_parent) == {} and tree(src) == before
-
-
-def _first_row_1(m, _run_dir):
-    # only results.json changes: no File digest depends on first_row
-    stream_of(m, TISSUE, "physics")["first_row"] = 1
-
-
-def _more_rows_than_the_timeline(m, run_dir):
-    # The physics array gains one row (the last frame moved 1 mm in z), its cache is the float32 of the new array,
-    # its header and the stream state the new shape, and provenance is resealed; the timeline keeps T frames.
-    # Digests rewritten (by reseal and `resign`): physics/display.npy, physics/display.json, playback.pc2,
-    # provenance.json, the stream's header and array Files and the subject id.
-    arr = layer_array(run_dir, "physics")
-    longer = np.concatenate([arr, arr[-1:] + np.array([0.0, 0.0, 1.0])])
-    set_layer(run_dir, "physics", longer)
-    head_path = run_dir / "physics" / "display.json"
-    head = json.loads(head_path.read_text(encoding="utf-8"))
-    head["shape"] = list(longer.shape)
-    head_path.write_text(json.dumps(head, indent=1), encoding="utf-8", newline="\n")
-    reseal(run_dir)
-    stream_of(m, TISSUE, "physics")["shape"] = list(longer.shape)
-    assert longer.shape[0] == len(m["timeline"]["absolute_frames"]) + 1
-
-
-@needs_febio
-@pytest.mark.parametrize("edit", [_first_row_1, _more_rows_than_the_timeline], ids=["first_row_1", "more_rows"])
-def test_C02_a_stream_not_starting_at_row_0_or_longer_than_the_timeline_is_invalid(two_layer_run, tmp_path, edit):
-    # ruling 50: never rows 0..T-1 under a receipt that says otherwise; `invalid`, nothing written
-    work = tmp_path / "work"
-    control = copy_run(two_layer_run, tmp_path / "control")
-    results = hand_results(control, work)  # control: the same hand-written results without the change
-    check_export(export(results, TISSUE, TISSUE_SURFACE, "physics", tmp_path / "D0", cwd=work), tmp_path / "D0",
-                 expected_from_run(control, "physics"))
-    src = copy_run(two_layer_run, tmp_path / "run")
-    results = hand_results(src, work, edit)
-    out_parent = tmp_path / "out"
-    out_parent.mkdir()
-    before = tree(src)
-    err = refused(export(results, TISSUE, TISSUE_SURFACE, "physics", out_parent / "D", cwd=work), "invalid")
-    assert any(k in str(err["at"]) for k in ("streams", "display")), err  # about the stream, its header or array
-    assert tree(out_parent) == {} and tree(src) == before
-
-
-@needs_febio
-def test_C02_hand_written_results_helper_rewrites_exactly_the_recorded_digests(two_layer_run, tmp_path):
-    src = copy_run(two_layer_run, tmp_path / "run")
-    m = copy.deepcopy(inspect_manifest(src, tmp_path / "work"))
-    assert resign(copy.deepcopy(m), src) == m  # the untouched run: every recomputed digest equals the reader's
-    raw = bytearray((src / "physics" / "display.npy").read_bytes())
-    raw[-1] ^= 0x01
-    (src / "physics" / "display.npy").write_bytes(bytes(raw))
-    changed = resign(copy.deepcopy(m), src)
-    assert changed != m and stream_of(changed, TISSUE, "physics")["array"]["sha256"] == sha(bytes(raw))
 
 
 # --- the output folder --------------------------------------------------------------------------------------
@@ -972,256 +742,5 @@ def test_C02_a_folder_holding_another_stream_is_a_conflict_and_left_alone(tmp_pa
     assert tree(out_dir) == files
 
 
-def _only(name):
-    def make(out_dir: Path):
-        (out_dir / ("playback.pc2" if name == "playback.json" else "playback.json")).unlink()
-    return make
-
-
-def _extra_file(out_dir: Path):
-    (out_dir / "notes.txt").write_bytes(b"mine")
-
-
-def _flip_cache_byte(out_dir: Path):
-    raw = bytearray((out_dir / "playback.pc2").read_bytes())
-    raw[-1] ^= 0x01
-    (out_dir / "playback.pc2").write_bytes(bytes(raw))
-
-
-def _flip_receipt_byte(out_dir: Path):
-    raw = (out_dir / "playback.json").read_bytes()
-    assert raw.count(b"bundle.surface") == 1
-    (out_dir / "playback.json").write_bytes(raw.replace(b"bundle.surface", b"bundle.surfacf"))
-
-
-def _cache_of_other_layer(out_dir: Path):
-    # same header, same length: the physics values under the final receipt
-    physics, _ = hand_frames()
-    (out_dir / "playback.pc2").write_bytes(pc2_bytes(physics))
-
-
-@pytest.mark.parametrize("spoil", [_only("playback.json"), _only("playback.pc2"), _extra_file],
-                         ids=["only_receipt", "only_cache", "extra_file"])
-def test_C02_a_folder_with_partial_or_extra_files_is_a_conflict_and_left_alone(tmp_path, spoil):
-    src = hand_package(tmp_path / "pkg")
-    out_dir = tmp_path / "D"
-    check_export(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), out_dir,
-                 expected_from_bundle(src, "final"))
-    spoil(out_dir)
-    files = tree(out_dir)
-    refused(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), "conflict")
-    assert tree(out_dir) == files
-
-
-@pytest.mark.parametrize("spoil", [_flip_cache_byte, _flip_receipt_byte, _cache_of_other_layer],
-                         ids=["cache_byte", "receipt_byte", "cache_of_other_layer"])
-def test_C02_an_existing_export_with_changed_bytes_is_an_error_not_replaced(tmp_path, spoil):
-    src = hand_package(tmp_path / "pkg")
-    out_dir = tmp_path / "D"
-    check_export(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), out_dir,
-                 expected_from_bundle(src, "final"))
-    spoil(out_dir)
-    files = tree(out_dir)
-    refused(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), {"conflict", "digest_mismatch"})
-    assert tree(out_dir) == files  # the damaged export is reported, never silently rewritten
-
-
-@pytest.mark.parametrize("kind", ["empty_folder", "a_file"])
-def test_C02_an_out_path_that_exists_but_is_no_export_is_refused(tmp_path, kind):
-    src = hand_package(tmp_path / "pkg")
-    out_dir = tmp_path / "D"
-    if kind == "empty_folder":
-        out_dir.mkdir()  # SPEC 6: D must not exist, or hold exactly this export
-    else:
-        out_dir.write_bytes(b"not a folder")
-    before = tree(out_dir)
-    refused(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), {"conflict", "io"})
-    assert tree(out_dir) == before
-
-
-def test_C02_concurrent_identical_requests_end_with_one_complete_export(tmp_path):
-    src = hand_package(tmp_path / "pkg")
-    parent = tmp_path / "out"
-    parent.mkdir()
-    out_dir = parent / "D"
-    work = tmp_path / "work"
-    work.mkdir()
-    procs = [subprocess.Popen([sys.executable, "-m", "asrp_core.cli", *export_args(src, BUNDLE_O, BUNDLE_F, "final",
-                                                                                   out_dir)],
-                              cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                              errors="replace") for _ in range(4)]
-    results = []
-    for p in procs:
-        stdout, stderr = p.communicate(timeout=600)
-        results.append(subprocess.CompletedProcess(p.args, p.returncode, stdout, stderr))
-    for r in results:  # every racer either won or found exactly this export and reused it
-        succeeded(r)
-    assert len({r.stdout for r in results}) == 1
-    check_export(results[0], out_dir, expected_from_bundle(src, "final"))
-    assert [p.name for p in parent.iterdir()] == ["D"]
-
-
-def test_C02_an_export_killed_at_any_moment_never_leaves_a_partial_folder_under_its_name(tmp_path):
-    # SPEC 6: written in a private sibling, verified, then renamed: at every instant D is absent or complete
-    src = hand_package(tmp_path / "pkg")
-    exp = expected_from_bundle(src, "physics")
-    work = tmp_path / "work"
-    work.mkdir()
-    for i, delay in enumerate((0.05, 0.15, 0.3, 0.45, 0.6, 0.8, 1.0, 1.3, 1.7)):
-        out_dir = tmp_path / f"out{i}" / "D"
-        out_dir.parent.mkdir()
-        p = subprocess.Popen([sys.executable, "-m", "asrp_core.cli", *export_args(src, BUNDLE_O, BUNDLE_F, "physics",
-                                                                                  out_dir)],
-                             cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        time.sleep(delay)
-        p.kill()
-        p.communicate(timeout=60)
-        if out_dir.exists():
-            assert sorted(x.name for x in out_dir.iterdir()) == ["playback.json", "playback.pc2"], (delay, os.listdir(out_dir))
-            assert (out_dir / "playback.pc2").read_bytes()[32:] == exp["payload"]
-            json.loads((out_dir / "playback.json").read_text(encoding="utf-8"))
-        # whatever the kill left, the same request afterwards completes or reuses
-        check_export(export(src, BUNDLE_O, BUNDLE_F, "physics", out_dir, cwd=work), out_dir, exp)
-
-
-@pytest.mark.parametrize("drop", ["--out", "--layer", "--object", "--surface"])
-def test_C02_export_without_a_required_argument_is_a_usage_error(tmp_path, drop):
-    src = hand_package(tmp_path / "pkg")
-    args = export_args(src, BUNDLE_O, BUNDLE_F, "physics", tmp_path / "D")
-    i = args.index(drop)
-    del args[i:i + 2]
-    refused(cli(*args, cwd=tmp_path / "work"), "usage", exit_code=2)
-    assert not (tmp_path / "D").exists()
-
-
 # --- review round: damaged exports, links at D, nothing left behind -----------------------------------------
 
-
-@pytest.mark.parametrize("damaged", ["cache", "receipt"])
-def test_C02_a_damaged_existing_export_names_the_file_and_both_digests(tmp_path, damaged):
-    # coordinator ruling 1: expected/actual are the two digests of the damaged file, `at` names that file
-    src = hand_package(tmp_path / "pkg")
-    out_dir = tmp_path / "D"
-    check_export(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), out_dir,
-                 expected_from_bundle(src, "final"))
-    good_receipt = (out_dir / "playback.json").read_bytes()
-    if damaged == "cache":
-        _flip_cache_byte(out_dir)
-        name = "playback.pc2"
-        want = json.loads(good_receipt)["cache"]["sha256"]  # what the receipt records
-    else:
-        # one byte that leaves the receipt disagreeing with itself (no longer JSON), not one that could read as
-        # a self-consistent receipt of another request
-        assert good_receipt.endswith(b"}")
-        (out_dir / "playback.json").write_bytes(good_receipt[:-1] + b"]")
-        name = "playback.json"
-        want = sha(good_receipt)  # the receipt this request builds (the first export wrote exactly it)
-    files = tree(out_dir)
-    err = refused(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), "digest_mismatch")
-    assert err["expected"] == want, err
-    assert err["actual"] == sha((out_dir / name).read_bytes()) != want, err
-    assert str(err["at"]).replace("\\", "/").endswith(name), err
-    assert tree(out_dir) == files
-
-
-def _make_link(link: Path, target: Path, kind: str) -> None:
-    if kind == "junction":
-        if sys.platform != "win32":
-            pytest.skip("a junction is a Windows reparse point; this machine is not Windows")
-        proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace")
-        if proc.returncode != 0 or not link.exists():
-            pytest.skip(f"this machine cannot create a junction: {proc.stdout} {proc.stderr}")
-    else:
-        try:
-            os.symlink(target, link, target_is_directory=True)
-        except (OSError, NotImplementedError) as e:
-            pytest.skip(f"this machine cannot create a directory symlink (needs the privilege): {e}")
-
-
-@pytest.mark.parametrize("kind", ["junction", "symlink"])
-@pytest.mark.parametrize("target_holds", ["this_export", "nothing"])
-def test_C02_a_link_at_d_is_a_conflict_and_nothing_is_written_through_it(tmp_path, kind, target_holds):
-    # coordinator ruling 2: D must be a real folder
-    src = hand_package(tmp_path / "pkg")
-    target = tmp_path / "target"
-    if target_holds == "this_export":
-        check_export(export(src, BUNDLE_O, BUNDLE_F, "final", target, cwd=tmp_path / "work"), target,
-                     expected_from_bundle(src, "final"))
-    else:
-        target.mkdir()
-    out_dir = tmp_path / "out" / "D"
-    out_dir.parent.mkdir()
-    _make_link(out_dir, target, kind)
-    held = tree(target)
-    refused(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), "conflict")
-    assert tree(target) == held
-    assert os.path.lexists(out_dir) and [p.name for p in out_dir.parent.iterdir()] == ["D"]
-
-
-def _not_a_file(kind: str, name: str):
-    """Replace D/name (a verified export's file) by something that is not a regular file inside D; returns the
-    folder outside D whose contents must stay untouched (None when there is none)."""
-    def make(out_dir: Path, outside: Path):
-        member = out_dir / name
-        if kind == "folder":
-            member.unlink()
-            member.mkdir()
-            return None
-        outside.mkdir()
-        if kind == "symlink":  # a file link whose target holds exactly the right bytes
-            member.rename(outside / name)
-            try:
-                os.symlink(outside / name, member)
-            except (OSError, NotImplementedError) as e:
-                (outside / name).rename(member)
-                pytest.skip(f"this machine cannot create a file symlink (needs the privilege): {e}")
-        else:  # a junction (folder link) of that name, to a folder that holds the right file
-            (outside / name).write_bytes(member.read_bytes())
-            member.unlink()
-            _make_link(member, outside, "junction")
-        return outside
-    return make
-
-
-@pytest.mark.parametrize("name", ["playback.json", "playback.pc2"])
-@pytest.mark.parametrize("kind", ["folder", "symlink", "junction"])
-def test_C02_an_export_name_that_is_not_a_regular_file_in_d_is_a_conflict(tmp_path, kind, name):
-    # SPEC 6 / ruling 52: only a real folder holding exactly this export's two regular files is reused; a folder,
-    # link or junction under an export name is `conflict` (not `io`), and nothing in D or at a target changes
-    src = hand_package(tmp_path / "pkg")
-    out_dir = tmp_path / "D"
-    check_export(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), out_dir,
-                 expected_from_bundle(src, "final"))  # the right bytes, checked independently
-    right = (out_dir / name).read_bytes()
-    outside = _not_a_file(kind, name)(out_dir, tmp_path / "outside")
-    if kind == "symlink":  # through the link, D/name reads exactly the verified export's bytes
-        assert (out_dir / name).read_bytes() == right
-    if kind == "junction":
-        assert (out_dir / name / name).read_bytes() == right
-    held, held_outside = ltree(out_dir), (tree(outside) if outside else None)
-    refused(export(src, BUNDLE_O, BUNDLE_F, "final", out_dir, cwd=tmp_path / "work"), "conflict")
-    assert ltree(out_dir) == held
-    if outside:
-        assert tree(outside) == held_outside
-
-
-DEEP_REFUSALS = {
-    # name: (selection, --out below a fresh folder); the first three fail after the parents could be made
-    "bad_char_in_a_parent": ((BUNDLE_O, BUNDLE_F, "physics"), "n1/n2/x?y/D"),
-    "stream_name_in_d": ((BUNDLE_O, BUNDLE_F, "physics"), "n1/n2/n3/D:alt"),
-    "over_long_parent": ((BUNDLE_O, BUNDLE_F, "physics"), "n1/n2/" + "a" * 300 + "/D"),
-    "selection_mismatch": ((TISSUE, TISSUE_SURFACE, "physics"), "n1/n2/n3/D"),
-    "layer_unavailable": ((BUNDLE_O, BUNDLE_F, "final"), "n1/n2/n3/D"),
-}
-
-
-@pytest.mark.parametrize("case", sorted(DEEP_REFUSALS))
-def test_C02_a_refusal_leaves_no_new_folder_outside_d(tmp_path, case):
-    # coordinator ruling 3: no folder that did not exist before the call exists after it
-    src = hand_package(tmp_path / "pkg", layers=1)
-    (o, f, layer), rel = DEEP_REFUSALS[case]
-    base = tmp_path / "base"
-    base.mkdir()
-    refused_any(export(src, o, f, layer, base / rel, cwd=tmp_path / "work"))
-    assert tree(base) == {}, sorted(tree(base))

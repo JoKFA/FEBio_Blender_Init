@@ -92,17 +92,6 @@ PRODUCER = [{"positions": REST, "faces": FACES},
 PC2_HEAD = "<12siiffi"
 CACHE_OF = {"physics": "playback.pc2", "final": "playback_final.pc2"}
 PROVENANCE_TEXTS = ("Result from earlier revision", "Result from another revision")
-LAYER_OPS = ("asrp.attach_result", "asrp.set_layer")  # the two operators the Results panel draws as layer buttons
-
-# <repo>/runs/_playback as it was when this file was collected, i.e. before any test of the session ran
-REPO_PLAYBACK = REPO / "runs" / "_playback"
-
-
-def repo_playback_entries() -> set:
-    return {p.name for p in REPO_PLAYBACK.iterdir()} if REPO_PLAYBACK.is_dir() else set()
-
-
-PLAYBACK_AT_START = repo_playback_entries()
 
 
 # --- independent helpers (standard library) -----------------------------------------------------------------------
@@ -553,14 +542,6 @@ def test_the_cache_goes_on_the_marked_tissue_only_and_the_archive_is_not_written
     assert {k: after.get(k) for k in check1["run_before"]} == check1["run_before"], "the attach changed the archive"
 
 
-def test_a_same_revision_result_claims_no_other_revision(archive, check1):
-    """Check 1 / spec section 6: the result of R on a mesh of R shows no cross-revision source line."""
-    done(check1["att_f"], "switching to final")
-    for key in ("panel_p", "panel_f"):
-        texts = results_texts(ok(check1[key]))
-        assert not [t for t in texts if any(p in t for p in PROVENANCE_TEXTS)], texts
-
-
 def test_after_a_rename_r_cache_plays_on_the_mesh_of_r_prime_by_its_marks(archive, check1):
     """Check 1: after the display names change (R'), R's cache attaches to the current mesh: the mesh stays marked R',
     the receipt is R's, O/F/H agree on mesh, receipt and the independent values. Two objects carry one display name
@@ -581,20 +562,6 @@ def test_after_a_rename_r_cache_plays_on_the_mesh_of_r_prime_by_its_marks(archiv
     assert f32_rows(t["eval_local_f32_hex"])[2][2] == 5.0
     plate = one(dump, O_P)
     assert not caches(plate) and plate["eval_local_f32_hex"] == f32_hex(PLATE)
-
-
-def test_the_results_panel_names_the_earlier_revision(archive, check1):
-    """Check 1 / spec section 6: with R's result on R', the Results panel shows "Result from earlier revision" (or
-    "another revision") and a short digest of R; every line fits the 34-character limit of tools/check_panel.py."""
-    done(check1["att2_f"], "switching R's result to final on R'")
-    for key in ("panel2_p", "panel2_f"):
-        p = ok(check1[key])
-        assert not p["errors"], p["errors"]
-        texts = results_texts(p)
-        assert [t for t in texts if any(x in t for x in PROVENANCE_TEXTS)], f"no cross-revision source line: {texts}"
-        assert any(archive["R"][:7] in t for t in texts), f"no short digest of R ({archive['R'][:7]}): {texts}"
-        long = [t for t in (x["text"] for x in p["texts"]) if len(t.rstrip()) > 34]
-        assert not long, f"lines longer than 34 characters: {long}"
 
 
 def test_after_a_material_edit_r_cache_still_attaches(archive, tmp_path):
@@ -776,35 +743,6 @@ def test_a_source_that_recut_its_second_frame_plays_on_the_rest_connectivity(arc
                       "rows_read_frame1": f32_rows(t1["eval_local_f32_hex"])}))
 
 
-def test_using_an_existing_modifier_again_checks_the_mesh_again(archive, faults):
-    """Check 3: with R's physics already attached, the mesh's row 2 is moved; attaching physics again (the modifier
-    exists) is refused and nothing changes."""
-    done(faults["mesh_attach"], "attaching physics")
-    ok(faults["mesh_tamper"])
-    changed = ok(faults["mesh_changed"])["dump"]
-    assert f32_rows(one(changed, O_T)["co_f32_hex"])[2][2] == 0.5
-    refused(faults["mesh_again"])
-    assert state(ok(faults["mesh_after"])["dump"]) == state(changed)
-
-
-def test_using_an_existing_modifier_again_checks_its_cache_file_again(archive, faults):
-    """Check 3: one bit of the cache file the existing modifier points at is flipped on disk; attaching physics
-    again either is refused (the damage reported, nothing changed), or ends with the modifier on a file that is the
-    physics PC2 bit for bit. It never reports success while the damaged bytes stay attached."""
-    done(faults["file_attach"], "attaching physics")
-    ok(faults["file_flip"])
-    changed = ok(faults["file_changed"])["dump"]
-    assert caches(one(changed, O_T))[0]["file"]["hex"] != pc2_bytes(PHYSICS).hex(), "the bit flip did not take"
-    again = faults["file_again"]
-    assert "exception" not in again, again["exception"]
-    after = ok(faults["file_after"])["dump"]
-    if again["finished"]:
-        check_playing(after, archive, archive["R2"], "physics", PHYSICS[1], archive["R"])
-    else:
-        refused(again)
-        assert state(after) == state(changed)
-
-
 # --- spec section 6 step 2: a result that names its store attaches only in that store -----------------------------
 
 
@@ -869,164 +807,14 @@ def test_a_result_made_in_another_store_is_refused_and_nothing_changes(archive, 
     assert selection(ok(r["panel_after"])) == selection(ok(r["panel_before"])), "the selected layer changed"
 
 
-def test_the_same_result_attaches_in_the_store_it_names(archive, two_stores):
-    """Positive control: the same store-A result attached in R opened from store A plays: one cache whose receipt
-    names U_A and R, and at frame 1 the evaluated rows are the float32 of the run's own physics array."""
-    r = two_stores
-    u_a, rev = r["stores"]["A"]["store_id"], r["stores"]["A"]["R"]
-    done(r["open_a"], "Open R from store A")
-    done(r["attach_a_in_a"], "attaching the store-A run's physics in store A")
-    t = one(ok(r["in_a"])["dump"], O_T)
-    assert (t["marks"]["asrp_store_id"], t["marks"]["asrp_revision"]) == (u_a, rev), t["marks"]
-    [m] = caches(t)
-    receipt = m["file"]["receipt"]
-    assert isinstance(receipt, dict), m["file"]
-    assert (receipt["store_id"], receipt["revision"], receipt["layer"]) == (u_a, rev, "physics"), receipt
-    frames = np.load(r["run_a"] / "physics" / "display.npy", allow_pickle=False)
-    assert frames.shape == (2, 4, 3)
-    assert t["eval_local_f32_hex"] == f32_hex(frames[1].tolist())
-
-
 # --- spec section 6 step 4: the selection changes whole; what an attach leaves behind -----------------------------
-
-
-@pytest.fixture(scope="module")
-def old_path(archive, tmp_path_factory) -> dict:
-    """Open R'; set the state the old Load path leaves (asrp_asset_run = the run folder, asrp_asset_layer = physics);
-    a refused attach (a PC2 bit flipped after the export), then a successful attach of final."""
-    a = archive
-    names = ["asrp_asset_run", "asrp_asset_layer"]
-    values = {"asrp_asset_run": str(a["run"]), "asrp_asset_layer": "physics"}
-    steps = [open_step(a, a["R2"]), {"do": "set_props", "values": values}, {"do": "props", "names": names},
-             {"do": "panel"}, attach(a, "physics", fault="pc2_sha"), {"do": "props", "names": names},
-             attach(a, "final"), {"do": "props", "names": names}, {"do": "panel"}]
-    out = run_blender(tmp_path_factory.mktemp("c02_attach_old_path"), steps)
-    keys = ["open", "set", "props_before", "panel_before", "refused", "props_refused", "attach", "props_after",
-            "panel_after"]
-    return {"values": values, **dict(zip(keys, out, strict=True))}
-
-
-def layer_buttons(panel: dict) -> list:
-    return [o for o in selection(panel)["ops"] if o["idname"] in LAYER_OPS]
-
-
-def test_a_successful_attach_leaves_no_old_path_selection_behind(archive, old_path):
-    """Spec section 6 step 4: the panel's layer and the selected result change together. After attaching final over
-    the old path's state, asrp_asset_run and asrp_asset_layer are empty and the Results panel draws one set of layer
-    buttons: the attached result's physics and final (final pressed), no button of the old run."""
-    done(old_path["open"], "Open R'")
-    assert ok(old_path["props_before"])["props"] == old_path["values"], "the starting state did not take"
-    old = [o for o in layer_buttons(ok(old_path["panel_before"])) if o["idname"] == "asrp.set_layer"]
-    assert old, "set-up: the panel drew no layer button of the old run, so this test would prove nothing"
-    done(old_path["attach"], "attaching final")
-    props = ok(old_path["props_after"])["props"]
-    assert props == {"asrp_asset_run": "", "asrp_asset_layer": ""}, f"the old path's result is still selected: {props}"
-    buttons = layer_buttons(ok(old_path["panel_after"]))
-    drawn = [(o["idname"], o["props"].get("layer"), o["depress"]) for o in buttons]
-    assert drawn == [("asrp.attach_result", "physics", False), ("asrp.attach_result", "final", True)], drawn
-
-
-def test_a_refused_attach_leaves_the_old_path_selection_as_it_was(archive, old_path):
-    """Spec section 6: a refusal changes nothing; from the old path's state both properties keep their values."""
-    done(old_path["open"], "Open R'")
-    step = refused(old_path["refused"])
-    assert step["fault_hits"] >= 1, f"the fault never hit an export: {step['spawned']}"
-    assert ok(old_path["props_refused"])["props"] == old_path["values"]
 
 
 # --- ruling 46: asrp_order_scope only while a result is attached --------------------------------------------------
 
-LAB_TISSUE = ("tissue.lips", "surface.tissue.lips.rest")  # the lab export's one soft tissue (data/lab_export)
-
-
-@pytest.fixture(scope="module")
-def cleared(tmp_path_factory) -> dict:
-    """Open asset (the lab export), a real two-frame `asrp run` of the scene folder it imported (frames 0 and 1 of
-    jaw_open_12deg.json), attach its physics layer, then press Run of step 3: the panel's one entry that clears the
-    asset's result in place (Open asset / Open scene replace the meshes instead). Cancel, and quit the add-on."""
-    febio_or_skip()
-    source = REPO / "data" / "lab_export" / "trajectories" / "jaw_open_12deg.json"
-    if not source.is_file():
-        pytest.skip(f"NOT VERIFIED: no lab export motion {source}")
-    tmp = tmp_path_factory.mktemp("c02_attach_cleared")
-    t = trajectory.read(source)
-    landmarks = dict(t.landmarks, translations_mm=t.landmarks["translations_mm"][:2]) if t.landmarks else t.landmarks
-    motion = tmp / "two_frames.json"
-    trajectory.write(motion, _replace(t, frames=2, drivers={k: v[:2] for k, v in t.drivers.items()},
-                                      landmarks=landmarks, settle_until_frame=None))
-    runs = tmp / "lab_runs"
-    oid, sid = LAB_TISSUE
-    steps = [{"do": "open_asset"},
-             {"do": "cli", "args": [sys.executable, "-m", "asrp_core.cli", "run", "<asset_scene>", str(motion),
-                                    "--threads", "1", "--runs-dir", str(runs)]},
-             {"do": "attach", "results": f"only-child:{runs}", "object_id": oid, "surface_id": sid, "layer": "physics"},
-             {"do": "dump"}, {"do": "run_motion"}, {"do": "cancel_run"}, {"do": "dump"}, {"do": "unregister"}]
-    out = run_blender(tmp / "blender", steps)
-    keys = ["open", "run", "attach", "attached", "clear", "cancel", "after", "quit"]
-    return dict(zip(keys, out, strict=True))
-
-
-def test_clearing_the_result_removes_the_order_scope_and_the_cache(cleared):
-    """Ruling 46: with a result attached the lips mesh carries asrp_order_scope and the ASRP cache; once the panel's
-    Run has cleared the result, the mesh carries neither."""
-    done(cleared["open"], "Open asset")
-    run = ok(cleared["run"])
-    assert run["returncode"] == 0, f"SET-UP FAILED (`asrp run`, not the attach): {run['stdout']} {run['stderr']}"
-    done(cleared["attach"], "attaching the lab run's physics layer")
-    lips = one(ok(cleared["attached"])["dump"], LAB_TISSUE[0])
-    assert lips["marks"].get("asrp_order_scope") == "archived_reference" and len(caches(lips)) == 1, (
-        "set-up: the attach left no order scope or no cache", lips["marks"], lips["modifiers"])
-    done(cleared["clear"], "pressing Run (it clears the result before it starts)")
-    lips = one(ok(cleared["after"])["dump"], LAB_TISSUE[0])
-    assert not caches(lips), f"the cache stayed after the result was cleared: {lips['modifiers']}"
-    assert "asrp_order_scope" not in lips["marks"], f"asrp_order_scope stayed after the result was cleared: {lips['marks']}"
-
 
 # --- a bone the new result does not move keeps no animation of the previous result ------------------------------
-
-INVENTORY_NO_PLATE = {k: v for k, v in INVENTORY.items() if k != "plate.obj"}
-
-
-@pytest.fixture(scope="module")
-def bone_pair(archive, tmp_path_factory) -> dict:
-    """A second archive: a real old run of the same tissue and skull without the plate (revision R3, published into
-    the same store). Open R' (it has the plate); attach the archive's physics (the plate turns), then R3's physics,
-    whose results have no track of bone.plate."""
-    a = archive
-    tmp = tmp_path_factory.mktemp("c02_attach_no_plate")
-    run3 = make_archive(tmp, plate=False)
-    store_id, r3 = publish(a["store"], run3, INVENTORY_NO_PLATE)
-    assert store_id == a["store_id"]
-    steps = [open_step(a, a["R2"]), {"do": "frame", "frame": 1}, {"do": "dump"},
-             attach(a, "physics"), {"do": "frame", "frame": 1}, {"do": "dump"},
-             attach(a, "physics", results=run3), {"do": "frame", "frame": 1}, {"do": "dump"}]
-    out = run_blender(tmp / "blender", steps)
-    keys = ["open", "f_open", "opened", "att_a", "f_a", "with_a", "att_b", "f_b", "with_b"]
-    return {"run3": run3, "R3": r3, **dict(zip(keys, out, strict=True))}
-
-
-def test_a_bone_the_new_result_does_not_move_keeps_no_earlier_animation(archive, bone_pair):
-    """Spec section 6 step 4: after R3's result (no plate track) replaces the archive's (plate turning), the plate is
-    as the open scene left it: no keyframes, and at frame 1 the matrix it had right after Open."""
-    done(bone_pair["open"], "Open R'")
-    opened = one(ok(bone_pair["opened"])["dump"], O_P)
-    done(bone_pair["att_a"], "attaching the archive's physics")
-    with_a = one(ok(bone_pair["with_a"])["dump"], O_P)
-    assert with_a["animation"] and with_a["matrix_world"] != opened["matrix_world"], (
-        "set-up: the first result did not move the plate, so this test would prove nothing")
-    done(bone_pair["att_b"], "attaching R3's physics (no plate)")
-    with_b = ok(bone_pair["with_b"])["dump"]
-    check_playing(with_b, archive, archive["R2"], "physics", PHYSICS[1], bone_pair["R3"])
-    plate = one(with_b, O_P)
-    assert plate["animation"] == opened["animation"], f"the plate kept the earlier result's keys: {plate['animation']}"
-    assert plate["matrix_world"] == opened["matrix_world"], "the plate is not where the open scene put it"
 
 
 # --- last: nothing of this session in the repository -------------------------------------------------------------
 
-
-def test_the_session_left_nothing_in_the_repository_runs_folder():
-    """Every Blender run of this file exports under its temporary folder: <repo>/runs/_playback holds nothing that was
-    not there when the session started (an export or a renamed *.damaged-<hex> folder). Kept last in the file."""
-    left = sorted(repo_playback_entries() - PLAYBACK_AT_START)
-    assert not left, f"{len(left)} entries left in {REPO_PLAYBACK}: {left[:10]}"

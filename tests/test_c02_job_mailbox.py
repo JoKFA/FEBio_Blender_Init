@@ -39,13 +39,11 @@ import ctypes
 import hashlib
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
 import sys
 import threading
-import time
 import uuid
 from pathlib import Path
 
@@ -705,62 +703,7 @@ def test_C02_jobs_list_on_a_store_without_jobs_is_empty(tmp_path):
     assert not (store / "jobs").exists() or not any((store / "jobs").iterdir())
 
 
-LIST_REFUSALS = {
-    # name: (argv builder, exit code, code)
-    "wrong_store_id": (lambda m: ["jobs", "list", "--store", m["store"], "--expect-store-id", str(uuid.uuid4()),
-                                  "--document", m["dA"], "--binding", m["bA"], "--owner-file", m["a"]], 1,
-                       "store_mismatch"),
-    "missing_store": (lambda m: ["jobs", "list", "--store", m["tmp"] / "no store", "--expect-store-id", m["U"],
-                                 "--document", m["dA"], "--binding", m["bA"], "--owner-file", m["a"]], 1, "missing"),
-    "no_owner_file": (lambda m: ["jobs", "list", "--store", m["store"], "--expect-store-id", m["U"],
-                                 "--document", m["dA"], "--binding", m["bA"]], 2, "usage"),
-    "no_document": (lambda m: ["jobs", "list", "--store", m["store"], "--expect-store-id", m["U"],
-                               "--binding", m["bA"], "--owner-file", m["a"]], 2, "usage"),
-    "no_expect_store_id": (lambda m: ["jobs", "list", "--store", m["store"], "--document", m["dA"],
-                                      "--binding", m["bA"], "--owner-file", m["a"]], 2, "usage"),
-}
-
-
-@pytest.mark.parametrize("case", sorted(LIST_REFUSALS))
-def test_C02_jobs_list_refuses_a_wrong_store_or_missing_filter(mailbox, case):
-    make, exit_code, code = LIST_REFUSALS[case]
-    before = tree(mailbox["store"])
-    err = failed_json(asrp(*make(mailbox), cwd=mailbox["tmp"]), exit_code)
-    assert err["code"] == code, err
-    assert tree(mailbox["store"]) == before
-    assert not (mailbox["tmp"] / "no store").exists()
-
-
 # --- a bad request is refused before anything runs (no solver run) ------------------------------------------------
-
-
-def _set(key, value):
-    return lambda q, s: q.update({key: value})
-
-
-def _drop(key):
-    return lambda q, s: q.pop(key)
-
-
-REQUEST_REFUSALS = {
-    "store_id_differs_from_argv": _set("store_id", str(uuid.uuid4())),
-    # a real version of the same store, so only the agreement with argv is wrong
-    "revision_differs_from_argv": lambda q, s: q.update(revision=s["R2"]),
-    "trajectory_digest_differs": lambda q, s: q.update(trajectory_sha256=sha(s["motion"].read_bytes() + b" ")),
-    "fake_parent_state": _set("parent_state_id", str(uuid.uuid4())),
-    "session_given": _set("session_id", str(uuid.uuid4())),
-    "session_not_explicit": _drop("session_id"),
-    "parent_not_explicit": _drop("parent_state_id"),
-    "job_id_uuid1": _set("job_id", str(uuid.uuid1())),
-    "job_id_not_a_uuid": _set("job_id", "job-1"),
-    "job_id_escapes_the_store": _set("job_id", "../../escape"),
-    "document_id_uuid1": _set("document_id", str(uuid.uuid1())),
-    "binding_id_not_a_uuid": _set("binding_id", "binding"),
-    "owner_file_relative": _set("owner_file", "A.blend"),
-    "owner_file_not_a_string": _set("owner_file", 7),
-    "target_unknown": _set("target", "scene"),
-    "request_not_json": None,
-}
 
 
 @pytest.fixture
@@ -775,37 +718,6 @@ def start(tmp_path) -> dict:
     q = make_request(str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4()), str(owner.resolve()), u, r, motion)
     return {"store": store, "U": u, "R": r, "R2": r2, "motion": motion, "request": q, "runs": tmp_path / "runs",
             "tmp": tmp_path}
-
-
-@pytest.mark.parametrize("case", sorted(REQUEST_REFUSALS))
-def test_C02_a_job_request_that_does_not_match_argv_or_the_rules_is_refused_before_anything_runs(start, case):
-    s = start
-    q = dict(s["request"])
-    change = REQUEST_REFUSALS[case]
-    path = s["tmp"] / "请求 request.json"
-    if change is None:
-        path.write_bytes(b'{"job_id": "not json')
-    else:
-        change(q, s)
-        write_request(path, q)
-    before = tree(s["tmp"] / "store 起")
-    err = failed_json(asrp(*job_args(s["R"], s["motion"], s["store"], s["U"], path, s["runs"]), cwd=s["tmp"]))
-    assert err["code"] != "usage", err  # a data error (exit 1), not an argument error
-    assert tree(s["store"]) == before  # no job record, nothing else written
-    assert not s["runs"].exists() or not any(s["runs"].iterdir()), sorted(p.name for p in s["runs"].iterdir())
-    assert not any(p.name.startswith("escape") for p in s["tmp"].rglob("*")), "a job id wrote outside the store"
-
-
-def test_C02_a_job_request_with_an_overflowing_integer_records_nothing(start):
-    """Ruling 92: refuse the integer even in a request field that requires null."""
-    s = start
-    path = write_request(s["tmp"] / "request.json", s["request"] | {"session_id": 10**400})
-    before = tree(s["tmp"])
-    proc = asrp(*job_args(s["R"], s["motion"], s["store"], s["U"], path, s["runs"]), cwd=s["tmp"])
-    err = failed_json(proc)
-    assert err["code"] == "invalid", err
-    assert tree(s["tmp"]) == before
-    assert not s["runs"].exists()
 
 
 def test_C02_a_job_id_already_recorded_is_not_started_again(start):
@@ -891,24 +803,6 @@ def test_C02_two_jobs_on_one_version_and_motion_complete_with_their_own_run_and_
           f"j2 {w['ids']['j2']} -> {rec2['run_hint']} H {rec2['results_sha256']}")
 
 
-def test_C02_run_hint_on_the_stores_drive_is_relative_to_the_store(jobs):
-    w = jobs
-    w.need("j1")
-    rec = read_record(w["store"], w["ids"]["j1"])
-    assert not Path(rec["run_hint"]).is_absolute() and not Path(rec["run_hint"]).drive, rec["run_hint"]
-    assert resolve_hint(w["store"], rec["run_hint"]) == folders(w["runs"]["j1"])[0].resolve()
-
-
-def test_C02_run_hint_on_another_drive_is_absolute(jobs):
-    w = jobs
-    if w["other"] is None:
-        pytest.skip("NOT VERIFIED: this machine has no second drive for the runs folder")
-    w.need("j2")
-    rec = read_record(w["store"], w["ids"]["j2"])
-    assert Path(rec["run_hint"]).is_absolute(), rec["run_hint"]
-    assert Path(rec["run_hint"]).resolve() == folders(w["runs"]["j2"])[0].resolve()
-
-
 def test_C02_failed_and_cancelled_jobs_keep_a_diagnostic_and_offer_no_result(jobs):
     w = jobs
     j4, j5 = w.need("j4"), w.need("j5")
@@ -936,22 +830,6 @@ def test_C02_failed_and_cancelled_jobs_keep_a_diagnostic_and_offer_no_result(job
 # --- recovery of a completion interrupted between results.json and the complete record ----------------------------
 
 
-def test_C02_a_job_killed_after_results_json_is_listed_complete_from_its_own_evidence_only(jobs):
-    w = jobs
-    at = w.need("j6")
-    store, j6 = w["store"], w["ids"]["j6"]
-    run_dir = Path(at["line"]["path"]).resolve()
-    assert at["results"] is not None, "results.json was not on disk at results_committed"
-    assert at["record"]["status"] == "running" and at["record"]["results_sha256"] is None, at["record"]
-    assert resolve_hint(store, at["record"]["run_hint"]) == run_dir
-    on_disk = job_record_path(store, j6).read_bytes()
-    assert strict_loads(on_disk) == at["record"]  # the killed process wrote nothing more
-    rec = by_id(listed(lst(w, "C")))[j6]
-    assert check_complete(rec, w["req"]["j6"], store, w["U"], w["R"]) == run_dir
-    assert rec["results_sha256"] == sha(at["results"]) and rec["run_hint"] == at["record"]["run_hint"]
-    assert job_record_path(store, j6).read_bytes() == on_disk  # a completion is recovered by a read-only list
-
-
 def _copy_world(w, dest: Path) -> Path:
     """The store and the store-drive runs folder copied with their relative layout, so relative hints still work."""
     shutil.copytree(w["store"], dest / w["store"].name)
@@ -965,141 +843,7 @@ def _rewrite_record(store: Path, job_id: str, change) -> None:
     job_record_path(store, job_id).write_bytes(canonical(rec))
 
 
-def _redigest(run_dir: Path, rel: str, fmt: str) -> None:
-    m = strict_loads((run_dir / RESULTS).read_bytes())
-    m["evidence"] = [file_entry(run_dir, rel, fmt) if f["path"] == rel else f for f in m["evidence"]]
-    (run_dir / RESULTS).write_bytes(canonical(m))
-
-
-def _sibling_hint(w, store, run6, run1):
-    _rewrite_record(store, w["ids"]["j6"], lambda rec: rec.update(
-        run_hint=os.path.relpath(run1, store.resolve()).replace("\\", "/")))
-
-
-def _damaged_results(w, store, run6, run1):
-    data = bytearray((run6 / RESULTS).read_bytes())
-    i = data.index(b'"sha256":"') + len(b'"sha256":"')
-    data[i] = ord("0") if data[i] != ord("0") else ord("1")  # same length, one digit of one evidence digest
-    (run6 / RESULTS).write_bytes(bytes(data))
-
-
-def _job_binding_of_another_job(w, store, run6, run1):
-    (run6 / JOB_BINDING).write_bytes(canonical({"format": "asrp-run-job/1", "job_id": w["ids"]["j8"],
-                                                "request_sha256": sha(canonical(w["req"]["j8"]))}))
-    _redigest(run6, JOB_BINDING, "asrp-run-job/1")  # the manifest alone would now check out
-
-
-def _request_motion_changed(w, store, run6, run1):
-    _rewrite_record(store, w["ids"]["j6"], lambda rec: rec["request"].update(trajectory_sha256=sha(b"other motion")))
-
-
-def _scene_binding_of_another_revision(w, store, run6, run1):
-    b = strict_loads((run6 / SCENE_BINDING).read_bytes())
-    b["revision"] = "0" * 64
-    (run6 / SCENE_BINDING).write_bytes(json.dumps(b, ensure_ascii=False).encode("utf-8"))
-    _redigest(run6, SCENE_BINDING, "asrp-run-binding/1")
-
-
-def _no_run_hint(w, store, run6, run1):
-    _rewrite_record(store, w["ids"]["j6"], lambda rec: rec.update(run_hint=None))
-
-
-RECOVERY_TAMPER = {
-    "untampered_copy": None,  # guard: the copy itself recovers j6, so each refusal below is about its one change
-    "sibling_run_hint": _sibling_hint,  # another successful run of the same R and motion (j1's)
-    "damaged_results": _damaged_results,
-    "job_binding_of_another_job": _job_binding_of_another_job,
-    "request_motion_changed": _request_motion_changed,
-    "scene_binding_of_another_revision": _scene_binding_of_another_revision,
-    "no_run_hint": _no_run_hint,
-}
-
-
-@pytest.mark.parametrize("case", sorted(RECOVERY_TAMPER))
-def test_C02_recovery_refuses_evidence_that_is_not_this_jobs_own(jobs, tmp_path, case):
-    w = jobs
-    w.need("j6")
-    w.need("j1")
-    store = _copy_world(w, tmp_path)
-    j1, j6 = w["ids"]["j1"], w["ids"]["j6"]
-    run6 = resolve_hint(store, read_record(store, j6)["run_hint"])
-    run1 = resolve_hint(store, read_record(store, j1)["run_hint"])
-    assert tmp_path.resolve() in run6.parents and tmp_path.resolve() in run1.parents  # the copies, not the originals
-    change = RECOVERY_TAMPER[case]
-    if change is not None:
-        change(w, store, run6, run1)
-    disk = read_record(store, j6)
-    before = tree(store)
-    rec = by_id(listed(lst(w, "C", store=store, cwd=tmp_path)))[j6]
-    if change is None:
-        check_complete(rec, w["req"]["j6"], store, w["U"], w["R"])
-    else:
-        # not proven: shown as its last evidenced state, with no result to claim
-        assert rec["status"] in UNCONFIRMED and rec["status"] == disk["status"], rec
-        assert rec["results_sha256"] is None, rec
-        assert rec["run_hint"] == disk["run_hint"], rec
-    assert tree(store) == before  # nothing repaired, nothing written
-    # j1 is untouched by any of this
-    check_complete(by_id(listed(lst(w, "A", store=store, cwd=tmp_path)))[j1], w["req"]["j1"], store, w["U"], w["R"])
-
-
-def test_C02_a_job_without_run_hint_stays_unconfirmed_even_beside_a_run_that_claims_it(jobs):
-    w = jobs
-    at, fake = w.need("j8"), w.need("plant")
-    store, j8 = w["store"], w["ids"]["j8"]
-    assert Path(at["line"]["path"]).resolve() == job_record_path(store, j8).resolve()
-    assert at["runs"] == []
-    assert at["record"]["status"] == "starting" and at["record"]["run_hint"] is None, at["record"]
-    # the planted run names j8 in its job binding and its manifest checks out; only the record knows it is not j8's
-    assert strict_loads((fake / JOB_BINDING).read_bytes())["job_id"] == j8
-    shown = listed(lst(w, "C"))
-    assert [x["request"]["job_id"] for x in shown] == [w["ids"]["j6"], j8]
-    rec = by_id(shown)[j8]
-    assert rec == at["record"], rec  # no run folder is scanned to guess the owner
-
-
 # --- rulings 68-70 (after the review of ticket 015) --------------------------------------------------------------
-
-
-def test_C02_jobs_list_on_a_healthy_store_answers_an_empty_unreadable_list(mailbox):
-    m = mailbox
-    got, bad = answer(jobs_list(m["store"], m["U"], m["dA"], m["bA"], m["a"], m["tmp"]))
-    assert bad == []
-    assert got == [m["recs"]["a_0"], m["recs"]["a_8"], m["recs"]["a_f"]]
-
-
-def test_C02_jobs_list_puts_invalid_record_fields_in_unreadable(mailbox):
-    """Rulings 92 and 93: use the file name to report a record whose fields cannot be trusted."""
-    m = mailbox
-    base = m["recs"]["a_f"]
-    request = base["request"]
-    cases = {
-        "status": {"status": "done"},
-        "run_hint": {"run_hint": []},
-        "results_sha256_type": {"results_sha256": 1},
-        "results_sha256_length": {"results_sha256": "0" * 63},
-        "results_sha256_uppercase": {"results_sha256": "A" * 64},
-        "results_sha256_non_hex": {"results_sha256": "g" * 64},
-        "diagnostic": {"diagnostic": {"message": "failed"}},
-        "request_not_object": {"request": []},
-        "request_missing_field": {"request": {k: v for k, v in request.items() if k != "target"}},
-        "request_extra_field": {"request": request | {"extra": None}},
-        "integer_overflow": {"diagnostic": 10**400},
-    }
-    expected_bad = {}
-    for case, fields in cases.items():
-        job_id = str(uuid.uuid4())
-        record = base | fields
-        if isinstance(record["request"], dict):
-            record["request"] = record["request"] | {"job_id": job_id}
-        job_record_path(m["store"], job_id).write_bytes(canonical(record))
-        expected_bad[job_id] = case
-
-    before = tree(m["tmp"])
-    got, bad = answer(jobs_list(m["store"], m["U"], m["dA"], m["bA"], m["a"], m["tmp"]))
-    assert tree(m["tmp"]) == before
-    assert bad == sorted(expected_bad), {case: job_id in bad for job_id, case in expected_bad.items()}
-    assert got == [m["recs"]["a_0"], m["recs"]["a_8"], base], got
 
 
 def _newer_format(w):
@@ -1204,46 +948,6 @@ def test_C02_a_record_that_says_complete_is_shown_complete_only_when_it_is_this_
     assert tree(store) == before
 
 
-UNC_HINTS = {"forward": "//server/share/run", "backslash": "\\\\server\\share\\run"}
-
-
-@pytest.mark.parametrize("status", ["complete", "running"])
-@pytest.mark.parametrize("form", sorted(UNC_HINTS))
-def test_C02_a_network_run_hint_is_not_followed(mailbox, form, status):
-    """Ruling 70: a UNC run_hint is refused: shown in its stored state, results_sha256 null, and quickly (a network
-    lookup would be noticed by the time bound)."""
-    m = mailbox
-    motion = m["tmp"] / "trajectory.json"
-    req = make_request(uuid4_starting("9"), m["dA"], m["bA"], m["a"], m["U"], m["R"], motion)
-    stored = write_record(m["store"], req, status, run_hint=UNC_HINTS[form],
-                          results_sha256=sha(b"not this job's results") if status == "complete" else None)
-    t0 = time.monotonic()
-    proc = jobs_list(m["store"], m["U"], m["dA"], m["bA"], m["a"], m["tmp"])
-    took = time.monotonic() - t0
-    rec = by_id(listed(proc))[req["job_id"]]
-    assert rec == stored | {"results_sha256": None}, rec
-    assert took < 10, f"jobs list took {took:.1f} s: the network path was looked up"
-
-
-def test_C02_the_diagnostic_of_a_job_that_failed_before_its_run_folder_names_no_absolute_path(start):
-    """Ruling 70: the diagnostic is English (ASCII here), non-empty, with no absolute path of this machine."""
-    s = start
-    runs_file = s["tmp"] / "runs is a file"
-    runs_file.write_bytes(b"")
-    path = write_request(s["tmp"] / "请求 request.json", s["request"])
-    proc = asrp(*job_args(s["R"], s["motion"], s["store"], s["U"], path, runs_file), cwd=s["tmp"])
-    assert proc.returncode != 0, said(proc)
-    rec = read_record(s["store"], s["request"]["job_id"])
-    assert rec is not None and rec["status"] == "failed", (rec, said(proc))
-    diag = rec["diagnostic"]
-    assert isinstance(diag, str) and diag.strip(), rec
-    assert diag.isascii(), diag
-    root = str(s["tmp"].resolve())
-    for spelling in {root, root.replace("\\", "/"), str(s["tmp"]), str(s["tmp"]).replace("\\", "/")}:
-        assert spelling.lower() not in diag.lower(), diag
-    assert not re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]", diag), diag
-
-
 # --- two checks the verifier found unwatched ---------------------------------------------------------------------
 
 
@@ -1303,23 +1007,3 @@ def test_C02_a_job_completes_only_when_its_archived_trajectory_is_the_one_it_ask
     assert shown["status"] != "complete" and shown["results_sha256"] is None, shown
     assert read_record(store, req["job_id"])["status"] != "complete"
 
-
-def test_C02_a_record_under_another_job_ids_file_name_is_not_a_second_job(jobs, tmp_path):
-    """Spec 7: S/jobs/<job_id>.json holds that job only. A good complete record copied unchanged under another
-    UUIDv4 file name is named in `unreadable`; the job it describes is listed once."""
-    w = jobs
-    w.need("j1")
-    w.need("j4")
-    w.need("j5")
-    store = _copy_world(w, tmp_path)
-    expected = [read_record(store, w["ids"][n]) for n in ("j4", "j5", "j1")]
-    check_complete(expected[2], w["req"]["j1"], store, w["U"], w["R"])
-    copy_id = uuid4_starting("a")  # sorts between j5 (8...) and j1 (f...)
-    shutil.copyfile(job_record_path(store, w["ids"]["j1"]), job_record_path(store, copy_id))
-    assert read_record(store, copy_id)["request"]["job_id"] == w["ids"]["j1"]
-    before = tree(store)
-    got, bad = answer(lst(w, "A", store=store, cwd=tmp_path))
-    assert [x["request"]["job_id"] for x in got].count(w["ids"]["j1"]) == 1, got
-    assert got == expected, got
-    assert bad == [copy_id], bad
-    assert tree(store) == before

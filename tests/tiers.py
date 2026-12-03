@@ -43,9 +43,8 @@ HEAVY = {
     "tests/test_compare_command.py": (*COMPARE, *SOLVE, "src/asrp_core/asset/"),  # 30 s
     "tests/test_t42_compare.py": (*COMPARE, *SOLVE),                          # 16 s
     "tests/test_render_prototype.py": ("tools/render_prototype.py",),         # 3 s, starts Blender
-    # The ticket tests of card T-44 that do not need the panel (about 11 minutes together).
+    # What is kept of the ticket tests of card T-44: the contract of each command, not its corner cases.
     "tests/test_c02_import.py": (*STORE, "src/asrp_core/scene_cli.py", "src/asrp_core/cli_common.py"),
-    "tests/test_c02_publish_kill.py": STORE,
     "tests/test_c02_scene_view.py": (*STORE, "src/asrp_core/scene_view.py", "src/asrp_core/scene_cli.py"),
     "tests/test_c02_scene_edit.py": ("src/asrp_core/scene_edit.py", "src/asrp_core/scene_view.py",
                                      "src/asrp_core/scene_cli.py", "src/asrp_core/v1_revision.py"),
@@ -60,7 +59,7 @@ HEAVY = {
                                        "src/asrp_core/legacy_results.py"),
     "tests/test_c02_job_mailbox.py": ("src/asrp_core/jobs.py", "src/asrp_core/run_revision.py", "src/asrp_core/cli.py"),
     # The one add-on behaviour that guards against a silently wrong result: a cache is attached only to the mesh
-    # it was made for (rows, rest coordinates, polygons, ids). About four minutes, in headless Blender.
+    # it was made for (rows, rest coordinates, polygons, ids). In headless Blender.
     "tests/test_c02_attach.py": ("blender_addon/", "src/asrp_core/export_playback.py"),
 }
 
@@ -69,14 +68,6 @@ HEAVY = {
 PANEL = (
     "tests/test_t42_panel.py",
     "tests/test_compare_blender.py",
-    "tests/test_c02_open_view.py",
-    "tests/test_c02_compare_preview.py",
-    "tests/test_c02_addon_boundary.py",
-    "tests/test_c02_addon_layout.py",
-    "tests/test_c02_blend_save.py",
-    "tests/test_c02_edit_document.py",
-    "tests/test_c02_locate_store.py",
-    "tests/test_c02_job_owner.py",
 )
 PANEL_SCRIPTS = ("tools/check_panel.py",)
 

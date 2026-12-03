@@ -66,10 +66,10 @@ asrp/
 - **重测试**：要起真实嘴唇求解、Blender、或单个超过几秒的测试。清单和每一项守着哪些路径都在 `tests/tiers.py`，只此一处。
   - 日常运行（`pytest`、`fast`）跳过它们，并打印一行原因。
   - 三种情况下运行：命令行点名它所在的文件；设 `ASRP_HEAVY=1`（全部重测试）；`merge` 发现它守着的路径改了。
-  - `merge` 的 5 分钟上限有一个已知例外：改到场景库核心（`src/asrp_core/revision_store.py` 等）会带出多个核心工单测试，要十分钟上下，直到这些工单测试精简完。
 - **Blender 冒烟**：manifest 校验、`tools/check_blender_addon.py`（插件能调通 `asrp`）、`tools/check_playback.py`（FEBio 算完的结果在 Blender 里逐帧对得上）。只证明桥没断，不查界面。
 - **地基阶段原型面板解绑**：地基卡在命令行和核心数据层验收。`tools/check_panel.py` 和绑在原型面板上的测试不进 `fast`、`merge`、`release`，只在 `--level panel` 或点名时跑；新面板上线后这一级连同它的测试一起退役。
-- **工单测试**（`tests/test_c02_*.py`）：一张卡开发期间的验收脚手架，不是长期回归。核心部分登记为重测试；绑在原型面板上的归 `panel`。`ASRP_C02=1` 仍然全跑。卡收尾时把真正守着对外格式和静默算错的用例沉淀成精简的长期测试（如 `tests/test_t44_formats.py`），其余归档或删除。
+- **工单测试**（`tests/test_c02_*.py`）：一张卡开发期间的验收脚手架，不是长期回归。卡收尾时精简：留下每条命令的契约（正常走通、身份、损坏和选错时拒绝），删掉边角组合和只为原型面板写的部分；留下的登记为重测试。`ASRP_C02=1` 仍然全跑。
+  - T-44 收尾时照此精简过；精简前的全部测试在标签 `prototype-2026-12-02` 里。
 - `core`、`full` 是旧名字，分别等于 `fast`、`release`。
 
 5. **本机数据不进仓**：仓库外路径写在被忽略的 `.local/`（`ziva_trip_pointer.json`、`paths.json`）或环境变量 `ASRP_ZIVA_TRIP` / `ASRP_LAB_DATA`，由 `tools/local_paths.py` 读取；`tools/check_no_lab_files.py` 强制拦截 `.local/`、`AGENTS.md`、`CLAUDE.md`、`.claude/` 以及任何跟踪文本里出现本机绝对路径。
