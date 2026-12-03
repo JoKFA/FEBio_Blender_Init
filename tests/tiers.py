@@ -28,9 +28,11 @@ HEAVY = {
     "tests/test_febio.py": ("src/asrp_core/febio.py",),                       # 12 s
     "tests/test_s3_attachment.py": ("src/asrp_core/generate.py", "src/asrp_core/febio.py"),  # 7 s
     "tests/test_prototype.py": ASSET,                                         # two fine-mesh lip runs; needs ASRP_SLOW=1
+    # The one test of test_head.py that runs FEBio; the rest of that file stays in the everyday run.
+    "tests/test_head.py::test_a_moving_skull_with_hard_tissue_passes_b_and_b2_and_a_wrong_expected_transform_fails_b":
+        SOLVE,
     # The saved lip mesh and the lab's files, which change rarely.
-    "tests/test_tetmesh.py": ("src/asrp_core/tetmesh.py", "data/tetmesh/", "tools/build_tetmesh.py",
-                              "tools/permutations.py"),                       # 43 s
+    "tests/test_tetmesh.py": ("src/asrp_core/tetmesh.py", "data/tetmesh/", "tools/build_tetmesh.py"),  # 43 s
     "tests/test_tetmesh_lattice.py": ("src/asrp_core/tetmesh.py", "src/asrp_core/asset/", "data/tetmesh/"),  # 8 s
     "tests/test_asset.py": (*ASSET, "src/asrp_core/scene.py", "src/asrp_core/tetmesh.py", "src/asrp_core/generate.py",
                             "src/asrp_core/skinning.py", "src/asrp_core/cli.py"),  # 20 s
