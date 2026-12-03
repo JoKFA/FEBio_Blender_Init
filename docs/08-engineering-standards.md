@@ -52,24 +52,25 @@ asrp/
 1. **测试必须真的能失败**：每个新行为配会失败的测试（修 bug 先写复现失败测试）；断言具体误差或数量，合并请求里写明“如果写错，哪个测试会失败”。
 2. 测试数据用小合成例放 `tests/`，临时输出写临时目录；依赖仓库外实验室数据的测试在无数据机自动跳过并打印 `NOT VERIFIED`（发布前须在有数据机跑通）。
 3. **实验室事实必须先有会失败的检查**：写进文档之前先在 `tests/test_lab_facts.py` 加断言，数字标清运行、顶点、帧与统计口径；有实验室原始结果时直接比对，不用别的实验拼（[E-15](archive/explanations/E-15.md)）。
-4. **验证门（`uv run python tools/verify.py`）**：
+4. **验证门（`uv run python tools/verify.py`）**：每一级有时间上限。超了就把测试挪到下一级或登记成重测试，不放宽上限。
 
-| 级别 | 检查内容 | 耗时 | 适用时机 |
+| 级别 | 跑什么 | 时间上限 | 什么时候跑 |
 |---|---|---|---|
-| `--level docs` | `ruff`、防误提交检查、文档引用/中英/结果页与验证门测试（**不跑 `test_lab_facts.py`**） | 约 10 秒 | 只改文档（改实验室数字须补跑 `core`） |
-| `--level core` | 加上日常单元测试套件（不含慢测试，默认跳过 `tests/test_c02_*.py`）及守卫改动路径的工单测试 | 日常约 3 分钟；工单测试须实测 | 改代码或测试 |
-| 不带参数（`full`） | 加上 `ASRP_SLOW=1` 慢测试、改动路径工单测试、`asrp doctor`、manifest 校验与三份 Blender 检查脚本 | 须实测 | **合并前唯一“能合并”定义**；改插件必跑 |
-| `--level auto` | 按改动文件自动选级（供本机开发工具每轮调用，不能替代 `full`） | — | 迭代过程 |
+| `--level docs` | `ruff`、防误提交检查、文档测试 | 30 秒 | 只改了文档 |
+| `--level fast` | 上面两项检查，加日常测试（不含重测试） | 1 分钟 | 每改完一段；`--level auto` 只会选 `docs` 或 `fast`，供本机开发工具每轮调用 |
+| 不带参数（`merge`） | `fast`，加上守着本次改动的重测试；改动碰到插件或回放桥时再加 Blender 冒烟 | 5 分钟 | **每个合并请求合并前，这是“能合并”的定义** |
+| `--level release` | `fast`，加上全部重测试（真实嘴唇、封存基线 `C01`、实验室事实、核心工单测试）、`asrp doctor`、Blender 冒烟 | 30 分钟 | 一张卡收尾时；发给实验室之前 |
+| `--level panel` | 原型面板的检查：`tools/check_panel.py` 和绑在原型面板上的测试 | 不设 | 只在有人改原型面板时手动跑 |
 
-- **级别细则与耗时口径**（`tools/verify.py`）：
-  - `docs` 约 10 秒、`core` 日常套件约 3 分钟见 `tools/verify.py` 说明；`full` 级与追加工单测试耗时未在现有材料给出，须实测。
-  - `full` 级的三份 Blender 检查脚本为 `check_blender_addon.py`、`check_playback.py`、`tools/check_panel.py`（均从源码加载插件，仅 manifest 校验能查打包失败）。
-  - `auto` 按未提交与最近一次提交的改动选级（`pick_level`）：仅文档 → `docs`；含 `blender_addon/` 或无改动 → `full`；其余 → `core`。
-- **日常套件与工单测试**（`tests/conftest.py`、`tools/verify.py:TICKET_TESTS`、`ticket_tests`）：
-  - `tests/test_c02_*.py` 为任务卡工单测试（大量子进程、求解器与 Blender），**不进日常套件**，默认由 `pytest_collection_modifyitems` 跳过。
-  - 仅在三种情形运行：① 命令行直接点名该文件（`pytest <文件>` 或 `::<用例>`）；② 设 `ASRP_C02=1` 全跑（触及所守代码的合并请求合并前必跑）；
-    ③ 改动路径命中 `TICKET_TESTS` 前缀（含改动该文件自身）时，`core` 级与未设 `ASRP_C02=1` 的 `full` 级经 `ticket_tests()` 追加独立步骤（设 `ASRP_C02=1` 时主测试步已全跑）。
-  - `tests/test_t44_formats.py`（冻结线上格式）与 `tests/test_addon_layout.py`（入口模块只留注册）留在日常套件，每次 `core` / `full` 必跑。
+- **本次改动**：相对 `main` 的整个分支差异，加上未提交的文件。没有改动时 `auto` 选 `fast`。
+- **重测试**：要起真实嘴唇求解、Blender、或单个超过几秒的测试。清单和每一项守着哪些路径都在 `tests/tiers.py`，只此一处。
+  - 日常运行（`pytest`、`fast`）跳过它们，并打印一行原因。
+  - 三种情况下运行：命令行点名它所在的文件；设 `ASRP_HEAVY=1`（全部重测试）；`merge` 发现它守着的路径改了。
+  - `merge` 的 5 分钟上限有一个已知例外：改到场景库核心（`src/asrp_core/revision_store.py` 等）会带出多个核心工单测试，要十分钟上下，直到这些工单测试精简完。
+- **Blender 冒烟**：manifest 校验、`tools/check_blender_addon.py`（插件能调通 `asrp`）、`tools/check_playback.py`（FEBio 算完的结果在 Blender 里逐帧对得上）。只证明桥没断，不查界面。
+- **地基阶段原型面板解绑**：地基卡在命令行和核心数据层验收。`tools/check_panel.py` 和绑在原型面板上的测试不进 `fast`、`merge`、`release`，只在 `--level panel` 或点名时跑；新面板上线后这一级连同它的测试一起退役。
+- **工单测试**（`tests/test_c02_*.py`）：一张卡开发期间的验收脚手架，不是长期回归。核心部分登记为重测试；绑在原型面板上的归 `panel`。`ASRP_C02=1` 仍然全跑。卡收尾时把真正守着对外格式和静默算错的用例沉淀成精简的长期测试（如 `tests/test_t44_formats.py`），其余归档或删除。
+- `core`、`full` 是旧名字，分别等于 `fast`、`release`。
 
 5. **本机数据不进仓**：仓库外路径写在被忽略的 `.local/`（`ziva_trip_pointer.json`、`paths.json`）或环境变量 `ASRP_ZIVA_TRIP` / `ASRP_LAB_DATA`，由 `tools/local_paths.py` 读取；`tools/check_no_lab_files.py` 强制拦截 `.local/`、`AGENTS.md`、`CLAUDE.md`、`.claude/` 以及任何跟踪文本里出现本机绝对路径。
 
@@ -78,7 +79,7 @@ asrp/
 同时满足全部六条才算完成（“测试全绿”本身不等于完成）：
 - [ ] 任务卡每条验收标准达成并附**真实命令与真实输出**；
 - [ ] 经**真实入口**在真实形状数据（含空值/缺字段）上运行通过；
-- [ ] `uv run python tools/verify.py`（全量）退出码 0；
+- [ ] `uv run python tools/verify.py`（`merge` 级）退出码 0；一张卡收尾时再加一次 `--level release`；
 - [ ] 新行为有能失败的测试；
 - [ ] 受影响文档按第 7 节同步更新；
 - [ ] 至少一人审查通过（核范围、正确性、架构边界、单位坐标与文档；可用其他模型作第二意见，但合不由人定）。
