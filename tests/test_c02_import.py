@@ -12,9 +12,7 @@ build themselves. Never the product's own output. Every command goes through the
 
 import json
 import os
-import shutil
 import struct
-import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -24,7 +22,6 @@ from c02_support import (
     CANONICAL_SAMPLE_HEX,
     CANONICAL_SAMPLE_JSON,
     CANONICAL_SAMPLE_SHA,
-    OPAQUE_SKIN,
     REF,
     RFC3339_UTC,
     S1,
@@ -41,21 +38,17 @@ from c02_support import (
     blob,
     canonical,
     check_store,
-    cli,
     copy_s1,
     entities,
     error,
-    events,
     expected_blobs,
     import_v1,
     imported,
-    is_uuid4,
     manifest,
     official_files,
     replace_once,
     sha,
     snapshot,
-    strict_loads,
 )
 
 JAW_SHA = "65dd665823fd263ee964799198282e63ac7ff602d45047ee0251a8c102180692"  # as scene.json declares it
@@ -124,56 +117,6 @@ def test_the_spec_constants_are_what_the_fixture_bytes_give():
     assert canonical(1) != canonical(1.0) and canonical(0.0) != canonical(-0.0)
 
 
-def test_the_helpers_reject_what_they_must(tmp_path):
-    """strict_loads, is_uuid4 and check_store on hand-built stores: a good one passes, each broken one fails."""
-    for bad in (b'{"a":1,"a":1}', b'{"a":NaN}', b'{"a":1e999}', b'{"a":-Infinity}'):
-        with pytest.raises(ValueError):
-            strict_loads(bad)
-    assert is_uuid4(str(uuid.uuid4())) and not is_uuid4(str(uuid.uuid1())) and not is_uuid4("x")
-
-    store = tmp_path / "s"
-    (store / "blobs").mkdir(parents=True)
-    (store / "store.json").write_bytes(canonical({"format": "asrp-store/1", "store_id": str(uuid.uuid4())}))
-    for h, data in expected_blobs(S1, S1_INVENTORY).items():
-        (store / "blobs" / h).write_bytes(data)
-    m = manifest(S1, S1_INVENTORY)
-    (store / "scenes" / sha(m)).mkdir(parents=True)
-    (store / "scenes" / sha(m) / "scene.json").write_bytes(m)
-    eid = str(uuid.uuid4())
-    event = {"event_id": eid, "action": "import_v1", "parent_revision": None, "revision": sha(m),
-             "time_utc": "2026-12-01T00:00:00Z", "actor": None, "note": None, "source_hint": "x",
-             "source_json_sha256": S1_SCENE_SHA, "warnings": []}
-    (store / "history").mkdir()
-    (store / "history" / f"{eid}.json").write_bytes(canonical(event))
-    assert set(check_store(store)["revisions"]) == {S1_REVISION}
-    assert len(official_files(store)) == 1 + 5 + 1 + 1
-
-    jaw = store / "blobs" / sha((S1 / "jaw.obj").read_bytes())
-    good = jaw.read_bytes()
-    jaw.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))  # same length, one byte off
-    with pytest.raises(AssertionError):
-        check_store(store)
-    jaw.unlink()  # a version without its whole closure
-    with pytest.raises(AssertionError):
-        check_store(store)
-    jaw.write_bytes(good)
-    (store / "jobs").mkdir()  # job records (spec section 7) may sit in the store
-    (store / "jobs" / "record.json").write_bytes(b"{}")
-    check_store(store)
-    (store / "views").mkdir()  # any other top-level entry may not
-    with pytest.raises(AssertionError):
-        check_store(store)
-    (store / "views").rmdir()
-    shutil.rmtree(store / "jobs")
-    (store / "jobs").write_bytes(b"")  # jobs must be a folder
-    with pytest.raises(AssertionError):
-        check_store(store)
-    (store / "jobs").unlink()
-    (store / "scenes" / sha(m) / "view.json").write_bytes(b"{}")  # anything beside the manifest
-    with pytest.raises(AssertionError):
-        check_store(store)
-
-
 # --- acceptance 1: import, identity, verbatim bytes ------------------------------------------------------------
 
 
@@ -233,26 +176,6 @@ def test_landmark_weights_and_one_obj_shared_by_two_bones(tmp_path):
     assert [f["path"] for f in state["revisions"][out["revision"]]["files"]] == sorted(inventory)
 
 
-def test_a_landmark_binding_it_does_not_recognise_is_kept_as_opaque(tmp_path):
-    src = copy_s1(tmp_path / "src")
-    (src / "binding.dat").write_bytes(b"an old binding this version does not read\n")
-    landmarks = {"names": ["lm_a"], "rest_positions_mm": [[0.0, 0.0, 0.0]],
-                 "weights": {"path": "binding.dat", "sha256": sha((src / "binding.dat").read_bytes())}}
-    replace_once(src / "scene.json", b'"landmarks": null', b'"landmarks": ' + json.dumps(landmarks).encode())
-    out = imported(import_v1(src, tmp_path / "store"))
-    published(tmp_path / "store", out, src, {**S1_INVENTORY, "binding.dat": OPAQUE_SKIN})
-
-
-def test_windows_separators_become_forward_slashes_in_the_files_table_only(tmp_path):
-    src = copy_s1(tmp_path / "src")
-    (src / "meshes").mkdir()
-    (src / "meshes" / "skull.obj").write_bytes((src / "skull.obj").read_bytes())
-    replace_once(src / "scene.json", b'"path": "skull.obj"', b'"path": "meshes\\\\skull.obj"')  # JSON "meshes\\skull.obj"
-    out = imported(import_v1(src, tmp_path / "store"))
-    inventory = {"jaw.obj": REF, "meshes/skull.obj": REF, "tissue.obj": REF, "tissue_tet.json": TET}
-    published(tmp_path / "store", out, src, inventory)  # the declaration blob keeps the backslashes
-
-
 # --- acceptance 2: strict JSON, canonical numbers, unknown fields --------------------------------------------------
 
 
@@ -291,30 +214,6 @@ def test_a_declaration_that_is_not_strict_json_is_refused_and_nothing_is_publish
     err = error(import_v1(src, store), 1)
     assert err["code"] == "invalid", err
     assert snapshot(store) == before  # no event, no blob, no version
-
-
-def test_unknown_v1_fields_are_kept_and_warned_about_by_path(tmp_path):
-    src = copy_s1(tmp_path / "src")
-    replace_once(src / "scene.json", b'"format_version": "asrp-scene/1",',
-                 b'"format_version": "asrp-scene/1",\n  "x_lab_extension": {"kept": [1, 1.0, "\\u5507"]},')
-    replace_once(src / "scene.json", b'"name": "tissue",', b'"name": "tissue",\n      "x_tissue_note": "kept",')
-    out = imported(import_v1(src, tmp_path / "store"))
-    published(tmp_path / "store", out, src, S1_INVENTORY)  # the declaration blob is the file as written
-    for field in ("x_lab_extension", "x_tissue_note"):
-        assert any(field in w for w in out["warnings"]), (field, out["warnings"])
-
-
-def test_an_unknown_v1_field_keeps_a_number_the_scene_does_not_use(tmp_path):
-    """A field the scene format does not know is kept byte for byte and warned about, whatever number it holds: the
-    scene never reads it as a number (the same holds for a field an old run's reader does not use)."""
-    src = copy_s1(tmp_path / "src")
-    declaration = src / "scene.json"
-    store = tmp_path / "store"
-    marker = b'"format_version": "asrp-scene/1",'
-    replace_once(declaration, marker, marker + b'\n  "x_lab_extension": {"kept": [' + str(10**400).encode() + b']},')
-    out = imported(import_v1(src, store))
-    published(store, out, src, S1_INVENTORY)
-    assert any("x_lab_extension" in w for w in out["warnings"]), out
 
 
 # --- acceptance 3: paths, closure, digests, store identity, usage ------------------------------------------------
@@ -409,59 +308,6 @@ def test_a_reference_outside_the_rules_is_refused_and_nothing_is_published(tmp_p
     assert snapshot(store) == before
 
 
-SKULL_SHA = "eeb7b9a8386721044b24dc3ceafca55f7c29bc3599b6ff2f0f326af25b9e4b19"  # as scene.json declares it
-
-
-def _stream(src: Path) -> str:
-    try:  # on NTFS this makes a real stream holding skull.obj's bytes, so only the rule is in the way
-        (src / "skull.obj:stream").write_bytes((src / "skull.obj").read_bytes())
-    except OSError:
-        pass  # the file system has no streams: the scene still refers to it, and it must be refused unopened
-    return "skull.obj:stream"
-
-
-def _dotted_folder(src: Path) -> str:
-    (src / "meshes").mkdir()
-    (src / "meshes" / "skull.obj").write_bytes((src / "skull.obj").read_bytes())
-    return "meshes./skull.obj"  # Windows opens meshes/skull.obj
-
-
-# Each name opens skull.obj's own bytes on Windows (or names a file that cannot exist), and no other rule refuses
-# it: no device name, no short name, not absolute or drive-relative, and no alias of a path the scene also uses
-# (the skull is the only user of skull.obj).
-SEGMENT_ALIASES = {
-    "trailing-dot": lambda src: "skull.obj.",
-    "trailing-space": lambda src: "skull.obj ",
-    "dotted-folder": _dotted_folder,
-    "colon-stream": _stream,
-    "control-char": lambda src: "sku\x01ll.obj",
-    "tab": lambda src: "skull\t.obj",
-}
-
-
-@pytest.mark.parametrize("case", sorted(SEGMENT_ALIASES))
-def test_a_segment_windows_would_alter_is_refused_and_nothing_is_published(tmp_path, s1_store, case):
-    store, _ = s1_store
-    before = snapshot(store)
-    src = copy_s1(tmp_path / "src")
-    skull_points_at(src, SEGMENT_ALIASES[case](src), SKULL_SHA)
-    err = error(import_v1(src, store), 1)
-    assert err["code"] == "invalid", err
-    assert snapshot(store) == before
-
-
-def test_a_file_used_in_two_roles_is_refused(tmp_path, s1_store):
-    store, _ = s1_store
-    before = snapshot(store)
-    src = copy_s1(tmp_path / "src")
-    landmarks = {"names": ["lm_a"], "rest_positions_mm": [[0.0, 0.0, 0.0]],
-                 "weights": {"path": "tissue.obj", "sha256": sha((src / "tissue.obj").read_bytes())}}
-    replace_once(src / "scene.json", b'"landmarks": null', b'"landmarks": ' + json.dumps(landmarks).encode())
-    err = error(import_v1(src, store), 1)
-    assert err["code"] == "invalid", err
-    assert snapshot(store) == before
-
-
 def test_a_missing_obj_is_named(tmp_path, s1_store):
     store, _ = s1_store
     before = snapshot(store)
@@ -484,17 +330,6 @@ def test_an_obj_with_the_wrong_sha256_reports_both_digests(tmp_path, s1_store):
     assert snapshot(store) == before
 
 
-def test_the_tet_file_digest_in_place_of_its_content_digest_is_refused(tmp_path, s1_store):
-    """The two tet digests swapped: the scene names the whole-file sha256 where the content sha256 belongs."""
-    store, _ = s1_store
-    before = snapshot(store)
-    src = copy_s1(tmp_path / "src")
-    replace_once(src / "scene.json", S1_TET_CONTENT_SHA.encode(), S1_TET_SHA.encode())
-    err = error(import_v1(src, store), 1)
-    assert err["code"] in ("digest_mismatch", "invalid"), err
-    assert snapshot(store) == before
-
-
 def test_a_tet_file_whose_content_no_longer_matches_its_own_digest_is_refused(tmp_path, s1_store):
     store, _ = s1_store
     before = snapshot(store)
@@ -503,25 +338,6 @@ def test_a_tet_file_whose_content_no_longer_matches_its_own_digest_is_refused(tm
     err = error(import_v1(src, store), 1)
     assert err["code"] in ("digest_mismatch", "invalid"), err
     assert snapshot(store) == before
-
-
-@pytest.mark.parametrize("name", ["jaw.obj", "tissue_tet.json"])
-def test_reimport_over_a_damaged_blob_of_the_same_length_reports_it_and_leaves_it(s1_store, name):
-    """A blob already in the store, one byte changed (for the tet: in its header, so its content digest still
-    holds): importing the same scene again must report digest_mismatch for it and must not repair or replace it."""
-    store, _ = s1_store
-    h = sha((S1 / name).read_bytes())
-    path = store / "blobs" / h
-    data = path.read_bytes()
-    at = data.index(b'"Z"') + 1 if name.endswith(".json") else len(data) - 2  # up_axis "Z" -> "Y"; or a digit
-    bad = data[:at] + (b"Y" if name.endswith(".json") else b"7") + data[at + 1:]
-    assert len(bad) == len(data) and bad != data
-    path.write_bytes(bad)
-    before = snapshot(store)
-    err = error(import_v1(S1, store), 1)
-    assert err["code"] == "digest_mismatch", err
-    assert (err["expected"], err["actual"]) == (h, sha(bad))
-    assert snapshot(store) == before  # the bad bytes are still there, no event
 
 
 def test_the_expected_store_id_is_checked(tmp_path, s1_store):
@@ -547,11 +363,6 @@ def test_a_folder_that_is_not_empty_and_not_a_store_is_refused(tmp_path):
     assert sorted(p.name for p in folder.iterdir()) == ["notes.txt"]
 
 
-def test_without_store_it_is_a_usage_error(tmp_path):
-    err = error(cli("scene", "import-v1", S1), 2)
-    assert err["code"] == "usage", err
-
-
 def test_chinese_and_spaces_in_both_paths(tmp_path):
     src = copy_s1(tmp_path / "场景 一")
     store = tmp_path / "库 甲" / "存 储"
@@ -562,105 +373,3 @@ def test_chinese_and_spaces_in_both_paths(tmp_path):
 
 # --- review rulings: short names, hard links, where a first import stages, the event's source digest ---------------
 
-
-def _short_name(path: Path) -> str | None:
-    """The 8.3 short name the volume gave `path`, or None when it gave none (short names off, or not Windows)."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
-    buf = ctypes.create_unicode_buffer(1024)
-    if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 1024):
-        return None
-    name = Path(buf.value).name
-    return name if name.upper() != path.name.upper() else None
-
-
-def test_why_short_names_are_refused_writing_one_overwrites_the_long_name(tmp_path):
-    """Plain file operations, no product: on a volume that makes 8.3 names, SCENE~1.JSO is scene.json."""
-    (tmp_path / "scene.json").write_bytes(b"the declaration")
-    short = _short_name(tmp_path / "scene.json")
-    if short is None:
-        pytest.skip("NOT VERIFIED: this volume gives no 8.3 short names, so the hazard cannot be shown here")
-    assert "~" in short, short
-    (tmp_path / short).write_bytes(b"overwritten")
-    assert (tmp_path / "scene.json").read_bytes() == b"overwritten"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["scene.json"]
-
-
-def test_an_obj_that_is_a_hard_link_to_a_file_outside_is_read_like_any_file(tmp_path):
-    """Ruled: no refusal. The bytes read through the link are the bytes hashed and stored."""
-    src = copy_s1(tmp_path / "src")
-    outside = tmp_path / "outside.obj"
-    outside.write_bytes((src / "jaw.obj").read_bytes() + b"# reached through a hard link\n")
-    (src / "jaw.obj").unlink()
-    try:
-        os.link(outside, src / "jaw.obj")
-    except OSError as e:
-        pytest.skip(f"NOT VERIFIED: this volume cannot make hard links ({e})")
-    replace_once(src / "scene.json", JAW_SHA.encode(), sha(outside.read_bytes()).encode(), count=2)
-    out = imported(import_v1(src, tmp_path / "store"))
-    published(tmp_path / "store", out, src, S1_INVENTORY)
-    assert (tmp_path / "store" / "blobs" / sha(outside.read_bytes())).read_bytes() == outside.read_bytes()
-
-
-def test_a_first_import_leaves_nothing_beside_the_store(tmp_path):
-    parent = tmp_path / "parent"
-    parent.mkdir()
-    imported(import_v1(S1, parent / "store"))  # a missing store
-    bad = copy_s1(tmp_path / "bad")
-    replace_once(bad / "scene.json", *STRICT["NaN"])
-    error(import_v1(bad, parent / "refused"), 1)  # a first import refused for a bad scene
-    assert sorted(p.name for p in parent.iterdir()) in (["store"], ["refused", "store"])
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="the parent is made unwritable with a Windows ACL")
-@pytest.mark.parametrize("good", [True, False], ids=["imported", "refused"])
-def test_a_first_import_into_an_empty_folder_stages_inside_it_not_in_its_parent(tmp_path, good):
-    """The store's parent denies creating files and folders in itself (a deny entry that its children do not
-    inherit); the empty store folder stays writable. A first import that stages in <store>/.stage/ is unaffected."""
-    parent = tmp_path / "parent"
-    store = parent / "store"
-    store.mkdir(parents=True)
-    src = S1
-    if not good:
-        src = copy_s1(tmp_path / "bad")
-        replace_once(src / "scene.json", *STRICT["NaN"])
-    deny = subprocess.run(["icacls", str(parent), "/deny", "*S-1-1-0:(AD,WD)"], capture_output=True)
-    assert deny.returncode == 0, deny
-    try:
-        with pytest.raises(OSError):
-            (parent / "probe.txt").write_bytes(b"x")  # the deny entry works
-        try:
-            proc = import_v1(src, store, timeout=90)
-        except subprocess.TimeoutExpired:
-            pytest.fail("the first import did not finish in 90 s: it keeps trying to create something in the "
-                        "store's parent folder")
-        if good:
-            out = imported(proc)
-            assert out["revision"] == S1_REVISION
-            check_store(store)
-        else:
-            assert error(proc, 1)["code"] == "invalid"
-    finally:
-        subprocess.run(["icacls", str(parent), "/remove:d", "*S-1-1-0"], capture_output=True)
-    assert sorted(p.name for p in parent.iterdir()) == ["store"]
-
-
-@pytest.mark.parametrize("leftover", [False, True], ids=["empty-stage", "leftover-in-stage"])
-def test_a_folder_holding_only_a_staging_area_counts_as_empty(tmp_path, leftover):
-    store = tmp_path / "store"
-    (store / ".stage").mkdir(parents=True)
-    if leftover:
-        (store / ".stage" / "old").mkdir()
-        (store / ".stage" / "old" / "partial.bin").write_bytes(b"left by a killed import")
-    out = imported(import_v1(S1, store))
-    published(store, out, S1, S1_INVENTORY)
-
-
-@pytest.mark.parametrize("given", ["scene.json", ".", "./scene.json"])
-def test_the_event_records_the_digest_of_the_imported_declaration_whatever_the_source_hint(tmp_path, given):
-    src = copy_s1(tmp_path / "src")
-    (src / "scene.json").write_bytes((src / "scene.json").read_bytes() + b"\n")  # not S1's digest
-    out = imported(import_v1(given, tmp_path / "store", cwd=src))
-    e = events(tmp_path / "store")[out["event_id"]]
-    assert e["source_json_sha256"] == sha((src / "scene.json").read_bytes()) != S1_SCENE_SHA

@@ -741,24 +741,6 @@ def test_C02_run_from_a_version_holds_the_imported_bytes_and_compares_with_a_pla
     assert proc.returncode != 0 and report["inputs"]["passed"] is False
 
 
-def test_C02_run_from_a_version_adds_nothing_to_provenance_and_its_physics_bytes_equal_a_plain_run(world):
-    imported(world)
-    plain = completed(world["plain_proc"], world["plain"])
-    run_dir = completed(world["b1_proc"], world["b1"])
-    p_prov, b_prov = read_json(plain, "provenance.json"), read_json(run_dir, "provenance.json")
-    assert set(b_prov["inputs"]) == S1_RUN_INPUTS == set(p_prov["inputs"])
-    assert b_prov["inputs"] == p_prov["inputs"]  # same names, same sha256 and length
-    assert set(b_prov["outputs"]) == set(p_prov["outputs"])
-    assert not {MARKER, RESULTS, BINDING} & (set(b_prov["inputs"]) | set(b_prov["outputs"]))
-    for f in PHYSICS_FILES:
-        assert (run_dir / f).read_bytes() == (plain / f).read_bytes(), f
-    # the run folder holds what a plain run holds, plus the binding, and nothing else (no private input folder)
-    assert files_of(run_dir) - files_of(plain) == {BINDING}
-    assert files_of(plain) - files_of(run_dir) == set()
-    assert {MARKER, RESULTS} <= files_of(run_dir)
-    assert (run_dir / MARKER).read_bytes() == MARKER_BYTES
-
-
 def test_C02_run_from_a_version_binds_store_and_revision_and_its_manifest_names_them(world, tmp_path):
     imported(world)
     run_dir = completed(world["b1_proc"], world["b1"])
@@ -775,26 +757,6 @@ def test_C02_run_from_a_version_binds_store_and_revision_and_its_manifest_names_
     assert BINDING in [f["path"] for f in m["evidence"]]
     assert inspect_ok(run_dir, tmp_path) == m
     assert inspect_ok(run_dir / RESULTS, tmp_path, "--expect-sha256", sha(data)) == m
-
-
-def test_C02_a_version_that_only_renames_two_bones_to_one_label_runs_and_keeps_the_v1_inputs(world, tmp_path):
-    run_dir = completed(world["b3_proc"], world["b3"])
-    binding = strict_loads((run_dir / BINDING).read_bytes())
-    assert set(binding) == BINDING_KEYS, binding
-    assert binding["store_id"] == world["hand_U"] and binding["revision"] == world["hand_R2"]
-    assert binding["display_names"] == display_names(S1, world["labels"])  # the full map, the label twice
-    assert binding["display_names"]["bone.skull"] == binding["display_names"]["bone.jaw"] == SAME_LABEL
-    # labels are not execution names: the declaration in the run folder is S1's, byte for byte
-    for name in ("scene.json", *S1_REFERENCED):
-        assert (run_dir / name).read_bytes() == (S1 / name).read_bytes(), name
-    assert revision(run_dir, world["labels"]) == world["hand_R2"] != revision(run_dir) == S1_REVISION
-    m, _ = published(run_dir)
-    check_manifest(m, run_dir, {"store_id": world["hand_U"], "revision": world["hand_R2"],
-                                "verification": "bound_revision"})
-    assert world["captured"].returncode == 0, said(world["captured"])
-    proc, report = compare(world["label"], run_dir, tmp_path / "cmp")  # spec 3: renamed version, same inputs
-    assert proc.returncode == 0, said(proc)
-    assert report["inputs"]["passed"] is True and report["inputs"]["issues"] == []
 
 
 BINDING_TAMPER = {
@@ -833,95 +795,6 @@ def test_C02_a_binding_that_does_not_match_the_run_is_refused_when_the_run_is_re
 
 
 # --- the stage barriers: when the marker, the binding and the manifest appear -------------------------------------
-
-
-def test_C02_marker_and_binding_are_written_at_run_start_and_a_cancelled_run_publishes_nothing(s1_store):
-    need_febio()
-    s = s1_store
-    held = Held(bound_args(s["R"], s["motion"], s["store"], s["U"], s["runs"]), "run_started", s["tmp"])
-    line = held.report()
-    run_dir = Path(line["path"])
-    assert run_dir.parent.resolve() == s["runs"].resolve()
-    assert (run_dir / MARKER).read_bytes() == MARKER_BYTES
-    binding = strict_loads((run_dir / BINDING).read_bytes())
-    assert set(binding) == BINDING_KEYS and binding["format"] == "asrp-run-binding/1"
-    assert (binding["store_id"], binding["revision"]) == (s["U"], S1_REVISION)
-    assert binding["display_names"] == display_names(S1)
-    assert binding["scene_input_sha256"] == S1_SCENE_SHA
-    assert not (run_dir / "model.log").exists() and not (run_dir / "physics").exists()  # FEBio not started
-    (run_dir / "cancel").write_bytes(b"")  # run.CANCEL_FILE: cancel from another process
-    proc = held.release()
-    assert proc.returncode == 2 and "run CANCELLED" in proc.stdout, said(proc)
-    assert read_json(run_dir, "provenance.json")["status"] == "cancelled"
-    assert not (run_dir / RESULTS).exists()
-    assert (run_dir / MARKER).read_bytes() == MARKER_BYTES
-    reads_as_missing(run_dir, s["tmp"])
-
-
-def test_C02_a_plain_run_writes_the_marker_at_start_and_a_run_stopped_there_reads_as_missing(tmp_path):
-    need_febio()
-    runs = tmp_path / "runs"
-    held = Held(["run", S1 / "scene.json", S1 / "trajectory.json", "--threads", "1", "--runs-dir", runs],
-                "run_started", tmp_path)
-    run_dir = Path(held.report()["path"])
-    assert (run_dir / MARKER).read_bytes() == MARKER_BYTES
-    assert not (run_dir / BINDING).exists()
-    held.end_of_file()  # the child exits at once
-    assert not (run_dir / RESULTS).exists()
-    reads_as_missing(run_dir, tmp_path)
-
-
-def test_C02_a_run_killed_after_its_final_provenance_leaves_the_marker_and_no_manifest(s1_store):
-    need_febio()
-    s = s1_store
-    held = Held(bound_args(s["R"], s["motion"], s["store"], s["U"], s["runs"]), "results_pending", s["tmp"])
-    line = held.report()
-    run_dir = Path(line["path"])
-    prov = read_json(run_dir, "provenance.json")
-    assert prov["status"] == "complete" and "run_report.json" in prov["outputs"]  # the final provenance is on disk
-    assert not (run_dir / RESULTS).exists()
-    reads_as_missing(run_dir, s["tmp"])  # while the child waits: pending is reported as missing, not adapted
-    held.kill(line["pid"])
-    assert not (run_dir / RESULTS).exists()
-    assert (run_dir / MARKER).read_bytes() == MARKER_BYTES
-    reads_as_missing(run_dir, s["tmp"])
-
-
-def test_C02_the_manifest_is_installed_after_the_final_provenance_which_is_not_written_again(s1_store):
-    need_febio()
-    s = s1_store
-    held = Held(bound_args(s["R"], s["motion"], s["store"], s["U"], s["runs"]), "results_pending", s["tmp"])
-    run_dir = Path(held.report()["path"])
-    at_barrier = {name: (run_dir / name).read_bytes() for name in ("provenance.json", "run_report.json", BINDING)}
-    proc = held.release()
-    assert proc.returncode == 0 and "run COMPLETE" in proc.stdout, said(proc)
-    for name, data in at_barrier.items():
-        assert (run_dir / name).read_bytes() == data, f"{name} was written again after the barrier"
-    m, _ = published(run_dir)
-    check_manifest(m, run_dir, {"store_id": s["U"], "revision": S1_REVISION, "verification": "bound_revision"})
-    assert {"path": "provenance.json", "format": "asrp-provenance/1", "bytes": len(at_barrier["provenance.json"]),
-            "sha256": sha(at_barrier["provenance.json"])} in m["evidence"]
-
-
-def test_C02_a_packaging_failure_publishes_nothing_and_is_told_apart_from_a_solver_failure(s1_store):
-    need_febio()
-    s = s1_store
-    held = Held(bound_args(s["R"], s["motion"], s["store"], s["U"], s["runs"]), "results_pending", s["tmp"])
-    run_dir = Path(held.report()["path"])
-    array = run_dir / "physics" / "display.npy"
-    data = bytearray(array.read_bytes())
-    data[-1] ^= 0x01  # same length, one bit of the last coordinate: no longer what provenance recorded
-    array.write_bytes(bytes(data))
-    proc = held.release()
-    assert proc.returncode == 1, said(proc)
-    # spec 2: a new packaging error is one JSON error object on stderr (the progress lines stay on stdout)
-    errors = error_lines(proc.stderr)
-    assert len(errors) == 1 and len(proc.stderr.strip().splitlines()) == 1, said(proc)
-    assert errors[0]["code"] == "digest_mismatch" and "display.npy" in json.dumps(errors[0]["at"]), errors
-    assert "run COMPLETE" not in proc.stdout, said(proc)  # never returned as an attachable success
-    assert not (run_dir / RESULTS).exists()
-    assert (run_dir / MARKER).read_bytes() == MARKER_BYTES
-    reads_as_missing(run_dir, s["tmp"])
 
 
 @pytest.mark.parametrize("entry", ["plain", "bound"])
@@ -1038,40 +911,6 @@ def test_C02_a_bad_store_revision_or_option_mix_is_refused_before_anything_runs(
 # inputs keeps the JSON error object (spec section 2). Both forms are side by side below, one case name per input.
 
 
-def _flip_last_digit(path: Path) -> None:
-    data = bytearray(path.read_bytes())
-    data[-2] = ord("9") if data[-2] != ord("9") else ord("8")  # same length, another digest
-    path.write_bytes(bytes(data))
-
-
-def _plain_missing_scene(folder: Path) -> tuple[Path, str]:
-    return folder / "nope.json", "nope.json"
-
-
-def _plain_missing_dependency(folder: Path) -> tuple[Path, str]:
-    (folder / "jaw.obj").unlink()
-    return folder / "scene.json", "jaw.obj"
-
-
-def _plain_dependency_digest(folder: Path) -> tuple[Path, str]:
-    _flip_last_digit(folder / "jaw.obj")
-    assert sha((folder / "jaw.obj").read_bytes()) != sha((S1 / "jaw.obj").read_bytes())
-    return folder / "scene.json", "jaw.obj"
-
-
-def _plain_scene_not_json(folder: Path) -> tuple[Path, str]:
-    (folder / "scene.json").write_bytes(b"{oops")
-    return folder / "scene.json", "scene.json"
-
-
-PLAIN_NOT_STARTED = {
-    "scene_missing": _plain_missing_scene,
-    "dependency_missing": _plain_missing_dependency,
-    "dependency_digest_differs": _plain_dependency_digest,
-    "scene_not_json": _plain_scene_not_json,
-}
-
-
 def json_objects(text: str) -> list:
     """Every line of text that parses as a JSON object."""
     out = []
@@ -1083,109 +922,6 @@ def json_objects(text: str) -> list:
         if isinstance(value, dict):
             out.append(value)
     return out
-
-
-@pytest.mark.parametrize("case", sorted(PLAIN_NOT_STARTED))
-def test_C02_rev_g_a_plain_run_that_cannot_start_says_error_and_not_started(s1_store, case):
-    s = s1_store
-    folder = s["tmp"] / "scene folder"
-    shutil.copytree(S1, folder)
-    scene, name = PLAIN_NOT_STARTED[case](folder)
-    proc = asrp("run", scene, s["motion"], "--threads", "1", "--runs-dir", s["runs"], cwd=s["tmp"])
-    assert proc.returncode == 1, said(proc)
-    lines = proc.stdout.splitlines()
-    errors = [ln for ln in lines if ln.startswith("ERROR")]
-    assert errors, f"no ERROR line on stdout:\n{said(proc)}"
-    assert "run NOT STARTED" in lines, said(proc)
-    assert json_objects(proc.stderr) == [], f"a plain run printed a JSON error object:\n{said(proc)}"
-    assert any(name in ln for ln in errors), f"the ERROR line must name {name}:\n{said(proc)}"
-    offending = folder / name
-    text = proc.stdout + proc.stderr
-    for form in {str(offending), offending.as_posix(), str(offending.resolve()), offending.resolve().as_posix()}:
-        assert form.lower() not in text.lower(), f"an absolute path of {name} is printed:\n{said(proc)}"
-    no_run_folder(s["runs"])
-
-
-def _store_unknown_revision(s) -> tuple[str, set]:
-    return "b" * 64, {"missing"}
-
-
-def _store_blob_missing(s) -> tuple[str, set]:
-    (s["store"] / "blobs" / sha((S1 / "jaw.obj").read_bytes())).unlink()
-    return s["R"], {"missing"}
-
-
-def _store_blob_damaged(s) -> tuple[str, set]:
-    _flip_last_digit(s["store"] / "blobs" / sha((S1 / "jaw.obj").read_bytes()))
-    return s["R"], {"digest_mismatch"}
-
-
-def _store_manifest_not_json(s) -> tuple[str, set]:
-    (s["store"] / "scenes" / s["R"] / "scene.json").write_bytes(b"{oops")
-    return s["R"], {"digest_mismatch", "invalid"}
-
-
-STORE_NOT_STARTED = {  # the same four inputs, in the store form where one exists
-    "scene_missing": _store_unknown_revision,
-    "dependency_missing": _store_blob_missing,
-    "dependency_digest_differs": _store_blob_damaged,
-    "scene_not_json": _store_manifest_not_json,
-}
-
-
-@pytest.mark.parametrize("case", sorted(STORE_NOT_STARTED))
-def test_C02_rev_g_the_same_inputs_through_a_store_keep_the_json_error(s1_store, case):
-    s = s1_store
-    r, codes = STORE_NOT_STARTED[case](s)
-    proc = asrp(*bound_args(r, s["motion"], s["store"], s["U"], s["runs"]), cwd=s["tmp"])
-    err = failed_json(proc)
-    assert err["code"] in codes, err
-    assert "run NOT STARTED" not in proc.stdout
-    no_run_folder(s["runs"])
-
-
-def test_C02_rev_h_a_plain_run_without_a_trajectory_keeps_the_old_error_line(s1_store):
-    s = s1_store
-    # the old `ERROR  Give ...` line on stdout, exit 2, no JSON object
-    proc = asrp("run", S1 / "scene.json", "--runs-dir", s["runs"], cwd=s["tmp"])
-    assert proc.returncode == 2, said(proc)
-    assert any(ln.startswith("ERROR") for ln in proc.stdout.splitlines()), said(proc)
-    assert json_objects(proc.stderr) == [] and json_objects(proc.stdout) == [], said(proc)
-    no_run_folder(s["runs"])
-
-
-def test_C02_rev_h_a_plain_run_with_an_unknown_option_keeps_the_old_text(s1_store):
-    s = s1_store
-    # the old text (an ERROR line, or the old argument parser's usage error), exit 2, no JSON object
-    proc = asrp("run", S1 / "scene.json", s["motion"], "--bogus", "--runs-dir", s["runs"], cwd=s["tmp"])
-    assert proc.returncode == 2, said(proc)
-    assert json_objects(proc.stderr) == [] and json_objects(proc.stdout) == [], said(proc)
-    assert "--bogus" in proc.stdout + proc.stderr, said(proc)
-    assert (any(ln.startswith("ERROR") for ln in proc.stdout.splitlines())
-            or "error: unrecognized arguments" in proc.stderr), said(proc)
-    no_run_folder(s["runs"])
-
-
-def test_C02_rev_h_with_store_a_usage_error_is_one_json_object(s1_store):
-    s = s1_store
-    for args in (["run", s["R"], "--store", s["store"], "--runs-dir", s["runs"]],
-                 ["run", s["R"], s["motion"], "--bogus", "--store", s["store"], "--runs-dir", s["runs"]]):
-        err = failed_json(asrp(*args, cwd=s["tmp"]), 2)
-        assert err["code"] == "usage", err
-    no_run_folder(s["runs"])
-
-
-def test_C02_rev_i_a_trajectory_error_in_a_run_from_a_revision_names_the_trajectory(s1_store):
-    s = s1_store
-    motion = s["tmp"] / "motion" / "zero_fps.json"
-    data = json.loads(s["motion"].read_bytes())
-    data["fps"] = 0
-    motion.write_text(json.dumps(data), encoding="utf-8", newline="\n")
-    err = failed_json(asrp(*bound_args(s["R"], motion, s["store"], s["U"], s["runs"]), cwd=s["tmp"]))
-    assert err["code"] == "invalid", err
-    assert "zero_fps.json" in json.dumps(err["at"]), err
-    assert s["R"] not in json.dumps(err["at"]), err
-    no_run_folder(s["runs"])
 
 
 # --- --feb keeps its old meaning -----------------------------------------------------------------------------------

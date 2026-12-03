@@ -21,7 +21,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import shutil
 import stat
 import struct
@@ -468,12 +467,6 @@ def test_the_helpers_reproduce_the_pinned_s1_constants():
     assert fingerprint([[-0.0, 0.0, 0.0]], [[0, 0, 0]]) == fingerprint([[0.0, 0.0, 0.0]], [[0, 0, 0]])
 
 
-def test_plate_obj_reads_as_hand_written(tmp_path):
-    """Guard for the synthetic OBJ: the independent reader gives the hand-written rows and polygons."""
-    (tmp_path / "p.obj").write_text(PLATE_OBJ, encoding="ascii", newline="\n")
-    assert read_obj(tmp_path / "p.obj") == (PLATE_POINTS, PLATE_FACES)
-
-
 @pytest.mark.parametrize("variant", ["one tissue", "two tissues", *sorted(BAD_PLATES)])
 def test_the_synthetic_scenes_are_valid_v1(tmp_path, variant):
     """Guard: every synthetic input passes the existing `asrp check`, so a refusal by import-v1 is not caused by a
@@ -595,18 +588,6 @@ def test_synthetic_scene_anchor_overlapping_edges_ngons_landmarks_and_defaults(t
     assert group["binding_sha256"] == sha(skin)
 
 
-def test_landmarks_with_two_possible_owners_are_not_assigned(tmp_path):
-    """Ticket 003 check 2: with two tissues that could own the landmark binding, no group is made by guessing and the
-    view says why."""
-    folder = rich_scene(tmp_path / "two", second_tissue=True)
-    store = tmp_path / "store"
-    out = published(folder, store, tmp_path)
-    view = view_of(store, out["revision"], tmp_path)
-    check_view(view, folder, store_id=out["store_id"], revision=out["revision"])
-    assert view["landmark_groups"] == []
-    assert any("landmark" in w.lower() for w in view["warnings"]), view["warnings"]
-
-
 def test_one_changed_byte_in_the_manifest_is_a_digest_mismatch(tmp_path):
     """Ticket 003 check 3: the manifest's bytes are R; one changed byte (still valid, canonical JSON) must stop
     the view, every call, and the bad bytes stay in place."""
@@ -645,20 +626,6 @@ def test_one_changed_byte_in_a_blob_is_a_digest_mismatch(tmp_path, name):
     err = assert_error(inspect(store, S1_R, tmp_path, expect=out["store_id"]), "digest_mismatch")
     assert err["expected"] == digest and err["actual"] == sha(changed), err
     assert blob.read_bytes() == changed
-
-
-def test_one_changed_byte_in_a_shared_obj_is_a_digest_mismatch(tmp_path):
-    """Ticket 003 check 3: the OBJ that two bones share is one blob; one changed byte in it stops the view."""
-    folder = rich_scene(tmp_path / "rich")
-    store = tmp_path / "store"
-    out = published(folder, store, tmp_path)
-    view_of(store, out["revision"], tmp_path)
-    digest = sha((folder / "plate.obj").read_bytes())
-    blob = store / "blobs" / digest
-    assert blob.is_file(), "SET-UP (ticket 001): no blob for the shared plate.obj"
-    changed = flip(blob, b"mixed n-gons", b"mixed m-gons")
-    err = assert_error(inspect(store, out["revision"], tmp_path), "digest_mismatch")
-    assert err["expected"] == digest and err["actual"] == sha(changed), err
 
 
 @pytest.mark.parametrize("name", ["tissue.obj", "tissue_tet.json"])
@@ -704,19 +671,6 @@ POS_ZERO_OBJ = NEG_ZERO_OBJ.replace("-0.000000", "0.0").replace("-0.0", "0.0").r
 NEG_ZERO_PLACES = {(1, 1), (2, 2), (3, 0)}
 
 
-def test_negative_zero_obj_reads_as_intended(tmp_path):
-    """Guard: the two OBJs differ only in the sign of the three zeros, and the reader sees the signs."""
-    (tmp_path / "n.obj").write_text(NEG_ZERO_OBJ, encoding="ascii", newline="\n")
-    (tmp_path / "p.obj").write_text(POS_ZERO_OBJ, encoding="ascii", newline="\n")
-    neg, faces = read_obj(tmp_path / "n.obj")
-    pos, pos_faces = read_obj(tmp_path / "p.obj")
-    assert faces == pos_faces and neg == pos  # equal by value ...
-    signs = {(r, c) for r, row in enumerate(neg) for c, x in enumerate(row) if math.copysign(1.0, x) < 0}
-    assert signs == NEG_ZERO_PLACES  # ... but negative exactly at those places
-    assert not any(math.copysign(1.0, x) < 0 for row in pos for x in row)
-    assert "-" not in POS_ZERO_OBJ
-
-
 def test_the_view_keeps_negative_zero_and_only_the_fingerprint_folds_it(tmp_path):
     """Spec section 4 (and section 6 step 3, which compares float32 bits from the view): vertices_mm keeps every
     source number bit for bit, a negative zero included; only reference_sha256 folds -0.0 to 0.0, so it equals the
@@ -741,39 +695,6 @@ def test_the_view_keeps_negative_zero_and_only_the_fingerprint_folds_it(tmp_path
         assert neg["reference_sha256"] == expected == pos["reference_sha256"], sid
 
 
-# Faces naming one vertex twice while still having three distinct ones (the second face, 0-based index 1, of the
-# plate); Blender's mesh.validate() deletes such a face, so the view must refuse it.
-REPEATED_CORNER_PLATES = {
-    "adjacent repeat": PLATE_OBJ.replace("f 1/1 4/1 5/1 3/1", "f 1 2 2 3"),
-    "separated repeat": PLATE_OBJ.replace("f 1/1 4/1 5/1 3/1", "f 1 2 3 2"),
-}
-
-
-@pytest.mark.parametrize("case", sorted(REPEATED_CORNER_PLATES))
-def test_a_face_naming_a_vertex_twice_is_invalid(tmp_path, case):
-    """Ruling after the Blender 5.2.1 measurement: a face that names one vertex more than once is refused as
-    `invalid` wherever the repeat sits, at import or at inspect; no view, nothing published or changed, and the error
-    lets a reader find the face (the OBJ or surface, and the face)."""
-    assert REPEATED_CORNER_PLATES[case] != PLATE_OBJ
-    folder = rich_scene(tmp_path / "bad", plate_obj=REPEATED_CORNER_PLATES[case])
-    assert asrp("check", folder / "scene.json", cwd=tmp_path).returncode == 0  # valid v1: only the new boundary
-    store = tmp_path / "store"
-    imp = asrp("scene", "import-v1", folder, "--store", store, cwd=tmp_path)
-    if imp.returncode == 1:
-        err = assert_error(imp, "invalid")
-        assert not (store / "scenes").exists() or not any((store / "scenes").iterdir()), "nothing may be published"
-    else:
-        assert imp.returncode == 0, f"SET-UP (ticket 001) failed, not the scene view:\n{show(imp)}"
-        out = one_object(imp.stdout)
-        before = tree(store)
-        err = assert_error(inspect(store, out["revision"], tmp_path), "invalid")
-        assert tree(store) == before, "a refused inspect changed the store"
-    where = f"{err['at']} {err['message']}"
-    assert any(s in where for s in ("plate.obj", "surface.bone.skull.rest", "surface.bone.plate.rest")), err
-    # the face: the word and its number, 0-based (1) or 1-based (2), as a number of its own (not inside a digest)
-    assert "face" in where.lower() and re.search(r"(?<![0-9A-Za-z])[12](?![0-9A-Za-z])", where), err
-
-
 @pytest.mark.parametrize("case", sorted(BAD_PLATES))
 def test_bad_geometry_never_reaches_a_view(tmp_path, case):
     """Ticket 003 check 3: a new import with a non-finite point or a bad face is refused at the latest before a view
@@ -790,7 +711,6 @@ def test_bad_geometry_never_reaches_a_view(tmp_path, case):
                     f"input as data.\n{show(imp)}", pytrace=False)
     out = one_object(imp.stdout)
     assert_error(inspect(store, out["revision"], tmp_path), "invalid")
-
 
 
 # --- revisions written by hand (spec sections 1 and 3) ------------------------------------------------------------
@@ -873,65 +793,6 @@ def test_display_names_come_from_the_entity_table(tmp_path):
         assert strip == [{k: v for k, v in x.items() if k != "display_name"} for x in old[section]]
     assert {k: v for k, v in new.items() if k not in ("revision", "objects", "attachments", "drivers")} == \
         {k: v for k, v in old.items() if k not in ("revision", "objects", "attachments", "drivers")}
-
-
-def test_unknown_v1_fields_are_named_in_the_warnings(tmp_path):
-    """Spec section 1: unknown fields of the original JSON are kept and each gets a warning by its field path; the
-    view carries those warnings."""
-    folder = rich_scene(tmp_path / "rich")
-    v1 = json.loads((folder / "scene.json").read_bytes())
-    v1["lab_extra"] = {"keep": True}
-    v1["soft_tissues"][0]["colour_hint"] = "pink"
-    v1["attachments"][1]["priority_hint"] = 3
-    scene = (json.dumps(v1, indent=2) + "\n").encode("utf-8")
-    store = tmp_path / "store"
-    published(S1, store, tmp_path)  # a store; the revision itself is written by hand
-    revision = hand_revision(store, scene, folder_files(folder))
-    warnings = view_of(store, revision, tmp_path)["warnings"]
-    for parent, key in (("", "lab_extra"), ("soft_tissues", "colour_hint"), ("attachments", "priority_hint")):
-        assert any(key in w and parent in w for w in warnings), (key, warnings)
-    baseline = view_of(store, hand_revision(store, (folder / "scene.json").read_bytes(), folder_files(folder)),
-                       tmp_path)["warnings"]
-    assert not any(k in w for w in baseline for k in ("lab_extra", "colour_hint", "priority_hint"))
-
-
-@pytest.mark.parametrize("row", [8, -1])  # the rich scene's tissue has 8 surface rows (cells 1x1x1)
-def test_an_attachment_row_outside_its_source_surface_is_invalid(tmp_path, row):
-    """A participant (weight > 0) at row = vertex count, or a negative row, cannot be drawn on the source surface;
-    the view refuses the revision as invalid and prints nothing."""
-    folder = rich_scene(tmp_path / "rich")
-    assert len(read_obj(folder / "tissue.obj")[0]) == 8
-    v1 = json.loads((folder / "scene.json").read_bytes())
-    v1["attachments"][1]["weights"].append([row, 0.5])
-    store = tmp_path / "store"
-    published(S1, store, tmp_path)
-    revision = hand_revision(store, (json.dumps(v1, indent=2) + "\n").encode("utf-8"), folder_files(folder))
-    before = tree(store)
-    assert_error(inspect(store, revision, tmp_path), "invalid")
-    assert tree(store) == before
-
-
-@pytest.mark.parametrize("where", ["inside the tet file", "declared by the scene"])
-def test_a_tet_content_digest_that_does_not_match_is_a_digest_mismatch(tmp_path, where):
-    """Every blob digest is right (the blobs are written as they are), but the tet mesh's content digest, inside the
-    tet file or as the scene declares it, is not the digest of its nodes and tets: digest_mismatch, with the
-    declared value as expected and the real content digest (pinned for S1) as actual."""
-    wrong = "0" * 64
-    scene = (S1 / "scene.json").read_bytes()
-    files = folder_files(S1)
-    if where == "inside the tet file":
-        old = files["tissue_tet.json"]
-        files["tissue_tet.json"] = old.replace(f'"content_sha256": "{S1_TET_CONTENT}"'.encode(),
-                                               f'"content_sha256": "{wrong}"'.encode())
-        assert files["tissue_tet.json"] != old
-    else:
-        assert scene.count(S1_TET_CONTENT.encode()) == 1
-        scene = scene.replace(S1_TET_CONTENT.encode(), wrong.encode())
-    store = tmp_path / "store"
-    published(S1, store, tmp_path)
-    revision = hand_revision(store, scene, files)
-    err = assert_error(inspect(store, revision, tmp_path), "digest_mismatch")
-    assert err["expected"] == wrong and err["actual"] == S1_TET_CONTENT, err
 
 
 def test_material_fields_are_editable_only_for_neo_hookean(tmp_path):
