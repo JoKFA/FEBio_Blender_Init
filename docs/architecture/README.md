@@ -12,7 +12,7 @@
 
 | 文档 | 涵盖内容 | 关联决策与任务 |
 |---|---|---|
-| **本页** | 四处核心边界、模块职责、CLI 全景（现行 + 新增）、与实验室代码的分界 | [ADR-46](../decisions/ADR-46.md)–[ADR-54](../decisions/ADR-54.md) |
+| **本页** | 四处核心边界、模块职责、CLI 全景（现行 + 新增）、与实验室代码的分界 | [ADR-46](../decisions/ADR-46.md)–[ADR-54](../decisions/ADR-54.md)、[ADR-61](../decisions/ADR-61.md) |
 | [scene-and-data.md](scene-and-data.md) | 六种落盘数据形态、版本与未知字段契约、场景版本库落盘与 `.blend` 引用 | [ADR-46](../decisions/ADR-46.md) · [T-44](../tasks/T-44.md)、[T-45](../tasks/T-45.md) |
 | [store-and-results-interface.md](store-and-results-interface.md) | 版本库、视图、编辑、结果、回放、作业与 `.blend` 引用的现行接口与示例 | [ADR-55](../decisions/ADR-55.md)–[ADR-60](../decisions/ADR-60.md) |
 | [build-and-attachments.md](build-and-attachments.md) | 五层设置归属、`legacy-v1`/`demo-v1`、计算网格、粘连三层表达与 FEBio 三路实现、骨头通道预分配与旧入口切换 | [ADR-47](../decisions/ADR-47.md)、[ADR-48](../decisions/ADR-48.md)、[ADR-51](../decisions/ADR-51.md) · [T-46](../tasks/T-46.md)、[T-49](../tasks/T-49.md)–[T-51](../tasks/T-51.md) |
@@ -48,7 +48,7 @@
 3. **段（从哪个状态出发施加了什么运动）**：从指定父状态出发的时间范围、实际控制输入、解析后驱动样本与生效求解设置。
 4. **结果（读到的是哪张表面的哪些点）**：公开 `physics` 和 `final` 两层，按 `(状态, 对象, 表面 ID, 层, 绝对帧)` 返回原始顶点顺序的世界坐标数组。
 
-**变更影响**：接着算复用同一份建造与父状态；改场景材料先发布新场景版本再建造开新会话；仅改建造配置（换网格或粘连算法）可复用原场景版本，但须新建造、新会话；旧版本与旧实验保持可读。
+**变更影响**：接着算复用同一份建造与父状态；改场景材料先发布新场景版本再建造开新会话；仅改建造配置（换网格或粘连算法）可复用原场景版本，但须新建造、新会话；新体系下已发布的场景版本与会话结果保持可读（v1 旧运行在 [T-47](../tasks/T-47.md) 切换后不保留读取，见 [ADR-61](../decisions/ADR-61.md)）。
 
 ---
 
@@ -67,7 +67,7 @@
 | `results` | `read_vertices()`、`export_playback()` | 用封存绑定还原原序显示顶点、做已验证显示后处理、产公开结果清单（`asrp-results/1`）与派生 PC2 | [T-44](../tasks/T-44.md)、[T-50](../tasks/T-50.md) |
 | `checks` | `checks.evaluate(raw_run, candidate_results, rules)`；保留 `asrp compare` | 核执行完整性（含全量实际时间）、物理合理性（迁入原 `plausibility.py`）、显示面质量与 Ziva 对照；不改状态树 | [T-46](../tasks/T-46.md)、[T-48](../tasks/T-48.md) |
 | `asrp_query` | 独立安装包，Python 3.9 `asrp_query.open_query(static_path)` | 面向实验室训练热循环的无状态进程内查询：一次载入 `query.json` 静态数据，按姿态返回四组 landmark 网格与下颌原序坐标（兼容旧 `rest_model`/`final_shape`） | [T-52](../tasks/T-52.md) |
-| CLI 与插件 | CLI 暴露全部动作；插件只调 CLI、读场景视图与结果清单 | 拆解 `__init__.py` 为注册/场景高亮/后台作业 `RunJob`/回放；回放核对参考面、原始行号、静止坐标与连接（不再仅查顶点数） | [T-44](../tasks/T-44.md) |
+| CLI 与插件 | CLI 暴露全部动作并承接地基验收；插件只调 CLI、读场景视图与结果清单 | 入口按注册/场景高亮/后台作业 `RunJob`/回放分模块；回放核对参考面、原始行号、静止坐标与连接（不再仅查顶点数）；原型面板冻结于 `prototype-2026-12-02`，新面板延至地基与性能优化后 | [T-44](../tasks/T-44.md)、[ADR-61](../decisions/ADR-61.md) |
 
 **与当前原型代码的过渡差异**（实现切点）：
 - 现行 `generate.py` 的 `build()` 把单组织模型、单段运动、FEBio 编号与 XML 绑死，且按本段有无驱动决定骨头固定或可动；第一刀由 [T-46](../tasks/T-46.md)/[T-47](../tasks/T-47.md) 切开。
@@ -86,10 +86,10 @@
 | 命令 | 用途 | 迁移去向 |
 |---|---|---|
 | `asrp doctor` | 查 FEBio、Blender、Python 与路径 | 长期保留 |
-| `asrp check <scene> [trajectory]` | 校验 `asrp-scene/1` 与运动 | 迁移期保留，旧场景经适配器可读 |
-| `asrp import-asset <export_dir> <out>` | 导入原型嘴唇资产（默认 `--tissue-settings lab`、`--attachments ours`、`--tetmesh 导出目录/../tetmesh/lips.json`） | 迁移期保留，全量包由 `import-bundle` 承接 |
+| `asrp check <scene> [trajectory]` | 校验 `asrp-scene/1` 与运动 | 仅用于迁移期，[T-47](../tasks/T-47.md) 切换后随 `asrp-scene/1` 读取器一并移除（[ADR-61](../decisions/ADR-61.md)） |
+| `asrp import-asset <export_dir> <out>` | 导入原型嘴唇资产（默认 `--tissue-settings lab`、`--attachments ours`、`--tetmesh 导出目录/../tetmesh/lips.json`） | 仅迁移期用；`T-45` 转 `asrp-scene/2`，`T-47` 切换后移除 |
 | `asrp convert-motion` / `list-motions` / `set-motion-title` | 原型受限单段转换与运动列表管理 | 随 `motion` 模块扩展到非中性与全通道 |
-| `asrp run <scene> <trajectory>` / `asrp run --feb <file.feb>` | 整段运行与直调底层执行器 | [T-47](../tasks/T-47.md) 通过两类补测后一次切到“新建会话→提交一段→导出”；`--feb` 长期保留 |
+| `asrp run <scene> <trajectory>` / `asrp run --feb <file.feb>` | 整段运行与直调底层执行器 | [T-47](../tasks/T-47.md) 补测通过后切到“新建会话→提交一段→导出”并移除 v1 读取路径；`--feb` 长期保留 |
 | `asrp compare <run_dir> <ziva_dir> --out <dir>` | 与 Ziva 逐帧对比、热力图与回放包 | 长期保留独立对照入口 |
 
 ### 地基新增命令（按任务卡落地）
@@ -103,6 +103,9 @@
 | [T-48](../tasks/T-48.md) | `asrp session checkout <session> --state <id>` · `asrp session advance … --branch <name> --expect <old-state>` · `asrp session replay <session> --state <id>` · `asrp session drop-cache <session>` |
 | [T-49](../tasks/T-49.md)–[T-51](../tasks/T-51.md) | `asrp results read <results.json> --object <id> --surface <id> --layer <name> --frame <n> --out <file.npy>` · `asrp build inspect <build-record> --edge <id>` |
 | [T-52](../tasks/T-52.md) | `asrp query export <rev> --store <dir> --out <dir>`（产出 `query.json` 静态数据，训练热循环直接进程内调 `asrp_query`） |
+
+> **v1 路径退场（[ADR-61](../decisions/ADR-61.md)）**：[T-44](../tasks/T-44.md) 的 v1 场景与旧运行文件夹读取只用于迁移。
+> [T-47](../tasks/T-47.md) 切换普通 `asrp run` 后，移除 `v1_revision`、`legacy_results`、`results_bundle`、`run_revision` 与 `asrp-scene/1` 读取器及测试。
 
 ---
 
