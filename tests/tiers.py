@@ -9,15 +9,19 @@ A key is a test file, or one function of it (`tests/test_x.py::test_name`); the 
 Times are what each took on the development machine on 2026-12-02, to show why it is here.
 """
 
-# Everything `asrp run` goes through.
+CLI = ("src/asrp_core/cli.py", "src/asrp_core/cli_common.py")
+DOCTOR = ("src/asrp_core/doctor.py",)
+# Everything the solver tests exercise through the normal run entry.
 SOLVE = ("src/asrp_core/generate.py", "src/asrp_core/simulate.py", "src/asrp_core/febio.py", "src/asrp_core/run.py",
          "src/asrp_core/embed.py", "src/asrp_core/plausibility.py", "src/asrp_core/scene.py",
          "src/asrp_core/trajectory.py", "src/asrp_core/tetmesh.py", "src/asrp_core/skinning.py",
-         "src/asrp_core/playback.py", "src/asrp_core/provenance.py", "src/asrp_core/cli.py")
+         "src/asrp_core/playback.py", "src/asrp_core/provenance.py", *CLI, *DOCTOR)
 # The lips asset and the code that imports it.
 ASSET = ("src/asrp_core/asset/", "data/lab_export/", "data/tetmesh/", "tools/build_tetmesh.py")
 COMPARE = ("src/asrp_core/compare.py", "src/asrp_core/ziva_compare.py", "src/asrp_core/ziva_export.py")
 STORE = ("src/asrp_core/revision_store.py", "src/asrp_core/v1_revision.py")
+SCENE_CLI = (*CLI, *STORE, "src/asrp_core/scene_cli.py")
+RESULTS_CLI = (*CLI, *STORE, "src/asrp_core/results", "src/asrp_core/scene_view.py")
 
 HEAVY = {
     # Real solver runs.
@@ -25,9 +29,9 @@ HEAVY = {
     "tests/test_generate.py": (*SOLVE, "src/asrp_core/asset/"),               # 35 s
     "tests/test_run.py": SOLVE,                                               # 25 s
     "tests/test_simulate.py": SOLVE,                                          # 15 s
-    "tests/test_febio.py": ("src/asrp_core/febio.py",),                       # 12 s
-    "tests/test_s3_attachment.py": ("src/asrp_core/generate.py", "src/asrp_core/febio.py"),  # 7 s
-    "tests/test_prototype.py": ASSET,                                         # two fine-mesh lip runs; needs ASRP_SLOW=1
+    "tests/test_febio.py": ("src/asrp_core/febio.py", *DOCTOR),                # 12 s
+    "tests/test_s3_attachment.py": ("src/asrp_core/generate.py", "src/asrp_core/febio.py", *DOCTOR),  # 7 s
+    "tests/test_prototype.py": (*ASSET, *SOLVE),                              # two fine-mesh lip runs; needs ASRP_SLOW=1
     # The one test of test_head.py that runs FEBio; the rest of that file stays in the everyday run.
     "tests/test_head.py::test_a_moving_skull_with_hard_tissue_passes_b_and_b2_and_a_wrong_expected_transform_fails_b":
         SOLVE,
@@ -46,20 +50,17 @@ HEAVY = {
     "tests/test_t42_compare.py": (*COMPARE, *SOLVE),                          # 16 s
     "tests/test_render_prototype.py": ("tools/render_prototype.py",),         # 3 s, starts Blender
     # What is kept of the ticket tests of card T-44: the contract of each command, not its corner cases.
-    "tests/test_c02_import.py": (*STORE, "src/asrp_core/scene_cli.py", "src/asrp_core/cli_common.py"),
-    "tests/test_c02_scene_view.py": (*STORE, "src/asrp_core/scene_view.py", "src/asrp_core/scene_cli.py"),
-    "tests/test_c02_scene_edit.py": ("src/asrp_core/scene_edit.py", "src/asrp_core/scene_view.py",
-                                     "src/asrp_core/scene_cli.py", "src/asrp_core/v1_revision.py"),
-    "tests/test_c02_bundle.py": ("src/asrp_core/results", "src/asrp_core/cli_common.py", "src/asrp_core/playback.py"),
-    "tests/test_c02_archived_run.py": ("src/asrp_core/legacy_results.py", "src/asrp_core/results",
-                                       "src/asrp_core/v1_revision.py", "src/asrp_core/simulate.py",
+    "tests/test_c02_import.py": SCENE_CLI,
+    "tests/test_c02_scene_view.py": (*SCENE_CLI, "src/asrp_core/scene_view.py"),
+    "tests/test_c02_scene_edit.py": (*SCENE_CLI, "src/asrp_core/scene_edit.py", "src/asrp_core/scene_view.py"),
+    "tests/test_c02_bundle.py": (*RESULTS_CLI, "src/asrp_core/playback.py"),
+    "tests/test_c02_archived_run.py": (*RESULTS_CLI, "src/asrp_core/legacy_results.py", "src/asrp_core/simulate.py",
                                        "src/asrp_core/playback.py"),
-    "tests/test_c02_export_playback.py": ("src/asrp_core/export_playback.py", "src/asrp_core/results",
-                                          "src/asrp_core/legacy_results.py", "src/asrp_core/revision_store.py"),
-    "tests/test_c02_run_revision.py": ("src/asrp_core/run_revision.py", "src/asrp_core/simulate.py",
-                                       "src/asrp_core/cli.py", "src/asrp_core/results",
+    "tests/test_c02_export_playback.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/export_playback.py",
+                                          "src/asrp_core/legacy_results.py"),
+    "tests/test_c02_run_revision.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/run_revision.py", "src/asrp_core/jobs.py",
                                        "src/asrp_core/legacy_results.py"),
-    "tests/test_c02_job_mailbox.py": ("src/asrp_core/jobs.py", "src/asrp_core/run_revision.py", "src/asrp_core/cli.py"),
+    "tests/test_c02_job_mailbox.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/jobs.py", "src/asrp_core/run_revision.py"),
     # The one add-on behaviour that guards against a silently wrong result: a cache is attached only to the mesh
     # it was made for (rows, rest coordinates, polygons, ids). In headless Blender.
     "tests/test_c02_attach.py": ("blender_addon/", "src/asrp_core/export_playback.py"),

@@ -162,6 +162,8 @@ def git_history(monkeypatch):
                 code = 0
             elif action == "ls-files" and ("--others" in options or "-o" in options):
                 lines, code = untracked, 0
+            elif action == "diff" and "--numstat" in options:
+                lines, code = [], 0
             elif action == "diff":
                 lines, code = diff(revisions, options), 0
             else:
@@ -262,6 +264,51 @@ def test_changed_files_falls_back_to_local_main_and_combines_all_changes(git_his
 def test_changed_files_is_unknown_without_either_main_ref(git_history):
     git_history(refs=(), untracked=("README.md",))
     assert verify.changed_files() is None
+
+
+@pytest.mark.parametrize(("production", "tests", "ratio", "warn"), [
+    (4, 8, "2.00", False),
+    (4, 9, "2.25", True),
+    (0, 1, "inf", True),
+    (0, 0, "0.00", False),
+])
+def test_merge_reports_added_lines_without_failing(production, tests, ratio, warn, monkeypatch, capsys,
+                                                  recorded_steps):
+    base = "deadbeef"
+
+    def git(*args):
+        if args == ("merge-base", "origin/main", "HEAD"):
+            return subprocess.CompletedProcess(args, 1, "")
+        if args == ("merge-base", "main", "HEAD"):
+            return subprocess.CompletedProcess(args, 0, base + "\n")
+        assert args == ("diff", "--numstat", "-z", "--no-renames", base, "HEAD", "--",
+                        "src/", "blender_addon/", "tools/", "tests/")
+        paths = [f"{production // 2}\t0\tsrc/app.py", f"{production - production // 2}\t90\tblender_addon/app.py",
+                 "7\t1\ttools/tool.py", f"{tests}\t2\ttests/test app.py", "-\t-\ttests/image.png",
+                 "100\t0\ttests/fixtures/sample.json"]
+        return subprocess.CompletedProcess(args, 0, "\0".join(paths) + "\0")
+
+    monkeypatch.setattr(verify, "git", git)
+    monkeypatch.setattr(verify, "changed_files", lambda: [])
+    verify.main(["--level", "merge"])
+    output = capsys.readouterr().out
+    assert f"production {production}, tests {tests}, tools 7, tests/production {ratio}" in output
+    assert ("check the card's weight tier" in output) is warn
+    assert "verify PASSED" in output
+
+
+def test_merge_reports_skip_with_no_main(git_history, capsys):
+    git_history(refs=())
+    verify.report_added_lines()
+    assert "no main merge base; skipping" in capsys.readouterr().out
+
+
+def test_a_shared_store_change_selects_the_public_workflows_that_read_it():
+    picked = verify.heavy_for(["src/asrp_core/revision_store.py"])
+    assert {f"tests/test_c02_{name}.py" for name in (
+        "import", "scene_view", "scene_edit", "bundle", "archived_run",
+        "export_playback", "run_revision", "job_mailbox",
+    )} <= set(picked)
 
 
 @pytest.mark.parametrize(("files", "expected"), [
