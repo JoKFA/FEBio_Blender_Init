@@ -1,7 +1,9 @@
 """Migrate the checked v1 closure while preserving its units and ordering."""
 
+from pathlib import Path
+
 from asrp_core import scene_v2 as v2
-from asrp_core import tetmesh, v1_revision
+from asrp_core import skinning, tetmesh, v1_revision
 from asrp_core.revision_store import RevisionError, strict_json
 from asrp_core.scene_v2 import pointer, require, source
 from asrp_core.scene_view import read_obj
@@ -65,33 +67,31 @@ def _tet(data, item, path, at):
     return metadata["content_sha256"]
 
 
-def _binding(scene, tree, files, tissues):
-    landmark = tree["landmarks"]
+def _binding(scene, tree, files, surfaces):
+    landmark, tissues = tree["landmarks"], tree["soft_tissues"]
     require(len(tissues) == 1, FILE + "#/landmarks", "A display binding needs one tissue owner")
-    surface, = tissues
+    tissue, = tissues
+    surface = surfaces[tissue["name"]]
     path = v1_revision.logical_path(landmark["weights"]["path"])
     data = files[path]
     binding = strict_json(data, path)
     fmt = binding.get("format") if isinstance(binding, dict) else None
     if fmt != v2.SKIN:
         raise RevisionError("unsupported_format", "Expected a landmark binding", path + "#/format", v2.SKIN, fmt)
-    names = landmark["names"]
+    mesh = binding.get("mesh")
+    if isinstance(mesh, str) and mesh:
+        require(Path(tissue["source_obj"]["file"]).name == skinning.mesh_source_file(mesh),
+                path + "#/mesh", "Binding belongs to another tissue mesh")
+    try:
+        skin = skinning.from_document(binding, path)
+    except skinning.SkinError as exc:
+        raise RevisionError("invalid", str(exc), path + "#" + pointer(exc.field)) from exc
     positions = landmark["rest_positions_mm"]
-    require(binding.get("names") == names, path + "#/names", "Binding landmark order differs")
-    matrices = binding.get("rest_world")
-    require(isinstance(matrices, list) and len(matrices) == len(names), path + "#/rest_world")
-    for i, (matrix, xyz) in enumerate(zip(matrices, positions, strict=True)):
-        require(isinstance(matrix, list) and len(matrix) == 16 and
-                all(v2.number(m) for m in matrix) and all(abs(matrix[j] - x) <= 1e-9
-                for j, x in zip((3, 7, 11), xyz, strict=True)), path + "#" + pointer("rest_world", i),
-                "Binding landmark rest position differs")
-    rows = binding.get("weights")
-    require(isinstance(rows, list) and len(rows) == surface["vertex_count"], path + "#/weights")
-    for i, row in enumerate(rows):
-        require(isinstance(row, list), path + "#" + pointer("weights", i))
-        for j, pair in enumerate(row):
-            require(isinstance(pair, list) and len(pair) == 2 and v2.count(pair[0]) and pair[0] < len(names)
-                    and v2.number(pair[1]) and 0 <= pair[1] <= 1, path + "#" + pointer("weights", i, j))
+    require(binding["names"] == landmark["names"], path + "#/names", "Binding landmark order differs")
+    for i, (actual, declared) in enumerate(zip(skin.rest_world[:, :3, 3], positions, strict=True)):
+        require(all(abs(a - b) <= 1e-9 for a, b in zip(actual, declared, strict=True)),
+                path + "#" + pointer("rest_world", i), "Binding landmark rest position differs")
+    require(len(skin.weights) == surface["vertex_count"], path + "#/weights")
     scene.manifest["display_binding"] = dict(
         surface_id=surface["id"], blob=scene.blob(v2.SKIN, data),
         rest_positions_mm=_param(positions, "landmarks", "rest_positions_mm"),
@@ -135,7 +135,7 @@ def adopt(root):
     for role, group in v1_revision.ENTITY_GROUPS[:3]:
         for i, row in enumerate(tree.get(group, [])):
             name, parts = row["name"], (group, i)
-            key, ref = f"{group}/{name}", source(FILE, *parts)
+            key, ref = f"{group}/{name}", source(FILE, *parts, name=name)
             obj = scene.add("objects", key, display_name=name, role=role, surface_id=None, preferred_tet=None,
                             driver_id=drivers[row["driver"]]["id"] if row.get("driver") else None, material_ids=[],
                             fields=_values({k: row[k] for k in ("motion", "mass_t") if k in row}, *parts),
@@ -143,20 +143,22 @@ def adopt(root):
             objects[name] = obj
             if role != "anchor":
                 path = v1_revision.logical_path(row["mesh"]["path"])
-                surface = scene.surface(key, obj["id"], *read_obj(files[path], path), source(path), "legacy_exact")
+                surface = scene.surface(key, obj["id"], *read_obj(files[path], path), "legacy_exact", source(path), ref)
                 surfaces[name] = surface
                 obj["surface_id"] = surface["id"]
             if role == "tissue":
                 path, digest = tets[name]
                 obj["preferred_tet"] = dict(content_sha256=digest, blob=scene.blob(v2.TET, files[path]))
-                mat = scene.add("materials", key, fields=_values(row["material"], *parts, "material"))
+                material = _values(row["material"], *parts, "material")
+                material["E_mpa"]["source"][0]["name"] = name
+                mat = scene.add("materials", key, fields=material)
                 obj["material_ids"].append(mat["id"])
     if tree.get("landmarks") is not None:
-        _binding(scene, tree, files, [surfaces[row["name"]] for row in tree["soft_tissues"]])
+        _binding(scene, tree, files, surfaces)
     for i, row in enumerate(tree["attachments"]):
         name, parts = row["name"], ("attachments", i)
         surface, target = surfaces[row["from"]], objects[row["to"]]
-        ref = source(FILE, *parts)
+        ref = source(FILE, *parts, name=name)
         weights, gradient = scene.weights(surface, source(FILE, *parts, "weights"),
                                           "present" if row["weights"] else "empty_sparse", 0.0, row["weights"],
                                           legacy=True)

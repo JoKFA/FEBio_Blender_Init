@@ -1,8 +1,12 @@
 """Adopt the supported declarations from a sealed static Ziva export."""
 
+from stat import S_ISREG
+
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.asset import coords
+from asrp_core.asset.lab import DEFAULT_MM_PER_SCENE_UNIT as MM
+from asrp_core.asset.lab import PHYSICS_LENGTH_SCALE
 from asrp_core.revision_store import RevisionError
 from asrp_core.scene_v2 import invalid, number, parameter, pointer, require, source
 
@@ -10,7 +14,6 @@ ATTRS = "ziva_attributes.json"
 MAPS = "ziva_maps.json"
 MESHES = "ziva_meshes.json"
 REPORT = "session_report.json"
-MM = 0.962
 BODIES = {"bone": ("zBone", "bone"), "cloth": ("zCloth", "skin"), "tissue": ("zTissue", "tissue")}
 OUTPUTS = ("oGo", "oGeo")
 INPUTS = ("iGo", "iGeo")
@@ -82,7 +85,12 @@ class Capture:
         self.attrs, self.maps = self.json(ATTRS), self.json(MAPS)
 
     def _read(self, name):
-        return store.read_regular(self.root, store.resolved_under(self.root, name))
+        path = store.resolved_under(self.root, name)
+        try:
+            require(S_ISREG(path.stat().st_mode), path, "Expected a regular file")
+            return path.read_bytes()
+        except FileNotFoundError as exc:
+            raise RevisionError("missing", "File is missing", path) from exc
 
     @staticmethod
     def _parse(name, data):
@@ -159,14 +167,12 @@ class Attributes:
     def get(self, key, check):
         return check(self.values.get(key), self.location(key))
 
-    def param(self, key, check=_scalar, *, conversion=None, blocked=None):
+    def param(self, key, check=_scalar, *, conversion=None):
         value = self.get(key, check)
         handling = ["copied"]
         if conversion is not None:
             value, handling = conversion(value), ["unit_converted"]
             require(number(value), self.location(key), "Converted value out of range")
-        if blocked is not None and value == blocked[0]:
-            handling.append(blocked[1])
         return parameter(value, source(ATTRS, self.node, "attributes", key), handling=handling)
 
     def exponential(self, key, divisor, *, positive):
@@ -269,7 +275,7 @@ def _geos(capture, scene, kinds):
         obj = scene.add("objects", name, display_name=body or name, role=role if body else "reference_only",
                         surface_id=None, driver_id=None, preferred_tet=None, material_ids=[], fields={}, source=[ref],
                         handling=["copied"] if body else ["copied", "missing_body"])
-        surface = scene.surface(name, obj["id"], vertices, faces, source(name_path), "unit_converted")
+        surface = scene.surface(name, obj["id"], vertices, faces, "unit_converted", source(name_path), ref)
         obj["surface_id"] = surface["id"]
         objects[name], surfaces[name] = obj, surface
         if body is not None:
@@ -334,8 +340,8 @@ def _materials(capture, scene, kinds, owners):
             obj["fields"].update(tet.optional((("tet_size_mm", "tetSz", _positive, lambda v: v * MM),)))
         if obj["role"] in ("skin", "tissue"):
             require(bool(obj["material_ids"]), ATTRS + "#" + pointer(body), "Soft body has no material")
-        if len(obj["material_ids"]) > 1:
-            obj["handling"].append("unsupported_material_layers")
+        if reason := v2.blocking_reason("material_ids", obj["material_ids"]):
+            obj["handling"].append(reason)
     return routes
 
 
@@ -372,11 +378,9 @@ def _attachment(capture, scene, name, objects, surfaces, modes):
     kind["value"] = "hard" if kind["value"] else "spring"
     fields = dict(
         kind=kind,
-        mode=attrs.param("attachmentMode__label", lambda v, p: _enum(v, ("fixed", "sliding"), p),
-                         blocked=("sliding", "unsupported_sliding")),
-        correspondence=attrs.param("correspondence__label", lambda v, p: _enum(v, ("worldSpace", "vertexID"), p),
-                                   blocked=("vertexID", "unsupported_vertex_id")),
-        maintain_offset=attrs.param("maintainOffset", _boolean, blocked=(False, "unsupported_no_offset")),
+        mode=attrs.param("attachmentMode__label", lambda v, p: _enum(v, ("fixed", "sliding"), p)),
+        correspondence=attrs.param("correspondence__label", lambda v, p: _enum(v, ("worldSpace", "vertexID"), p)),
+        maintain_offset=attrs.param("maintainOffset", _boolean),
         K_n_per_mm3=attrs.exponential("stiffness", 1e9, positive=kind["value"] == "spring"),
         damping=attrs.param("damping"),
     )
@@ -386,7 +390,12 @@ def _attachment(capture, scene, name, objects, surfaces, modes):
                           attrs.param("envelope", lambda value, at: _scalar(value, at, high=1)))
     weights, gradient = _weights(capture, scene, name, origin)
     maps = capture.maps[name]
-    codes = {h for p in fields.values() for h in p["handling"] if h.startswith("unsupported_")} | {"copied"}
+    codes = {"copied"}
+    for field in ("mode", "correspondence", "maintain_offset"):
+        param = fields[field]
+        if reason := v2.blocking_reason(field, param["value"]):
+            param["handling"].append(reason)
+            codes.add(reason)
     if maps.get("weight_maps", {}).keys() - {"0"}:
         codes.add("uninterpreted_map_slots")
     if objects[end]["role"] == "reference_only":
@@ -407,7 +416,7 @@ def adopt(root):
     rule = dict(rule="ADR-31/demo")
     scene = v2.Scene("ziva_static", capture.sha256, dict(
         mm_per_scene_unit=parameter(MM, rule, handling=("asrp_setting",)), axes_from_source=coords.AXES,
-        physics_length_scale=parameter(0.67, rule, handling=("asrp_setting",))))
+        physics_length_scale=parameter(PHYSICS_LENGTH_SCALE, rule, handling=("asrp_setting",))))
     objects, surfaces, owners, modes = _geos(capture, scene, kinds)
     routes = _materials(capture, scene, kinds, owners)
     solvers = [n for n in kinds if kinds[n] == "zSolver"]

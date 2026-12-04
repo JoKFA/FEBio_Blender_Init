@@ -25,14 +25,26 @@ OBJECT_KEYS = "id display_name role surface_id driver_id preferred_tet material_
 SURFACE_KEYS = "id object_id vertex_count face_count reference_sha256 mesh"
 EDGE_KEYS = "id display_name source_surface_id target_object_id target_surface_id gradient handling"
 MAP_KEYS = ("source_weights", "target_weights", "envelope_weights")
+BLOCKING = {
+    "mode": (lambda v: v == "sliding", "unsupported_sliding"),
+    "correspondence": (lambda v: v == "vertexID", "unsupported_vertex_id"),
+    "maintain_offset": (lambda v: v is False, "unsupported_no_offset"),
+    "material_ids": (lambda v: len(v) > 1, "unsupported_material_layers"),
+}
+
+
+def blocking_reason(field, value):
+    applies, reason = BLOCKING[field]
+    return reason if applies(value) else None
 
 
 def pointer(*parts):
     return "".join("/" + str(p).replace("~", "~0").replace("/", "~1") for p in parts)
 
 
-def source(path, *parts):
-    return dict(path=path, pointer=pointer(*parts) if parts else None)
+def source(path, *parts, name=None):
+    ref = dict(path=path, pointer=pointer(*parts) if parts else None)
+    return ref if name is None else dict(ref, name=name)
 
 
 def parameter(value, *sources, handling=("copied",)):
@@ -96,11 +108,11 @@ class Scene:
         self.payloads.setdefault(key, data)
         return dict(format=fmt, bytes=len(data), sha256=key)
 
-    def surface(self, key, owner, vertices, faces, ref, handling):
+    def surface(self, key, owner, vertices, faces, handling, *refs):
         return self.add("surfaces", key, object_id=owner, vertex_count=len(vertices), face_count=len(faces),
                         reference_sha256=reference_sha256(vertices, faces),
                         mesh=self.blob(REST, dict(vertices_mm=vertices, faces=faces)),
-                        source=[ref], handling=[handling])
+                        source=list(refs), handling=[handling])
 
     def weights(self, surface, ref, status, default=None, pairs=(), *, legacy=False):
         dense, defaulted, positive, gradient = None, 0, 0, False
@@ -115,8 +127,10 @@ class Scene:
             handling = (["legacy_exact"] if legacy else []) + (["filled_default"] if defaulted else [])
             handling = handling or ["copied"]
         order = [i for i, _ in pairs] if legacy else None
-        blob = None if dense is None else self.blob(WEIGHTS, dict(weights=dense, legacy_order=order))
-        return dict(surface_id=surface["id"], reference_sha256=surface["reference_sha256"], status=status,
+        fingerprint = surface["reference_sha256"]
+        blob = None if dense is None else self.blob(WEIGHTS, dict(
+            weights=dense, legacy_order=order, reference_sha256=fingerprint))
+        return dict(surface_id=surface["id"], reference_sha256=fingerprint, status=status,
                     blob=blob, default=default, listed_count=len(pairs), defaulted_count=defaulted,
                     positive_count=positive, source=[ref], handling=handling), gradient
 
@@ -155,7 +169,8 @@ def _sources(refs):
             return False
         if set(ref) == {"rule"} and isinstance(ref["rule"], str) and ref["rule"]:
             continue
-        if (set(ref) != {"path", "pointer"} or not isinstance(ref["path"], str)
+        if (set(ref) - {"name"} != {"path", "pointer"} or not isinstance(ref["path"], str)
+                or ("name" in ref and (not isinstance(ref["name"], str) or not ref["name"]))
                 or (ref["pointer"] is not None
                     and (not isinstance(ref["pointer"], str) or not ref["pointer"].startswith("/")))):
             return False
@@ -273,6 +288,22 @@ def _link(value, rows, at, *, nullable=False):
     return rows[value]
 
 
+def _source_key(table, row, capture):
+    # Material parameters already point to their original declaration or node.
+    refs = (row["fields"]["E_mpa"] if table == "materials" else row)["source"]
+    ref = refs[-1] if table == "surfaces" else refs[0]
+    parts = (ref.get("pointer") or "").split("/")[1:]
+    if not capture:
+        if (ref.get("path") == "scene.json" and len(parts) >= 2 and parts[1].isascii()
+                and parts[1].isdigit() and "name" in ref):
+            return f"{parts[0]}/{ref['name']}"
+    else:
+        offset = int(table in ("objects", "surfaces"))
+        if len(parts) > offset and (not offset or parts[0] == "geos"):
+            return parts[offset].replace("~1", "/").replace("~0", "~")
+    return None
+
+
 def validate(manifest):
     at = "scene.json#"
     _keys(manifest, at, (*KINDS, "format_version", "origin", "coordinates", "source_to_id",
@@ -310,15 +341,21 @@ def validate(manifest):
             if "display_name" in row:
                 require(isinstance(row["display_name"], str) and bool(row["display_name"]), path + "/display_name")
             tables[table][identity] = row
-            all_ids[identity] = kind
+            all_ids[identity] = kind, table, row
+
+    for i, row in enumerate(manifest["materials"]):
+        _fields(row["fields"], "materials", at + pointer("materials", i, "fields"),
+                ("model", "E_mpa", "nu", "density_t_per_mm3"))
 
     ids = manifest["source_to_id"]
     require(isinstance(ids, dict), at + "/source_to_id")
     seen = set()
     for key, identity in ids.items():
         kind, _, name = key.partition("/")
-        require(bool(name) and isinstance(identity, str) and all_ids.get(identity) == kind and identity not in seen,
-                at + "/source_to_id" + pointer(key))
+        loc = at + "/source_to_id" + pointer(key)
+        require(bool(name) and isinstance(identity, str) and identity in all_ids and identity not in seen, loc)
+        actual_kind, table, row = all_ids[identity]
+        require(actual_kind == kind and (table == "drivers" or _source_key(table, row, capture) == name), loc)
         seen.add(identity)
     require(seen == set(all_ids), at + "/source_to_id", "Source keys must identify every entity once")
 
@@ -332,6 +369,8 @@ def validate(manifest):
         _link(row["driver_id"], drivers, path + "/driver_id", nullable=row["role"] != "anchor")
         for j, identity in enumerate(row["material_ids"]):
             _link(identity, materials, path + pointer("material_ids", j))
+        reason = blocking_reason("material_ids", row["material_ids"])
+        require(reason is None or reason in row["handling"], path + "/handling")
         tet = row["preferred_tet"]
         if tet is not None:
             _shape(tet, dict(blob=BLOB, content_sha256=digest), path + "/preferred_tet")
@@ -341,14 +380,17 @@ def validate(manifest):
         owner = _link(row["object_id"], objects, path + "/object_id")
         require(owner["surface_id"] == row["id"], path + "/object_id")
         _blob(row["mesh"], REST, path + "/mesh")
-    for i, row in enumerate(manifest["materials"]):
-        _fields(row["fields"], "materials", at + pointer("materials", i, "fields"),
-                ("model", "E_mpa", "nu", "density_t_per_mm3"))
     for i, row in enumerate(manifest["attachments"]):
         path = at + pointer("attachments", i)
         stiffness = "K_n_per_mm3" if capture else "stiffness_n_per_mm"
         _fields(row["fields"], "attachments", path + "/fields",
                 ("kind", "mode", "correspondence", "maintain_offset", "damping", "envelope", stiffness))
+        for field in ("mode", "correspondence", "maintain_offset"):
+            param = row["fields"][field]
+            reason = blocking_reason(field, param["value"])
+            if reason is not None:
+                require(reason in param["handling"], path + pointer("fields", field, "handling"))
+                require(reason in row["handling"], path + "/handling")
         require(len(row["fields"]) == 7, path + "/fields/" + ("stiffness_n_per_mm" if capture else "K_n_per_mm3"))
         if row["fields"]["kind"]["value"] == "spring":
             require(_positive(row["fields"][stiffness]["value"]), path + pointer("fields", stiffness, "value"))
@@ -398,8 +440,12 @@ def validate(manifest):
 
 def verified_blobs(root, manifest):
     validate(manifest)
+    return _verified_blobs(root, descriptors(manifest))
+
+
+def _verified_blobs(root, blobs):
     checked = {}
-    for desc in descriptors(manifest):
+    for desc in blobs:
         if desc["sha256"] not in checked:
             checked[desc["sha256"]] = desc["bytes"]
             yield desc["sha256"], store._read_blob(root, desc)
@@ -408,10 +454,10 @@ def verified_blobs(root, manifest):
                                 desc["bytes"], checked[desc["sha256"]])
 
 
-def read_surface(root, surface):
+def read_surface(root, surface, data):
     desc = surface["mesh"]
     at = str(root / "blobs" / desc["sha256"]) + "#"
-    mesh = store.strict_json(store._read_blob(root, desc), at)
+    mesh = store.strict_json(data, at)
     _shape(mesh, dict(vertices_mm=[[number]], faces=[[count]]), at)
     vertices, faces = mesh["vertices_mm"], mesh["faces"]
     require(len(vertices) == surface["vertex_count"] and all(len(v) == 3 for v in vertices), at + "/vertices_mm")
@@ -419,6 +465,16 @@ def read_surface(root, surface):
         len(f) >= 3 and len(set(f)) == len(f) and max(f) < len(vertices) for f in faces), at + "/faces")
     require(reference_sha256(vertices, faces) == surface["reference_sha256"], at, "Reference fingerprint differs")
     return mesh
+
+
+def read_weights(data, surface, at):
+    payload = store.strict_json(data, at)
+    require(isinstance(payload, dict) and payload.get("reference_sha256") == surface["reference_sha256"],
+            at, "Weights belong to another surface")
+    _shape(payload, dict(weights=[lambda v: number(v) and 0 <= v <= 1], legacy_order=None,
+                         reference_sha256=None), at)
+    require(len(payload["weights"]) == surface["vertex_count"], at + "/weights")
+    return payload["weights"], payload["legacy_order"]
 
 
 def view(manifest, store_id, revision):

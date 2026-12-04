@@ -48,9 +48,9 @@ def _inspect(args: argparse.Namespace) -> int:
             if fmt != scene_v2.FORMAT:
                 raise RevisionError("unsupported_format", "Unknown scene revision format",
                                     "scene.json#/format_version", scene_v2.FORMAT, fmt)
-            for _ in scene_v2.verified_blobs(root, manifest):
-                pass
             if args.edge is None:
+                for _ in scene_v2.verified_blobs(root, manifest):
+                    pass
                 view = scene_v2.view(manifest, store_id, args.revision)
             else:
                 from asrp_core.edge_provenance import query

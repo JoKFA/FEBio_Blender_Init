@@ -125,7 +125,8 @@ def test_adopted_weights_and_every_handling_follow_the_drafts_rules(rich):
         else:
             data = (store / "blobs" / sw["blob"]["sha256"]).read_bytes()
             assert (c.sha(data), len(data)) == (sw["blob"]["sha256"], sw["blob"]["bytes"])
-            assert t.load(store / "blobs" / sw["blob"]["sha256"]) == {"weights": want["dense"], "legacy_order": None}
+            assert t.load(store / "blobs" / sw["blob"]["sha256"]) == {"weights": want["dense"], "legacy_order": None,
+                                                                       "reference_sha256": sw["reference_sha256"]}
         for other in ("target_weights", "envelope_weights"):
             assert (by[name][other]["status"], by[name][other]["blob"]) == ("not_exported", None)
 
