@@ -13,7 +13,7 @@
 | **E-20** | [同一段 AA，为什么我们的嘴张得比 Ziva 大？](explanations/E-20.md)（细网格上唇中间仅动 0.15 mm，Ziva 4.80 mm，差在粗细网格与嘴缝） | [ADR-44](decisions/ADR-44.md) · [15](15-prototype.md) |
 | **E-22** | [8 组织续算对照与合成皮肤计时](explanations/E-22.md)（粘连默认已由 [ADR-51](decisions/ADR-51.md) 更新） | [09](09-roadmap-and-tasks.md) · [05 坑 21](05-febio-pits.md) |
 | **E-24** | [地基为什么要分成场景、建造、段、结果四处？长间距粘连为什么要这样算？](explanations/E-24.md) | [architecture/](architecture/README.md) · [ADR-46](decisions/ADR-46.md)–[ADR-54](decisions/ADR-54.md) |
-| **E-25** | [细网格嘴角处为什么有四面体体积比越界？](explanations/E-25.md)（实验室嘴唇表面在两侧嘴角上下唇贴着没连上，细网格把缝连上了，7 个小四面体越界；同一原因衍生的问题都收在这一篇） | [07](07-validation.md) · [11](11-risks-and-questions.md) · [T-42](tasks/T-42.md) · [T-06b](tasks/T-06b.md) · [T-20](tasks/T-20.md) |
+| **E-25** | [细网格嘴角处为什么有四面体体积比越界？](explanations/E-25.md)（实验室嘴唇表面在两侧嘴角上下唇互相穿过、再往外贴成细缝，细网格把这一段填成一块，7 个小四面体越界；41 块软组织里其余 16 个看起来坏的逐个查过，只有嘴唇会这样坏（皮肤与骨骼未查），其余褶皱与薄边不影响仿真；同一原因衍生的问题都收在这一篇） | [07](07-validation.md) · [11](11-risks-and-questions.md) · [T-42](tasks/T-42.md) · [T-06b](tasks/T-06b.md) · [T-20](tasks/T-20.md) |
 
 ## 已归档的阶段性解释与审计记录（18 篇，`docs/archive/explanations/`）
 

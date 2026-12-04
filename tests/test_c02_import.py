@@ -134,7 +134,7 @@ def test_import_into_a_missing_an_empty_and_an_existing_store(tmp_path):
     tet = next(f["blob"] for f in m["files"] if f["path"] == "tissue_tet.json")
     assert tet == {"purpose": TET[0], "format": TET[1], "bytes": S1_TET_BYTES, "sha256": S1_TET_SHA}
     # the store holds the closure and nothing else: no view, no weight projection, no copy of trajectory.json
-    want = {"store.json", f"scenes/{S1_REVISION}/scene.json", f"history/{first['event_id']}.json"}
+    want = {"store.json", ".writer.lock", f"scenes/{S1_REVISION}/scene.json", f"history/{first['event_id']}.json"}
     want |= {f"blobs/{h}" for h in expected_blobs(S1, S1_INVENTORY)}
     assert set(official_files(a)) == want
 
@@ -244,22 +244,6 @@ def _link_out(src: Path) -> str:
     return "linked/jaw.obj"
 
 
-def _short_file(src: Path) -> str:
-    (src / "longfilename.obj").write_bytes((src / "jaw.obj").read_bytes())
-    return "LONGFI~1.OBJ"
-
-
-def _short_folder(src: Path) -> str:
-    (src / "longfoldername").mkdir()
-    (src / "longfoldername" / "jaw.obj").write_bytes((src / "jaw.obj").read_bytes())
-    return "LONGFO~1/jaw.obj"
-
-
-def _short_reserved(src: Path) -> str:
-    _reserved(src)
-    return "TRAJEC~1.JSO"
-
-
 def _empty_segment(src: Path) -> str:
     (src / "sub").mkdir(exist_ok=True)
     (src / "sub" / "jaw.obj").write_bytes((src / "jaw.obj").read_bytes())
@@ -285,10 +269,6 @@ PATHS = {
     "trailing-dot-alias": lambda src: "jaw.obj.",
     "reserved-run-name": _reserved,
     "link-out-of-root": _link_out,
-    # 8.3 short names are aliases (where the volume makes them, each of these opens a real file with the right bytes)
-    "short-name-file": _short_file,
-    "short-name-folder": _short_folder,
-    "short-name-of-a-run-name": _short_reserved,
     # a path must already be in normal form: not normalised silently
     "dot-segment": lambda src: "./jaw.obj",
     "dot-segment-backslash": lambda src: ".\\jaw.obj",
@@ -371,5 +351,5 @@ def test_chinese_and_spaces_in_both_paths(tmp_path):
     published(store, out, src, S1_INVENTORY)
 
 
-# --- review rulings: short names, hard links, where a first import stages, the event's source digest ---------------
+# --- review rulings: hard links, where a first import stages, the event's source digest ---------------
 

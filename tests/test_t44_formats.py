@@ -174,7 +174,8 @@ def test_store_format(s1_store):
         paths[f"blobs/{sha(raw)}"] = raw
     observed = {p.relative_to(store).as_posix() for p in store.rglob("*")
                 if p.is_file() and p.relative_to(store).parts[0] != ".stage"}
-    assert observed == {*paths, f"history/{reply['event_id']}.json"}
+    assert observed == {*paths, f"history/{reply['event_id']}.json", ".writer.lock"}
+    assert (store / ".writer.lock").stat().st_size == 0  # T-45: the file stays; the OS lock on it is what holds
     for path, data in paths.items():
         assert (store / path).read_bytes() == data, path
     check_event(store, reply, revision)

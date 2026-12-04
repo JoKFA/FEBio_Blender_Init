@@ -463,7 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     store_run = group == ["run"] and any(
         arg.split("=", 1)[0] in ("--store", "--expect-store-id", "--job") for arg in argv[1:option_end]
     )
-    parser_class = JsonArgumentParser if group in (["scene"], ["results"], ["jobs"]) or store_run else argparse.ArgumentParser
+    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"]) or store_run
+                    else argparse.ArgumentParser)
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
