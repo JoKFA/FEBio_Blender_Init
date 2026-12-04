@@ -77,6 +77,11 @@ def _edit(args: argparse.Namespace) -> int:
 
 
 def add_scene_commands(sub) -> None:
+    bundle = sub.add_parser("import-bundle", help="import a sealed static Ziva capture", allow_abbrev=False)
+    bundle.add_argument("source", metavar="BUNDLE")
+    bundle.add_argument("--store", required=True)
+    bundle.add_argument("--expect-store-id")
+    bundle.set_defaults(func=_import_bundle)
     parser = sub.add_parser("scene", help="work with immutable scene revisions")
     scene_commands = parser.add_subparsers(dest="scene_command", required=True)
     command = scene_commands.add_parser("import-v1", help="import an old scene and its dependencies verbatim",
@@ -98,3 +103,25 @@ def add_scene_commands(sub) -> None:
     command.add_argument("--patch", required=True, metavar="FILE-OR-DASH")
     command.add_argument("--expect-store-id")
     command.set_defaults(func=_edit)
+def _publish_import(args, adopt, action):
+    try:
+        root, source = Path(args.store).resolve(), Path(args.source).resolve()
+        if root.is_relative_to(source):
+            raise RevisionError("invalid", "Store must be outside its source directory", "--store")
+        if args.expect_store_id is not None:
+            revision_store.open_store(root, args.expect_store_id)
+        result = revision_store.publish(root, adopt(source), action=action, expected_store_id=args.expect_store_id)
+    except RevisionError as exc:
+        return error_exit(exc)
+    except OSError as exc:
+        return error_exit(RevisionError("io", str(exc), exc.filename))
+    write_json(sys.stdout, result)
+    return 0
+
+
+def _import_bundle(args):
+    from asrp_core.ziva_bundle import adopt
+
+    return _publish_import(args, adopt, "import_bundle")
+
+
