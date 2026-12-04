@@ -184,8 +184,13 @@ class Bundle:
 # --- the command line ---------------------------------------------------------------------------------------------
 
 
+def _root(bundle):
+    # pathlib.Path has its own `.root` (the drive separator), so test the type, not the attribute
+    return bundle.root if isinstance(bundle, Bundle) else bundle
+
+
 def bundle_import(bundle, store, *more):
-    return c.imported(c.cli("import-bundle", getattr(bundle, "root", bundle), "--store", store, *more))
+    return c.imported(c.cli("import-bundle", _root(bundle), "--store", store, *more))
 
 
 def inspect(store, revision, *more):
@@ -197,7 +202,7 @@ def view(store, revision) -> dict:
 
 
 def edge_query(store, revision, edge_id, bundle) -> dict:
-    return c.ok(inspect(store, revision, "--edge", edge_id, "--bundle", getattr(bundle, "root", bundle)))
+    return c.ok(inspect(store, revision, "--edge", edge_id, "--bundle", _root(bundle)))
 
 
 def edge_id(v: dict, display_name: str) -> str:

@@ -1,7 +1,7 @@
 """T-45 acceptance 4 and 5: what must be refused instead of computed wrong, and the store's lock, kill and digest checks.
 
 Refusal fields (code, at, and `actual` where the draft says so) come from the interface draft's refusal table and
-examples (E:/audit/asrp-t45/tmp/INTERFACE_DRAFT.md section 1), not from the product. A faulty capture is made from the
+examples (summarised in docs/architecture/store-and-results-interface.md), not from the product. A faulty capture is made from the
 draft's fixture by `Bundle.edit`, which refreshes the seal so that the fault, not the seal, is what gets refused. A
 faulty v2 manifest is published by hand under its own R (the draft: "give the modified bytes their own R").
 """
@@ -142,7 +142,7 @@ def test_a_second_writer_gets_store_busy_while_the_first_holds_the_lock(tmp_path
     revision = t.bundle_import(bundle, store)["revision"]
     patch = tmp_path / "rename.json"
     first = t.view(store, revision)["objects"][0]["id"]
-    patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [{"op": "rename", "id": first, "display_name": "X"}]}))
+    patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [{"op": "rename", "id": first, "display_name": "X"}]}), encoding="utf-8")
     writers = [("import-bundle", bundle.root, "--store", store), ("scene", "import-v1", c.S1, "--store", store),
                ("scene", "migrate-v1", c.S1, "--store", store), ("scene", "edit", revision, "--store", store, "--patch", patch)]
     with t.held_writer(tmp_path, "import-bundle", bundle.root, "--store", store):

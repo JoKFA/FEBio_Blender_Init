@@ -134,7 +134,7 @@ def test_import_into_a_missing_an_empty_and_an_existing_store(tmp_path):
     tet = next(f["blob"] for f in m["files"] if f["path"] == "tissue_tet.json")
     assert tet == {"purpose": TET[0], "format": TET[1], "bytes": S1_TET_BYTES, "sha256": S1_TET_SHA}
     # the store holds the closure and nothing else: no view, no weight projection, no copy of trajectory.json
-    want = {"store.json", f"scenes/{S1_REVISION}/scene.json", f"history/{first['event_id']}.json"}
+    want = {"store.json", ".writer.lock", f"scenes/{S1_REVISION}/scene.json", f"history/{first['event_id']}.json"}
     want |= {f"blobs/{h}" for h in expected_blobs(S1, S1_INVENTORY)}
     assert set(official_files(a)) == want
 

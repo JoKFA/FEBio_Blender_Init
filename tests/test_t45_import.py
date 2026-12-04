@@ -1,6 +1,6 @@
 """T-45 acceptance 1 and 2: `asrp import-bundle` and `asrp scene inspect` (summary and edge query) on synthetic captures.
 
-Expected values come from the interface draft (E:/audit/asrp-t45/tmp/INTERFACE_DRAFT.md, with RULINGS.md), from the
+Expected values come from the interface draft (the implementer's draft with the coordinator's rulings, summarised in docs/architecture/store-and-results-interface.md), from the
 bundle these tests write (tests/t45_bundle.py, whose fixture is pinned to the draft's own digests), or from the raw
 files read directly. Never from the product's output. Everything goes through the real command line.
 """
