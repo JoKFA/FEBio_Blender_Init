@@ -1,6 +1,6 @@
 # 16 从 Maya 到 Blender 的完整流程
 
-> **适用范围**：本页记录已交付原型机（v1，单嘴唇）的 12 步端到端命令流。地基阶段（v2）的新命令清单见 [architecture/README.md](architecture/README.md)，待 [T-47](tasks/T-47.md) 切换旧 `asrp run` 后更新本页。
+> **适用范围**：本页记录已交付原型机（v1，单嘴唇）的 12 步端到端命令流。地基阶段（v2）的新命令清单见 [architecture/README.md](architecture/README.md)，待 [T-55](tasks/T-55.md) 切换旧 `asrp run` 后更新本页。
 
 **一句话**：实验室的网格从 Maya 导出以后，**不经过 Blender**，由核心程序 `asrp_core` 直接读取、切成四面体、生成场景和运动、交给 FEBio 计算、叠加 landmark 层、打包成点缓存，最后在 Blender 里播放，并可与 Ziva 并排比较。
 Blender 在这条流程里是播放器和遥控器：面板上的按钮只是调用 `asrp` 命令，计算从不在 Blender 里做（[ADR-03](decisions/ADR-03.md)）。

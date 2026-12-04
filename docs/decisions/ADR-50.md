@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | **状态** | ✅ 已定（2026-11-24；地基架构正式决定|
-| **承接任务** | [09](../09-roadmap-and-tasks.md)：[T-46](../tasks/T-46.md)、[T-48](../tasks/T-48.md)、[T-49](../tasks/T-49.md)、[T-51](../tasks/T-51.md)、[T-52](../tasks/T-52.md) |
+| **承接任务** | [09](../09-roadmap-and-tasks.md)：[T-46](../tasks/T-46.md)、[T-47](../tasks/T-47.md)、[T-49](../tasks/T-49.md)、[T-51](../tasks/T-51.md)、[T-52](../tasks/T-52.md) |
 | **详细规范** | [会话、检查与结果规范](../architecture/sessions-and-results.md)（原 [04](../architecture/README.md) 第 13 节） |
 | **关联决策** | 补充或修订 [ADR-17](ADR-17.md)、[ADR-37](../archive/decisions/ADR-37.md)（第 2、3、4 条）、[ADR-38](ADR-38.md)（第 3、8 条）、[ADR-43](ADR-43.md) |
 | **相关文档** | [E-24](../explanations/E-24.md)、[E-23](../archive/explanations/E-23.md) |

@@ -37,7 +37,8 @@ import tiers  # noqa: E402  (tests/tiers.py: which tests are heavy, what they gu
 
 from asrp_core.doctor import BLENDER_CANDIDATES, locate  # noqa: E402
 
-DOC_TESTS = ["tests/test_docs_references.py", "tests/test_verify_gate.py", "tests/test_no_lab_files.py",
+DOC_TESTS = ["tests/test_docs_references.py", "tests/test_task_cards.py",
+             "tests/test_verify_gate.py", "tests/test_no_lab_files.py",
              "tests/test_prototype_page.py",  # the results page is a document too
              "tests/test_one_off_files_gone.py"]
 LEVELS = ("docs", "fast", "merge", "release", "panel")
@@ -57,21 +58,55 @@ def step(name: str, cmd: list[str], extra_env: dict | None = None) -> None:
         sys.exit(f"verify FAILED at: {name}")
 
 
-def changed_files() -> list[str] | None:
-    """What this branch changed: the files that differ from the merge base with main, plus the uncommitted and
-    untracked ones, as sorted repo-relative paths. None when there is no main to compare with."""
-    def git(*args):
-        return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, encoding="utf-8")
+def git(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, encoding="utf-8")
 
-    def lines(done):
-        return [x for x in done.stdout.splitlines() if x.strip()]
 
-    base = None
+def main_merge_base() -> str | None:
     for ref in ("origin/main", "main"):
         found = git("merge-base", ref, "HEAD")
         if found.returncode == 0 and found.stdout.strip():
-            base = found.stdout.strip()
-            break
+            return found.stdout.strip()
+    return None
+
+
+def report_added_lines() -> None:
+    base = main_merge_base()
+    if base is None:
+        print("Added lines: no main merge base; skipping.", flush=True)
+        return
+    diff = git("diff", "--numstat", "-z", "--no-renames", base, "HEAD", "--",
+               "src/", "blender_addon/", "tools/", "tests/")
+    if diff.returncode != 0:
+        print("Added lines: git diff failed; skipping.", flush=True)
+        return
+    production = tests = tools = 0
+    for entry in diff.stdout.split("\0"):
+        if not entry:
+            continue
+        added, _, path = entry.split("\t", 2)
+        if added == "-" or path.startswith("tests/fixtures/"):
+            continue
+        if path.startswith("tests/"):
+            tests += int(added)
+        elif path.startswith("tools/"):
+            tools += int(added)
+        else:
+            production += int(added)
+    ratio = tests / production if production else float("inf") if tests else 0
+    print(f"Added lines vs main merge base: production {production}, tests {tests}, tools {tools}, "
+          f"tests/production {ratio:.2f}", flush=True)
+    if ratio > 2:
+        print("Warning: check the card's weight tier (tests/production exceeds 2).", flush=True)
+
+
+def changed_files() -> list[str] | None:
+    """What this branch changed: the files that differ from the merge base with main, plus the uncommitted and
+    untracked ones, as sorted repo-relative paths. None when there is no main to compare with."""
+    def lines(done):
+        return [x for x in done.stdout.splitlines() if x.strip()]
+
+    base = main_merge_base()
     if base is None:
         return None
     status = [line[3:].split(" -> ")[-1].strip('"') for line in lines(git("status", "--porcelain"))]
@@ -150,6 +185,8 @@ def main(argv: list[str] | None = None) -> None:
     if level == "auto":
         level = pick_level(files)
     print(f"verify level: {level}", flush=True)
+    if level == "merge":
+        report_added_lines()
     steps = plan(level, files)
     if any(cmd[0] == "blender" for _, cmd, _ in steps):
         blender = locate("ASRP_BLENDER", ["blender"], BLENDER_CANDIDATES)

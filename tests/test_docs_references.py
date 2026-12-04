@@ -94,12 +94,15 @@ def links_outside_git(files, paths: set[str], repo: Path = REPO) -> list[str]:
 SECTION_HEADING = re.compile(r"^#{2,6}[ \t]+(\d+(?:\.\d+)*)\.?[ \t]", re.M)  # "## 4. 标题", "### 4.2 标题", "## 13.1 标题"
 PART_HEADING = re.compile(r"^#{2,6}[ \t]+(第[一二三四五六七八九十]+部分)", re.M)
 ANY_HEADING = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*$", re.M)
-# a link to a page, then right after it "第 4.2 节" / "（第 5、10 节）" / "§4" / "第二部分"; "原" before the link marks
+# a link to a page, then right after it "第 4.2 节" / "（第 5、10 节）" / "第 9/10 节" / "§4" / "第二部分"; "原" marks
 # an address that is no longer valid on purpose
+SECTION_LIST = r"\d[\d./、，,和到至–—~\-\s]*?"
 ADDRESS = re.compile(r"(原\s*)?\[[^\]\n]*\]\(([^)\s#]+\.md)(?:#[^)\s]*)?\)\s*[（(]?\s*"
-                     r"(?:第\s*(\d[\d.、，,和到至–—~\-\s]*?)\s*节|§\s*(\d+(?:\.\d+)*)|(第[一二三四五六七八九十]+部分))")
+                     rf"(?:第\s*({SECTION_LIST})\s*节|§\s*(\d+(?:\.\d+)*(?:\s*/\s*\d+(?:\.\d+)*)*)"
+                     r"|(第[一二三四五六七八九十]+部分))")
 # the same with the number inside the link text: "[07 第 8.2 节](07-validation.md)"
-ADDRESS_IN_TEXT = re.compile(r"(原\s*)?\[[^\]\n]*?第\s*(\d[\d.、，,和到至–—~\-\s]*?)\s*节[^\]\n]*\]\(([^)\s#]+\.md)(?:#[^)\s]*)?\)")
+ADDRESS_IN_TEXT = re.compile(rf"(原\s*)?\[[^\]\n]*?第\s*({SECTION_LIST})\s*节[^\]\n]*\]"
+                             r"\(([^)\s#]+\.md)(?:#[^)\s]*)?\)")
 ANCHORED_LINK = re.compile(r"\]\(([^)\s#]*)#([^)\s]+)\)")
 EXPLICIT_ANCHOR = re.compile(r"<a\s+(?:id|name)=\"([^\"]+)\"")
 
@@ -308,18 +311,19 @@ def test_the_section_and_anchor_checks_can_fail(tmp_path):
         "# T-01 a card\n"
         "fine: [07](../07-page.md) 第 1 节、[07](../07-page.md)（第 1.2、4 节）、[07](../07-page.md) §4、"
         "[07](../07-page.md) 第二部分、（原 [07](../07-page.md) 第 13.2 节）、[07](../07-page.md) 第 3 条、"
-        "[gone](../gone.md) 第 9 节、[07 第 1.2 节](../07-page.md)\n"
+        "[gone](../gone.md) 第 9 节、[07 第 1.2 节](../07-page.md)、[07](../07-page.md) 第 1/4 节\n"
         "fine: [a](../07-page.md#4-对比asrp-compare) [b](../07-page.md#说明-1) [c](../07-page.md#fixed) [d](#t-01-a-card)\n"
-        "stale: [07](../07-page.md) 第 6 节、[07](../07-page.md)（第 1、5 节）、[07](../07-page.md) §4.2、"
-        "[07](../07-page.md) 第三部分、[07 第 8.2 节](../07-page.md)\n"
+        "stale: [07](../07-page.md) 第 6 节、[07](../07-page.md)（第 1、5 节）、[07](../07-page.md) §4/4.2、"
+        "[07](../07-page.md) 第三部分、[07 第 8.2 节](../07-page.md)、"
+        "[07](../07-page.md) 第 9/10 节、[07 第 1.2/4.3 节](../07-page.md)\n"
         "stale: [e](../07-page.md#4-对比) [f](../07-page.md#说明-2) [g](#nowhere)\n", encoding="utf-8")
     old = docs / "archive" / "T-00.md"
     old.write_text("# T-00 finished\n[07](../07-page.md) 第 6 节 [h](../07-page.md#gone)\n", encoding="utf-8")
     files = [docs / "07-page.md", card, old]
     assert live(files, docs) == [docs / "07-page.md", card]  # the archive is frozen history
-    assert len(addresses_by_number([card])) == 13  # "原 ..." and "第 3 条" are not addresses by section
+    assert len(addresses_by_number([card])) == 20  # "原 ..." and "第 3 条" are not addresses by section
     assert missing_sections(live(files, docs)) == [f"T-01.md: 07-page.md has no {n}"
-                                                   for n in ("6", "5", "4.2", "第三部分", "8.2")]
+                                                   for n in ("6", "5", "4.2", "第三部分", "9", "10", "8.2", "4.3")]
     assert broken_anchors(live(files, docs)) == ["T-01.md: ../07-page.md#4-对比", "T-01.md: ../07-page.md#说明-2",
                                                  "T-01.md: #nowhere"]
     assert missing_sections([old]) == ["T-00.md: 07-page.md has no 6"]  # it would be found, were the archive checked
