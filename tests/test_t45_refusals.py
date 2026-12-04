@@ -259,3 +259,43 @@ def test_a_blocking_value_without_its_handling_reason_is_refused(tmp_path, case)
             row.remove(code)
     err = c.error(t.inspect(store, t.hand_edit(store, revision, drop)))
     assert err["code"] == "invalid" and err["at"].startswith("scene.json#/") and "handling" in err["at"], err
+
+
+def refused_unchanged(store, *args, code, at):
+    before = c.snapshot(store)
+    err = c.error(c.cli(*args))
+    assert (err["code"], err["at"]) == (code, at), err
+    assert c.snapshot(store) == before, "no new revision, no history event"
+
+
+def test_run_refuses_a_v2_revision(tmp_path):
+    store, revision = v2_store(tmp_path)
+    refused_unchanged(store, "run", revision, c.S1 / "trajectory.json", "--store", store, "--runs-dir", tmp_path / "runs",
+                      code="unsupported_format", at="scene.json#/format_version")
+
+
+def test_a_numeric_edit_of_a_v2_revision_is_refused(tmp_path):
+    store, revision = v2_store(tmp_path)
+    patch = tmp_path / "patch.json"
+    patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [
+        {"op": "set_material", "id": t.view(store, revision)["objects"][0]["id"], "field": "E_mpa", "value": 0.03}]}),
+        encoding="utf-8")
+    refused_unchanged(store, "scene", "edit", revision, "--store", store, "--patch", patch,
+                      code="invalid", at="patch.ops[0].op")
+
+
+def test_an_edge_query_on_a_v1_revision_is_refused(tmp_path):
+    store = tmp_path / "store"
+    revision = c.imported(c.import_v1(c.S1, store))["revision"]
+    bundle = t.Bundle.minimal(tmp_path / "b")
+    refused_unchanged(store, "scene", "inspect", revision, "--store", store, "--edge", "any", "--bundle", bundle.root,
+                      code="unsupported_format", at="scene.json#/format")
+
+
+def test_a_store_inside_its_source_is_refused_by_both_importers(tmp_path):
+    bundle, src = t.Bundle.minimal(tmp_path / "b"), c.copy_s1(tmp_path / "s1")
+    for args, store in [(("import-bundle", bundle.root), bundle.root / "store"),
+                        (("scene", "migrate-v1", src), src / "store")]:
+        err = c.error(c.cli(*args, "--store", store))
+        assert (err["code"], err["at"]) == ("invalid", "--store"), err
+        assert not (store / "scenes").exists(), "nothing is published"

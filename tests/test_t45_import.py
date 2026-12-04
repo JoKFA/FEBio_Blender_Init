@@ -105,7 +105,7 @@ def test_a_capture_imports_and_inspects_with_exact_counts(rich):
     for a, (name, source, target, _) in zip(sorted(v["attachments"], key=lambda a: a["display_name"]), sorted(EDGES)):
         assert (a["display_name"], a["source_surface_id"], a["target_object_id"], a["target_surface_id"]) == (
             name, ids[f"surface/{source}"], ids[f"object/{target}"], ids[f"surface/{target}"])
-    assert not any(h[0].startswith("unsupported") for h in t.handling_lists(v)), "a plain capture blocks nothing"
+    assert not any(x.startswith("unsupported") for h in t.handling_lists(v) for x in h), "a plain capture blocks nothing"
     assert "vertices_mm" not in proc.stdout and max(len(x) for x in lists(v)) < V, "no per-vertex array in the summary"
 
 
@@ -244,3 +244,25 @@ def test_converted_units_are_exact_and_stay_with_their_own_object(tmp_path):
         assert (got["E_mpa"]["value"], got["nu"]["value"], got["density_t_per_mm3"]["value"]) == pytest.approx((e, nu, rho), rel=1e-9)
     k = {a["display_name"]: a["fields"]["K_n_per_mm3"]["value"] for a in m["attachments"]}
     assert k == pytest.approx({"zAttachA": 2.5e7 / 1e9, "zAttachB": 4.0e9 / 1e9}, rel=1e-9)
+
+
+def test_the_capture_must_say_its_length_unit_is_cm(tmp_path):
+    """ADR-31's 0.962 mm per scene unit is defined for centimetres only; any other or missing unit is refused."""
+    for unit, code, actual in [("m", "unsupported_format", "m"), (None, "invalid", None)]:
+        b = t.Bundle.minimal(tmp_path / f"b_{unit}")
+        b.edit("session_report.json", lambda r, unit=unit: r.pop("linear_unit") if unit is None else r.update(linear_unit=unit))
+        store = tmp_path / f"store_{unit}"
+        err = c.error(c.cli("import-bundle", b.root, "--store", store))
+        assert (err["code"], err["at"], err["actual"]) == (code, "session_report.json#/linear_unit", actual), err
+        assert code == "invalid" or err["expected"] == "cm", err
+        assert not (store / "scenes").exists() or not list((store / "scenes").iterdir()), "nothing is published"
+
+
+def test_a_sliding_attachment_hides_its_unsupported_reason_behind_other_entries(tmp_path):
+    """Guard on the capture test's assertion: it must see `unsupported_sliding`, which `h[0]` never could."""
+    b = t.Bundle.minimal(tmp_path / "b")
+    b.edit("ziva_attributes.json", lambda a: a["zAttach1"]["attributes"].update(attachmentMode__label="sliding"))
+    store = tmp_path / "store"
+    v = t.view(store, t.bundle_import(b, store)["revision"])
+    assert any(x.startswith("unsupported") for h in t.handling_lists(v) for x in h)
+    assert not any(h[0].startswith("unsupported") for h in t.handling_lists(v)), "the old assertion could not see it"

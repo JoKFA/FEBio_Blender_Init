@@ -76,12 +76,14 @@ class Capture:
         lines = "".join(f"{name}\t{entry['sha256']}\n" for name, entry in sorted(entries.items()))
         self.sha256 = store.sha256(lines.encode("utf-8"))
         report = self.json(REPORT)
-        for key, want in (("format", "asrp-ziva-capture/2"), ("stage", "static")):
+        # The scale MM (ADR-31) is defined for a scene authored in centimetres only.
+        for key, want, what in (("format", "asrp-ziva-capture/2", "Expected a static capture"),
+                                ("stage", "static", "Expected a static capture"),
+                                ("linear_unit", "cm", "Expected a capture in centimetres")):
             if key not in report:
                 invalid(REPORT + "#" + pointer(key), "Missing capture discriminator")
             if report[key] != want:
-                raise RevisionError("unsupported_format", "Expected a static capture", REPORT + "#" + pointer(key),
-                                    want, report[key])
+                raise RevisionError("unsupported_format", what, REPORT + "#" + pointer(key), want, report[key])
         self.attrs, self.maps = self.json(ATTRS), self.json(MAPS)
 
     def _read(self, name):

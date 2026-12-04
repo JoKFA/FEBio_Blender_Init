@@ -6,6 +6,7 @@ two lips folders. Expected IDs-by-key come from the interface draft, section 3.
 """
 
 import json
+from pathlib import Path
 
 import c02_support as c
 import pytest
@@ -108,3 +109,30 @@ def test_a_v1_scene_migrates_with_its_order_tet_and_attachments(tmp_path, varian
         assert c.imported(c.cli("scene", "import-v1", folder, "--store", store))["revision"] == c.S1_REVISION
     else:
         assert [a["fields"]["kind"]["value"] for a in m["attachments"]] == ["hard", "spring"]
+
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "architecture" / "examples" / "t45"
+
+
+def blob_digests(node):
+    """Every `blob` or `mesh` descriptor's sha256 anywhere in a JSON value."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("blob", "mesh") and isinstance(value, dict):
+                yield value["sha256"]
+            else:
+                yield from blob_digests(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from blob_digests(value)
+
+
+def test_the_caller_facing_examples_are_valid_and_agree():
+    from asrp_core import scene_v2
+    from asrp_core.revision_store import canonical
+    scene = json.loads((EXAMPLES / "scene-v2.json").read_text(encoding="utf-8"))
+    scene_v2.validate(scene)  # raises on a manifest the code would refuse
+    edge = json.loads((EXAMPLES / "edge-provenance.json").read_text(encoding="utf-8"))
+    cited = set(blob_digests(edge["edge"]))
+    assert cited and cited <= set(blob_digests(scene)), "the edge cites only blobs the manifest references"
+    assert edge["revision"] == c.sha(canonical(scene)), "R is the sha256 of the canonical manifest bytes"

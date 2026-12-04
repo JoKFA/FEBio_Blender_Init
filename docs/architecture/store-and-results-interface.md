@@ -55,7 +55,7 @@
 - `missing`：场景库、版本清单或任一引用 blob 缺失。
 - `store_mismatch`：`--expect-store-id` 与库的 `store_id` 不符。
 - `digest_mismatch`：清单、blob 或四面体网格内容摘要与记录不符。
-- `unsupported_format`：归档场景声明格式不是 `asrp-scene/1`。
+- `unsupported_format`：归档场景声明格式既不是 `asrp-scene/1` 也不是 `asrp-scene/2`（v2 摘要见 2.8）。
 - `invalid`：版本号非法、非规范 JSON、版本目录含多余文件、实体表/闭包与声明不符，或 OBJ/四面体几何与引用非法。
 - `io`：读取文件系统错误。
 
@@ -215,8 +215,8 @@ v2 摘要返回 `asrp-scene-view/2`，列出物体、表面、粘连、纤维、
 | `store_busy` | 场景导入、迁移或编辑占用 `STORE/.writer.lock`，读取仍可进行 |
 | `missing` | 缺依赖、blob、密封条目，或边 ID 在 `scene.json#/attachments` 中不存在 |
 | `digest_mismatch` | 文件字节损坏时给出文件路径。另一个有效来源目录在 `seal.json#/files` 或 `scene.json#` 拒绝 |
-| `unsupported_format` | 格式或阶段不受支持，或对 v1 归档查边（`scene.json#/format`） |
-| `invalid` | 非法 JSON、不安全路径、未知可执行字段或权重域。v1 迁移的绑定网格与组织来源不符时指向 `<binding>#/mesh`，绑定数据不可用时指向对应字段（如 `#/weights`、`#/bind_pre`）。v2 清单的来源键与行内来源指针不符时指向 `scene.json#/source_to_id/<key>`（键按 JSON Pointer 转义）。缺少必要处理原因时指向对应 `handling`，权重 blob 与边的有序表面不符时指向 `scene.json#/attachments/<i>/source_weights/blob`。库位于来源内时指向 `--store` |
+| `unsupported_format` | 格式或阶段不受支持，导出包长度单位不是 `cm`（`session_report.json#/linear_unit`），或对 v1 归档查边（`scene.json#/format`） |
+| `invalid` | 非法 JSON、不安全路径、未知可执行字段或权重域；导出包未写长度单位时指向 `session_report.json#/linear_unit`。v1 迁移的绑定网格与组织来源不符时指向 `<binding>#/mesh`，绑定数据不可用时指向对应字段（如 `#/weights`、`#/bind_pre`）。v2 清单的来源键与行内来源指针不符时指向 `scene.json#/source_to_id/<key>`（键按 JSON Pointer 转义）。缺少必要处理原因时指向对应 `handling`，权重 blob 与边的有序表面不符时指向 `scene.json#/attachments/<i>/source_weights/blob`。库位于来源内时指向 `--store` |
 
 ## 3. 文件格式与示例
 
@@ -285,7 +285,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
 - 场景库中已发布的 `store.json`、`blobs/`、`scenes/<R>/` 与 `history/` 永不覆写，也不随关闭文件、另存为或后续编辑自动删除。
 - 每次读取版本、视图、结果清单或导出回放都会按字节核对每个引用文件的长度与 SHA-256，单字节损坏即拒绝，绝不静默改用其他文件。
 - `scene edit` 在整批补丁全部合法前不落盘任何文件；任一操作非法都会整批拒绝，不产历史事件也不改宿主引用。
-- 同一规范化清单始终得到同一版本哈希并共享已有 blob，历史事件各自独立保存；未改数值的仅改名编辑保持原 `scene.json` 字节不变。
+- 同一规范化清单始终得到同一版本哈希并共享已有 blob，历史事件各自独立保存；v1 版本未改数值的仅改名编辑保持原 `scene.json` 字节不变（v2 的显示名在清单内，改名会得到新版本）。
 - 请求不可用的结果层直接以 `layer_unavailable` 拒绝，绝不用 `physics` 冒充缺失的 `final`。
 - 带 `results-required.json` 标记的新运行在正式 `results.json` 发布前不会被当作旧运行放行读取；失败或取消的运行绝不发布 `results.json`。
 - 历史运行读取证明封存文件彼此及写者约定自洽（不防整目录重算重封）；`asrp-playback/1` 独立包只在自己的预览网格上播放，绝不附着到场景组织网格。
