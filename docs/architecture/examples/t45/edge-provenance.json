@@ -1,0 +1,218 @@
+{
+  "adopted": {
+    "envelope_weights": null,
+    "participants": [
+      [
+        0,
+        1.0
+      ],
+      [
+        2,
+        0.5
+      ]
+    ],
+    "source_weights": [
+      1.0,
+      0.0,
+      0.5
+    ],
+    "target_weights": null
+  },
+  "edge": {
+    "display_name": "zAttach1",
+    "envelope_weights": {
+      "blob": null,
+      "handling": [
+        "not_exported"
+      ],
+      "source": [
+        {
+          "path": "ziva_maps.json",
+          "pointer": "/zAttach1/weight_maps"
+        }
+      ],
+      "status": "not_exported",
+      "surface_id": "4e782344-3f35-484d-ab7e-bb7923ca2608"
+    },
+    "fields": {
+      "K_n_per_mm3": {
+        "handling": [
+          "unit_converted"
+        ],
+        "source": [
+          {
+            "path": "ziva_attributes.json",
+            "pointer": "/zAttach1/attributes/stiffness"
+          },
+          {
+            "path": "ziva_attributes.json",
+            "pointer": "/zAttach1/attributes/stiffnessExp"
+          }
+        ],
+        "value": 0.1
+      },
+      "correspondence": {
+        "handling": [
+          "copied"
+        ],
+        "source": [
+          {
+            "path": "ziva_attributes.json",
+            "pointer": "/zAttach1/attributes/correspondence__label"
+          }
+        ],
+        "value": "worldSpace"
+      },
+      "damping": {
+        "handling": [
+          "copied"
+        ],
+        "source": [
+          {
+            "path": "ziva_attributes.json",
+            "pointer": "/zAttach1/attributes/damping"
+          }
+        ],
+        "value": 0.01
+      },
+      "envelope": {
+        "handling": [
+          "copied"
+        ],
+        "source": [
+          {
+            "path": "ziva_attributes.json",
+            "pointer": "/zAttach1/attributes/envelope"
+          }
+        ],
+        "value": 1.0
+      },
+      "kind": {
+        "handling": [
+          "copied"
+        ],
+        "source": [
+          {
+            "path": "ziva_attributes.json",
+            "pointer": "/zAttach1/attributes/isHard"
+          }
+        ],
+        "value": "spring"
+      },
+      "maintain_offset": {
+        "handling": [
+          "copied"
+        ],
+        "source": [
+          {
+            "path": "ziva_attributes.json",
+            "pointer": "/zAttach1/attributes/maintainOffset"
+          }
+        ],
+        "value": true
+      },
+      "mode": {
+        "handling": [
+          "copied"
+        ],
+        "source": [
+          {
+            "path": "ziva_attributes.json",
+            "pointer": "/zAttach1/attributes/attachmentMode__label"
+          }
+        ],
+        "value": "fixed"
+      }
+    },
+    "gradient": true,
+    "handling": [
+      "copied"
+    ],
+    "id": "5a90c2e8-c299-4857-a757-5685b6c89f1a",
+    "source": [
+      {
+        "path": "ziva_maps.json",
+        "pointer": "/zAttach1/connections/in"
+      }
+    ],
+    "source_surface_id": "4e782344-3f35-484d-ab7e-bb7923ca2608",
+    "source_weights": {
+      "blob": {
+        "bytes": 45,
+        "format": "asrp-weights/1",
+        "sha256": "08e909533037d3fa70bc4fb27744d2519a70b28ac4254943e7c064896f9b029c"
+      },
+      "default": 1.0,
+      "defaulted_count": 1,
+      "handling": [
+        "filled_default"
+      ],
+      "listed_count": 2,
+      "positive_count": 2,
+      "reference_sha256": "63b2c8b5f3970b05bd312adc3cd793cccea1ea2044c9ca9115146e69eea6a467",
+      "source": [
+        {
+          "path": "ziva_maps.json",
+          "pointer": "/zAttach1/weight_maps/0"
+        }
+      ],
+      "status": "present",
+      "surface_id": "4e782344-3f35-484d-ab7e-bb7923ca2608"
+    },
+    "target_object_id": "e0f2ffe7-5738-4453-967b-9a7a3fadd362",
+    "target_surface_id": "9f032dd6-44da-405c-8809-e7a99c5dbd3e",
+    "target_weights": {
+      "blob": null,
+      "handling": [
+        "not_exported"
+      ],
+      "source": [
+        {
+          "path": "ziva_maps.json",
+          "pointer": "/zAttach1/weight_maps"
+        }
+      ],
+      "status": "not_exported",
+      "surface_id": "9f032dd6-44da-405c-8809-e7a99c5dbd3e"
+    }
+  },
+  "format": "asrp-edge-provenance/1",
+  "raw": {
+    "attributes": {
+      "attachmentMode__label": "fixed",
+      "correspondence__label": "worldSpace",
+      "damping": 0.01,
+      "envelope": 1.0,
+      "isHard": false,
+      "maintainOffset": true,
+      "stiffness": 1.0,
+      "stiffnessExp": 8
+    },
+    "connections_in": [
+      [
+        "zGeoSkin.oGo",
+        "zAttach1.iGeo1"
+      ],
+      [
+        "zGeoBone.oGo",
+        "zAttach1.iGeo2"
+      ]
+    ],
+    "envelope_weights": null,
+    "map_error": null,
+    "source_weights": {
+      "default": 1.0,
+      "indices": [
+        2,
+        1
+      ],
+      "values": [
+        0.5,
+        0.0
+      ]
+    },
+    "target_weights": null
+  },
+  "revision": "86357a19800254ac833fc828e8589e72edc2c79bd0ba3890b6e53c3c48b3a3ce",
+  "store_id": "83485931-e625-40c3-be95-166a14f42327"
+}

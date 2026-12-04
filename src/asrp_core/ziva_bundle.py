@@ -245,6 +245,9 @@ def _geos(capture, scene, kinds):
         require(file.casefold() not in files, at + "/file", "OBJ already belongs to another geo")
         files.add(file.casefold())
         name_path = "ziva_meshes/" + file
+        mesh_root = capture.root / "ziva_meshes"
+        require(store.resolved_under(capture.root, name_path).is_relative_to(mesh_root), at + "/file",
+                "Mesh resolves outside ziva_meshes")
         mode = capture.fields(name).get("mode__label", lambda value, path: _enum(value, tuple(BODIES), path))
         modes[name] = mode
         for key in ("body", "body_type", "scene_mesh"):
@@ -361,7 +364,8 @@ def _weights(capture, scene, name, surface):
 
 def _attachment(capture, scene, name, objects, surfaces, modes):
     start = capture.incoming(name, ("iGeo1",), {g for g in objects if objects[g]["role"] in ("skin", "tissue")})
-    end = capture.incoming(name, ("iGeo2",), {g for g in objects if modes[g] in ("bone", "tissue") and g != start})
+    end = capture.incoming(name, ("iGeo2",), {g for g in objects if g != start and (
+        modes[g] == "bone" or objects[g]["role"] == "tissue")})
     origin, target = surfaces[start], surfaces[end]
     attrs = capture.fields(name)
     kind = attrs.param("isHard", _boolean)

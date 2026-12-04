@@ -308,14 +308,26 @@ def install_new(source: Path, target: Path) -> bool:
             return True
 
 
-def _store_for_import(root: Path, expected: str | None) -> str:
+def _store_for_import(root: Path, expected: str | None, *, initialize: bool):
     try:
         return open_store(root, expected)
     except RevisionError as exc:
         if exc.details["code"] != "missing" or expected is not None:
             raise
-    if any(path.name not in {".stage", ".writer.lock"} for path in root.iterdir()):
-        raise RevisionError("invalid", "Non-empty folder has no scene store identity", root)
+    for path in root.iterdir():
+        if path.name == ".stage" and _store_path(root, path.name).is_dir():
+            continue
+        if path.name == ".writer.lock" and _store_path(root, path.name).is_file():
+            continue
+        # Another writer may have initialized the store during the directory scan.
+        try:
+            return open_store(root)
+        except RevisionError as exc:
+            if exc.details["code"] != "missing":
+                raise
+            raise RevisionError("invalid", "Non-empty folder has no scene store identity", root) from exc
+    if not initialize:
+        return None
     with _staging(root) as stage:
         data = canonical(dict(format=STORE_FORMAT, store_id=str(uuid4())))
         candidate = stage / STORE_NAME
@@ -382,14 +394,14 @@ def read_manifest(root: Path, revision: str) -> dict:
 
 def read_revision(root: Path, revision: str, *, manifest: dict | None = None) -> V1Revision:
     """Verify an existing manifest against its declaration, entities and complete blob closure."""
-    from asrp_core.v1_revision import FORMAT, read_frozen_v1
+    from asrp_core.v1_revision import FORMAT, SCENE_FORMAT, read_frozen_v1
 
     at = root / "scenes" / revision / SCENE_NAME
     if manifest is None:
         manifest = read_manifest(root, revision)
     if manifest.get("format_version") == "asrp-scene/2":
         raise RevisionError("unsupported_format", "This command requires a v1 revision",
-                            "scene.json#/format_version", FORMAT, "asrp-scene/2")
+                            "scene.json#/format_version", SCENE_FORMAT, "asrp-scene/2")
     if (set(manifest) != {"format", "scene", "files", "entities"} or manifest["format"] != FORMAT
             or not isinstance(manifest["files"], list) or not isinstance(manifest["entities"], list)):
         raise RevisionError("invalid", "Invalid v1 revision manifest", at)
@@ -435,8 +447,9 @@ def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: s
     if action == "edit" or expected_store_id is not None:
         open_store(root, expected_store_id)
     root.mkdir(parents=True, exist_ok=True)
+    _store_for_import(root, expected_store_id, initialize=False)
     with _scene_writer(root):
-        store_id = _store_for_import(root, expected_store_id)
+        store_id = _store_for_import(root, expected_store_id, initialize=True)
         return _publish(root, frozen, action, parent_revision, note, source_hint, store_id)
 
 

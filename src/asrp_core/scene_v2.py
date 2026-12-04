@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from asrp_core import revision_store as store
 from asrp_core.revision_store import RevisionError, canonical, sha256
+from asrp_core.scene import MATERIAL_PARAMS, MOTION_BETWEEN_FRAMES, NEWMARK_RHOI
 from asrp_core.scene_view import COORDINATES, reference_sha256
 
 FORMAT = "asrp-scene/2"
@@ -204,10 +205,46 @@ FIELD_NAMES = {
 }
 
 
+def _positive(value):
+    return number(value) and value > 0
+
+
+def _nonnegative(value):
+    return number(value) and value >= 0
+
+
+def _bool(value):
+    return type(value) is bool
+
+
+def _vec3(value):
+    return isinstance(value, list) and len(value) == 3 and all(map(number, value))
+
+
+VALUE_CHECKS = {
+    "enabled": _bool, "collisions": _bool, "maintain_offset": _bool, "tet_size_mm": _positive,
+    "model_compression_resistance": _nonnegative, "motion": _one_of("fixed", "prescribed"), "mass_t": _positive,
+    "model": _one_of(*MATERIAL_PARAMS, "StVK", "BaraffWitkinZiva"), "E_mpa": _positive,
+    "nu": lambda v: number(v) and 0 <= v < 0.5, "density_t_per_mm3": _positive, "volume_conservation": _nonnegative,
+    "kind": _one_of("hard", "spring"), "mode": _one_of("fixed", "sliding"),
+    "correspondence": _one_of("worldSpace", "vertexID"), "K_n_per_mm3": _nonnegative,
+    "stiffness_n_per_mm": _positive, "damping": _nonnegative, "envelope": lambda v: number(v) and 0 <= v <= 1,
+    "analysis": _one_of("dynamic"), "fps": _positive, "substeps_per_frame": lambda v: _positive(v) and v == int(v),
+    "gravity_mm_per_s2": _vec3, "numerical_damping_rhoi": lambda v: number(v) and (v == NEWMARK_RHOI or 0 <= v <= 1),
+    "motion_between_frames": _one_of(*MOTION_BETWEEN_FRAMES),
+}
+
+
 def _fields(fields, table, at, required=()):
     _keys(fields, at, required, FIELD_NAMES[table].split())
     for key, value in fields.items():
-        _shape(value, PARAM, at + pointer(key))
+        path = at + pointer(key)
+        _shape(value, PARAM, path)
+        absent = (value["value"] is None and (key in ("mass_t", "stiffness_n_per_mm")
+                  or key in ("mode", "correspondence", "maintain_offset", "damping", "envelope")
+                  and "not_applicable" in value["handling"]
+                  or key == "envelope" and "unreadable" in value["handling"]))
+        require(absent or VALUE_CHECKS[key](value["value"]), path + "/value")
 
 
 def descriptors(manifest):
@@ -253,6 +290,8 @@ def validate(manifest):
     if "axes_from_source" in coord:
         require(isinstance(coord["axes_from_source"], str), at + "/coordinates/axes_from_source")
     _fields(manifest["solver"], "solver", at + "/solver")
+    if capture:
+        _keys(manifest["solver"], at + "/solver", (), ("fps", "substeps_per_frame", "damping"))
     for key in ("simplifications", "warnings"):
         _shape(manifest[key], [lambda value: isinstance(value, str)], at + "/" + key)
     require(manifest["warnings"] == sorted(set(manifest["warnings"])), at + "/warnings")
@@ -311,6 +350,8 @@ def validate(manifest):
         _fields(row["fields"], "attachments", path + "/fields",
                 ("kind", "mode", "correspondence", "maintain_offset", "damping", "envelope", stiffness))
         require(len(row["fields"]) == 7, path + "/fields/" + ("stiffness_n_per_mm" if capture else "K_n_per_mm3"))
+        if row["fields"]["kind"]["value"] == "spring":
+            require(_positive(row["fields"][stiffness]["value"]), path + pointer("fields", stiffness, "value"))
         surface = _link(row["source_surface_id"], surfaces, path + "/source_surface_id")
         target = _link(row["target_object_id"], objects, path + "/target_object_id")
         require(row["target_surface_id"] == target["surface_id"], path + "/target_surface_id")
@@ -335,18 +376,24 @@ def validate(manifest):
         _link(row["object_id"], objects, at + pointer("fibers", i, "object_id"), nullable=True)
     for i, row in enumerate(manifest["drivers"]):
         path = at + pointer("drivers", i)
+        require(_bool(row["absent_means_rest"]["value"]), path + "/absent_means_rest/value")
         if row["hinge"] is not None:
             _shape(row["hinge"], dict(pivot_mm=PARAM, axis=PARAM), path + "/hinge")
+            for field in ("pivot_mm", "axis"):
+                require(_vec3(row["hinge"][field]["value"]), path + pointer("hinge", field, "value"))
         if row["blend"] is not None:
             _shape(row["blend"], dict(of=None, relative_to=None, factor=PARAM), path + "/blend")
             _link(row["blend"]["of"], drivers, path + "/blend/of")
             _link(row["blend"]["relative_to"], drivers, path + "/blend/relative_to", nullable=True)
+            factor = row["blend"]["factor"]["value"]
+            require(number(factor) and 0 <= factor <= 1, path + "/blend/factor/value")
     binding = manifest["display_binding"]
     if binding is not None:
         path = at + "/display_binding"
         _shape(binding, dict(surface_id=None, blob=BLOB, rest_positions_mm=PARAM, **EVIDENCE), path)
         _link(binding["surface_id"], surfaces, path + "/surface_id")
         _blob(binding["blob"], SKIN, path + "/blob")
+        _shape(binding["rest_positions_mm"]["value"], [_vec3], path + "/rest_positions_mm/value")
 
 
 def verified_blobs(root, manifest):
@@ -359,6 +406,19 @@ def verified_blobs(root, manifest):
         elif checked[desc["sha256"]] != desc["bytes"]:
             raise RevisionError("invalid", "Blob length differs", root / "blobs" / desc["sha256"],
                                 desc["bytes"], checked[desc["sha256"]])
+
+
+def read_surface(root, surface):
+    desc = surface["mesh"]
+    at = str(root / "blobs" / desc["sha256"]) + "#"
+    mesh = store.strict_json(store._read_blob(root, desc), at)
+    _shape(mesh, dict(vertices_mm=[[number]], faces=[[count]]), at)
+    vertices, faces = mesh["vertices_mm"], mesh["faces"]
+    require(len(vertices) == surface["vertex_count"] and all(len(v) == 3 for v in vertices), at + "/vertices_mm")
+    require(len(faces) == surface["face_count"] and all(
+        len(f) >= 3 and len(set(f)) == len(f) and max(f) < len(vertices) for f in faces), at + "/faces")
+    require(reference_sha256(vertices, faces) == surface["reference_sha256"], at, "Reference fingerprint differs")
+    return mesh
 
 
 def view(manifest, store_id, revision):

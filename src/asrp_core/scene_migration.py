@@ -17,7 +17,8 @@ def read(root):
         _, frozen = v1_revision.read_source(root, check=False)
     except RevisionError as exc:
         if exc.details["code"] == "unsupported_format":
-            exc.details["at"] = FILE + "#/format_version" if exc.details["at"] == str(path) else exc.details["at"]
+            at = exc.details["at"]
+            exc.details["at"] = FILE + "#/format_version" if at == str(path) else at + "#/format"
         raise
     return frozen, strict_json(frozen.declaration, FILE)
 
@@ -53,9 +54,11 @@ def _tet(data, item, path, at):
         raise RevisionError("digest_mismatch", str(exc), path + "#/content_sha256", exc.expected, exc.actual) from exc
     except (ValueError, TypeError, OverflowError) as exc:
         raise RevisionError("invalid", str(exc), path) from exc
+    origin = item.get("source_obj")
+    require(isinstance(origin, dict) and v2.digest(origin.get("sha256")), at + "/source_obj/sha256")
     for loc, want, got in (
         (at + "/tet_mesh/content_sha256", item["tet_mesh"].get("content_sha256"), metadata["content_sha256"]),
-        (path + "#/source/sha256", item.get("source_obj", {}).get("sha256"), metadata["source"]["sha256"]),
+        (path + "#/source/sha256", origin["sha256"], metadata["source"]["sha256"]),
     ):
         if want != got:
             raise RevisionError("digest_mismatch", "Preferred tet digest differs", loc, want, got)

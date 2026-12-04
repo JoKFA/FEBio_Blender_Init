@@ -6,7 +6,7 @@
 
 ## 1. 适用范围
 
-下列命令与例子用于 T-44 已有的版本库、视图、编辑、结果、回放、作业和原型引用。v1 专用读取由 [T-55](../tasks/T-55.md) 在仍用的工具改读新格式后退役。新场景及会话分别见 [场景与数据](scene-and-data.md) 和 [会话与结果](sessions-and-results.md)。首次交付的外部契约由 [ADR-62](../decisions/ADR-62.md) 管理。
+场景库接受 v1 归档与 `asrp-scene/2`。v2 提供静态包导入、旧场景迁移、摘要视图与边溯源。v1 专用读取由 [T-55](../tasks/T-55.md) 退役。场景及会话分别见 [场景与数据](scene-and-data.md) 和 [会话与结果](sessions-and-results.md)。首次交付的外部契约由 [ADR-62](../decisions/ADR-62.md) 管理。
 
 ## 2. 命令行接口与示例
 
@@ -30,6 +30,7 @@
 - `usage`：缺少源路径或 `--store`，或参数非法（退出 `2`）。
 - `missing`：源目录、`scene.json`、依赖文件缺失，或带 `--expect-store-id` 时目标库不存在。
 - `store_mismatch`：`--expect-store-id` 与库内 `store.json` 的 `store_id` 不符。
+- `store_busy`：已有场景发布占用 `STORE/.writer.lock`。
 - `unsupported_format`：源声明的 `format_version` 不是 `asrp-scene/1`，或四面体网格格式版本不受支持。
 - `digest_mismatch`：依赖文件与声明中的 SHA-256 不符，或库中已有同路径文件字节不符。
 - `invalid`：非法 JSON、路径越界或不安全、非空目标目录无库标识、实体或 v1 校验失败，或已有目标版本损坏。
@@ -87,7 +88,11 @@
 - `conflict`：历史事件 ID 冲突。
 - `io`：读写或安装文件时发生文件系统错误。
 
+`asrp-scene/2` 支持对物体、粘连和驱动批量执行 `rename`。ID、`source_to_id` 和 blob 保持原值。重复提交相同名称得到同一版本及新事件。v2 数值编辑报 `invalid`，位置为 `patch.ops[i].op`。场景发布占锁时，编辑返回 `store_busy`。
+
 ### 2.4 `asrp run`（带场景库与作业登记）
+
+传入 v2 库版本时返回 `unsupported_format`，位置为 `scene.json#/format_version`。
 
 核验库与版本后将不可变闭包复制到私有目录执行冷启动求解；成功收尾时原子发布 `results.json`，带 `--job` 时同时写入 `jobs/<job_id>.json` 与 `job-binding.json`。原有的文件模式 `asrp run <scene.json> <trajectory.json>`（成功时同样发布 `results.json`）与 `--feb` 保持兼容。
 
@@ -190,7 +195,32 @@ run COMPLETE: 46 frames; plausibility PASSED (1 not run: c: the trajectory does 
 - `invalid`：`--document`/`--binding` 非 UUIDv4、`--owner-file` 非已解析绝对路径（或 `-`）、库标识损坏，或 `jobs` 非目录/发生重定向。
 - `io`：读取场景库或作业目录发生文件系统错误。
 
+### 2.8 v2 导入、迁移、查询
+
+```text
+asrp import-bundle BUNDLE --store STORE [--expect-store-id U]
+asrp scene migrate-v1 SOURCE --store STORE [--expect-store-id U]
+asrp scene inspect R --store STORE [--expect-store-id U] [--edge ID --bundle DIR]
+```
+
+`BUNDLE` 是含 `seal.json` 的静态导出目录。`SOURCE` 是含 `scene.json` 及其依赖的 v1 目录，例如 `import-asset` 生成的两种嘴唇场景。导入返回 `revision`、`store_id`、`event_id`、`warnings`。每次导入分配新 ID，可共享字节相同的 blob。
+
+v2 摘要返回 `asrp-scene-view/2`，列出物体、表面、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
+
+常见拒绝见 2.1–2.3。v2 内容错误通过 `相对路径#/JSON指针` 指出字段，文件系统错误给出路径。
+
+| 代码 | v2 情形与位置 |
+| --- | --- |
+| `usage` | 查边参数只给一个，或 CLI 参数错误 |
+| `store_busy` | 场景导入、迁移或编辑占用 `STORE/.writer.lock`，读取仍可进行 |
+| `missing` | 缺依赖、blob、密封条目，或边 ID 在 `scene.json#/attachments` 中不存在 |
+| `digest_mismatch` | 文件字节损坏时给出文件路径。另一个有效来源目录在 `seal.json#/files` 或 `scene.json#` 拒绝 |
+| `unsupported_format` | 格式或阶段不受支持，或对 v1 归档查边（`scene.json#/format`） |
+| `invalid` | 非法 JSON、不安全路径、未知可执行字段、权重域或错误表面绑定。库位于来源内时指向 `--store` |
+
 ## 3. 文件格式与示例
+
+v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连、纤维和驱动以 `source_to_id` 保存来源键到 UUID 的映射。采用的参考面和权重分别通过 `asrp-rest-mesh/1` 与 `asrp-weights/1` SHA-256 引用。见 [v2 场景清单](examples/t45/scene-v2.json) 和 [边溯源响应](examples/t45/edge-provenance.json)。
 
 - **库标识 `store.json`（`asrp-store/1`）**：完整示例见 [store.json](examples/t44/store.json)；字段定义见 `src/asrp_core/revision_store.py`。
 - **场景版本清单 `scenes/<R>/scene.json`（`asrp-v1-revision/1`）**：完整示例见 [revision-scene.json](examples/t44/revision-scene.json)；字段定义见 `src/asrp_core/v1_revision.py`。

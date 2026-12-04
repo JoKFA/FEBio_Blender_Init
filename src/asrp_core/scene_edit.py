@@ -127,9 +127,7 @@ def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None 
     manifest = revision_store.read_manifest(root, revision)
     ops, note = parse_patch(patch)
     if manifest.get("format_version") == "asrp-scene/2":
-        from asrp_core import scene_v2
-
-        return _edit_v2(root, revision, manifest, ops, note, expected_store_id, scene_v2)
+        return _edit_v2(root, revision, manifest, ops, note, expected_store_id)
     parent: V1Revision = revision_store.read_revision(root, revision, manifest=manifest)
     tree = strict_json(parent.declaration, "scene.json")
     entities = {row["id"]: row for row in parent.manifest["entities"]}
@@ -157,8 +155,10 @@ def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None 
     return dict(result, parent_revision=revision)
 
 
-def _edit_v2(root, revision, manifest, ops, note, expected_store_id, scene_v2):
+def _edit_v2(root, revision, manifest, ops, note, expected_store_id):
     from types import SimpleNamespace
+
+    from asrp_core import scene_v2
 
     payloads = dict(scene_v2.verified_blobs(root, manifest))
     entities = {row["id"]: row for kind in ("objects", "attachments", "drivers") for row in manifest[kind]}
