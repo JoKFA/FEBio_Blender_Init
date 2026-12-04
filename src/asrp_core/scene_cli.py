@@ -90,6 +90,11 @@ def add_scene_commands(sub) -> None:
     command.add_argument("--store", required=True)
     command.add_argument("--expect-store-id")
     command.set_defaults(func=_import_v1)
+    command = scene_commands.add_parser("migrate-v1", help="migrate a v1 scene folder to v2", allow_abbrev=False)
+    command.add_argument("source", metavar="SOURCE")
+    command.add_argument("--store", required=True)
+    command.add_argument("--expect-store-id")
+    command.set_defaults(func=_migrate_v1)
     command = scene_commands.add_parser("inspect", help="print the scene view of a published revision",
                                         allow_abbrev=False)
     command.add_argument("revision", metavar="R")
@@ -123,5 +128,11 @@ def _import_bundle(args):
     from asrp_core.ziva_bundle import adopt
 
     return _publish_import(args, adopt, "import_bundle")
+
+
+def _migrate_v1(args):
+    from asrp_core.scene_migration import adopt
+
+    return _publish_import(args, adopt, "migrate_v1")
 
 
