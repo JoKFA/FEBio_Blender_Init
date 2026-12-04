@@ -184,7 +184,7 @@ def binding_s1(dst: Path, case: str) -> Path:
     c.copy_s1(dst)
     doc = t.load(dst / "scene.json")
     doc["soft_tissues"][0]["source_obj"]["file"] = "mesh_lips.obj"
-    rows = sum(line.startswith("v ") for line in (dst / "tissue.obj").read_text().splitlines())
+    rows = sum(line.startswith("v ") for line in (dst / "tissue.obj").read_text(encoding="utf-8").splitlines())
     eye = [int(i == j) for i in range(4) for j in range(4)]
     data = dict(format="asrp-skin/1", mesh="jaw" if case == "wrong_owner" else "lips", units="mm",
                 axes=doc["units"]["axes_from_source"], convention="column vectors, row by row", names=["tip"],
