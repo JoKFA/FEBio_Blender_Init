@@ -177,3 +177,85 @@ def test_one_changed_byte_in_a_referenced_blob_is_a_digest_mismatch_at_inspect(t
     blob.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))  # same length: only a hash can see it
     err = c.error(t.inspect(store, revision))
     assert err["code"] == "digest_mismatch" and digest in err["at"].replace("\\", "/"), err
+
+
+def binding_s1(dst: Path, case: str) -> Path:
+    """S1 with a landmark skin binding over its sole tissue; `case` breaks one thing (review findings 1 and 3)."""
+    c.copy_s1(dst)
+    doc = t.load(dst / "scene.json")
+    doc["soft_tissues"][0]["source_obj"]["file"] = "mesh_lips.obj"
+    rows = sum(line.startswith("v ") for line in (dst / "tissue.obj").read_text().splitlines())
+    eye = [int(i == j) for i in range(4) for j in range(4)]
+    data = dict(format="asrp-skin/1", mesh="jaw" if case == "wrong_owner" else "lips", units="mm",
+                axes=doc["units"]["axes_from_source"], convention="column vectors, row by row", names=["tip"],
+                rest_world=[eye], bind_pre=[eye], geom=eye, weights=[[[0, 1.0]] for _ in range(rows)])
+    if case == "wrong_sum":
+        data["weights"][0][0][1] = 0.25
+    if case == "missing_matrix":
+        del data["bind_pre"]
+    t.save(dst / "binding.json", data)
+    doc["landmarks"] = dict(names=["tip"], rest_positions_mm=[[0, 0, 0]],
+                            weights=dict(path="binding.json", sha256=c.sha((dst / "binding.json").read_bytes())))
+    t.save(dst / "scene.json", doc)
+    return dst
+
+
+def test_a_valid_binding_migrates_and_one_of_another_tissue_is_refused(tmp_path):  # F1
+    c.imported(c.cli("scene", "migrate-v1", binding_s1(tmp_path / "ok", "valid"), "--store", tmp_path / "s1"))
+    err = c.error(c.cli("scene", "migrate-v1", binding_s1(tmp_path / "bad", "wrong_owner"), "--store", tmp_path / "s2"))
+    assert (err["code"], err["at"]) == ("invalid", "binding.json#/mesh")
+
+
+@pytest.mark.parametrize("case", ["wrong_sum", "missing_matrix"])
+def test_an_unusable_skin_binding_is_refused_at_a_binding_field(tmp_path, case):  # F3
+    err = c.error(c.cli("scene", "migrate-v1", binding_s1(tmp_path / case, case), "--store", tmp_path / "s"))
+    assert err["code"] == "invalid" and err["at"].startswith("binding.json#/"), err
+
+
+def two_edges(tmp_path):
+    b = t.Bundle.minimal(tmp_path / "b")
+    b.geo("otherGeo", "cloth", "otherCloth", z=2)
+    b.attach("zAttach2", "otherGeo", "zGeoBone", {"default": 0.0, "indices": [0, 2], "values": [0.25, 1.0]})
+    store = tmp_path / "store"
+    revision = t.bundle_import(b.write(), store)["revision"]
+    return b, store, revision, t.edge_id(t.view(store, revision), "zAttach1")
+
+
+def swap(m):  # two edges trade source keys, still one-to-one
+    ids = m["source_to_id"]
+    ids["attachment/zAttach1"], ids["attachment/zAttach2"] = ids["attachment/zAttach2"], ids["attachment/zAttach1"]
+
+
+def test_source_keys_that_disagree_with_the_edges_own_source_are_refused(tmp_path):  # F4
+    b, store, revision, eid = two_edges(tmp_path)
+    err = c.error(t.inspect(store, t.hand_edit(store, revision, swap), "--edge", eid, "--bundle", b.root))
+    assert err["code"] == "invalid" and err["at"] in ("scene.json#/source_to_id/attachment~1zAttach1",
+                                                      "scene.json#/source_to_id/attachment~1zAttach2"), err
+
+
+def test_a_weights_blob_of_another_surface_is_refused(tmp_path):  # F5: same vertex count, other coordinates
+    b, store, revision, eid = two_edges(tmp_path)
+    one_two = t.hand_edit(store, revision, lambda m: m["attachments"][0]["source_weights"].update(
+        blob=m["attachments"][1]["source_weights"]["blob"]))
+    err = c.error(t.inspect(store, one_two, "--edge", eid, "--bundle", b.root))
+    assert (err["code"], err["at"]) == ("invalid", "scene.json#/attachments/0/source_weights/blob")
+
+
+@pytest.mark.parametrize("case", ["sliding", "layers"])
+def test_a_blocking_value_without_its_handling_reason_is_refused(tmp_path, case):  # F6
+    b = t.Bundle.minimal(tmp_path / "b")
+    if case == "sliding":
+        b.edit("ziva_attributes.json", lambda a: a["zAttach1"]["attributes"].update(attachmentMode__label="sliding"))
+    else:
+        b.stack_material("zMat2", after="zMat")
+        b.write()
+    store = tmp_path / "store"
+    revision = t.bundle_import(b, store)["revision"]
+
+    def drop(m):
+        code = "unsupported_sliding" if case == "sliding" else "unsupported_material_layers"
+        for row in (m["attachments"][0]["handling"], m["attachments"][0]["fields"]["mode"]["handling"]) if case == "sliding" else (
+                next(o for o in m["objects"] if o["display_name"] == "zCloth1")["handling"],):
+            row.remove(code)
+    err = c.error(t.inspect(store, t.hand_edit(store, revision, drop)))
+    assert err["code"] == "invalid" and err["at"].startswith("scene.json#/") and "handling" in err["at"], err

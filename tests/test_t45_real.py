@@ -38,6 +38,17 @@ def real(tmp_path_factory):
     return bundle, store, out["revision"], raw
 
 
+def read_obj(path: Path):
+    """Vertex rows and 0-based face corners, in file order."""
+    rows, faces = [], []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("v "):
+            rows.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("f "):
+            faces.append([int(x.split("/")[0]) - 1 for x in line.split()[1:]])
+    return rows, faces
+
+
 def source_vertices(raw, edge: str) -> int:
     """The vertex count of an attachment's source geo, from the wiring in the raw files."""
     (source,) = [s.split(".")[0] for s, d in raw["maps"][edge]["connections"]["in"] if d.endswith(".iGeo1")]
@@ -67,14 +78,17 @@ def test_the_imported_lip_muscle_surface_matches_the_earlier_maya_export(real):
     if not ORBICULARIS.is_file():
         missing("data/lab_export/mesh_middleres_OrbicularisOris.obj")
     (geo,) = [g for g, row in raw["meshes"]["geos"].items() if row["scene_mesh"] == "middleres_OrbicularisOris"][:1]
+    raw_rows, raw_faces = read_obj(bundle / "ziva_meshes" / raw["meshes"]["geos"][geo]["file"])
+    old_rows, _ = read_obj(ORBICULARIS)
+    if len(raw_rows) != len(old_rows):  # decided from the two originals, not from the product
+        missing("a vertex count in the earlier export that agrees with the capture's")
     m = t.manifest(store, revision)
     surface = next(s for s in m["surfaces"] if s["id"] == m["source_to_id"][f"surface/{geo}"])
     mesh = t.load(store / "blobs" / surface["mesh"]["sha256"])
-    old = [[float(x) for x in line.split()[1:4]] for line in ORBICULARIS.read_text(encoding="utf-8").splitlines() if line.startswith("v ")]
-    if len(old) != len(mesh["vertices_mm"]):
-        missing("a vertex count in the earlier export that agrees with the capture's")
-    want = [[x * 0.962, -z * 0.962, y * 0.962] for x, y, z in old]  # (x, -z, y) * 0.962, ADR-31
+    assert len(mesh["vertices_mm"]) == len(old_rows) == surface["vertex_count"], "no vertex dropped"
+    want = [[x * 0.962, -z * 0.962, y * 0.962] for x, y, z in old_rows]  # (x, -z, y) * 0.962, ADR-31, in file order
     assert max(abs(a - b) for row, ref in zip(mesh["vertices_mm"], want) for a, b in zip(row, ref)) < 1e-4
+    assert mesh["faces"] == raw_faces, "face corners in the capture's order"
 
 
 def test_the_edge_query_returns_the_bundles_own_arrays_for_a_gradient_edge_and_an_empty_one(real, tmp_path):

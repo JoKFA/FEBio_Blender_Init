@@ -220,3 +220,26 @@ def test_two_material_layers_import_and_are_flagged(tmp_path):
     skin = next(o for o in t.view(store, revision)["objects"] if o["display_name"] == "zCloth1")
     assert skin["material_ids"] == [ids["material/zMat"], ids["material/zMat2"]], "upstream order"
     assert "unsupported_material_layers" in skin["handling"]
+
+
+def test_converted_units_are_exact_and_stay_with_their_own_object(tmp_path):
+    """Raw mantissa, exponent and unit give the adopted value (draft section 4): K = m*10^e/1e9 N/mm3, E = m*10^e/1e6 MPa,
+    density = d/1e12 t/mm3. Two bodies carry different values, so a wrong divisor or a swapped owner fails."""
+    b = t.Bundle(tmp_path / "b", plug="Geo")
+    for geo, body, mat, young, density in (("zGeoA", "zClothA", "zMatA", (12.0, 3, 0.4), 1060.0),
+                                           ("zGeoB", "zClothB", "zMatB", (5.5, 4, 0.3), 2000.0)):
+        b.geo(geo, "cloth", body, z=len(b.geos), mat=mat)
+        b.attrs[mat]["attributes"].update(youngsModulus=young[0], youngsModulusExp=young[1], poissonsRatio=young[2],
+                                          massDensity=density)
+    b.geo("zGeoBone", "bone", "zBone1", z=5)
+    b.attach("zAttachA", "zGeoA", "zGeoBone", stiffness=2.5, stiffnessExp=7)
+    b.attach("zAttachB", "zGeoB", "zGeoBone", stiffness=4.0, stiffnessExp=9)
+    store = tmp_path / "store"
+    m = t.manifest(store, t.bundle_import(b.write(), store)["revision"])
+    material = {x["id"]: x["fields"] for x in m["materials"]}
+    for body, e, nu, rho in (("zClothA", 12.0 * 1e3 / 1e6, 0.4, 1060.0 / 1e12), ("zClothB", 5.5 * 1e4 / 1e6, 0.3, 2000.0 / 1e12)):
+        (mid,) = next(o for o in m["objects"] if o["display_name"] == body)["material_ids"]
+        got = material[mid]
+        assert (got["E_mpa"]["value"], got["nu"]["value"], got["density_t_per_mm3"]["value"]) == pytest.approx((e, nu, rho), rel=1e-9)
+    k = {a["display_name"]: a["fields"]["K_n_per_mm3"]["value"] for a in m["attachments"]}
+    assert k == pytest.approx({"zAttachA": 2.5e7 / 1e9, "zAttachB": 4.0e9 / 1e9}, rel=1e-9)

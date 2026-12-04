@@ -21,6 +21,8 @@ ASSET = ("src/asrp_core/asset/", "data/lab_export/", "data/tetmesh/", "tools/bui
 COMPARE = ("src/asrp_core/compare.py", "src/asrp_core/ziva_compare.py", "src/asrp_core/ziva_export.py")
 STORE = ("src/asrp_core/revision_store.py", "src/asrp_core/v1_revision.py")
 SCENE_CLI = (*CLI, *STORE, "src/asrp_core/scene_cli.py")
+T45 = (*SCENE_CLI, "src/asrp_core/scene_v2.py", "src/asrp_core/ziva_bundle.py", "src/asrp_core/scene_migration.py",
+       "src/asrp_core/edge_provenance.py", "src/asrp_core/scene_view.py", "src/asrp_core/scene_edit.py")
 RESULTS_CLI = (*CLI, *STORE, "src/asrp_core/results", "src/asrp_core/scene_view.py")
 
 HEAVY = {
@@ -63,7 +65,13 @@ HEAVY = {
     "tests/test_c02_job_mailbox.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/jobs.py", "src/asrp_core/run_revision.py"),
     # T-45 on the real full-face capture and the lab's lips (data found through tools/local_paths.py; NOT VERIFIED without it).
     # The synthetic T-45 tests (tests/test_t45_import.py, _identity, _refusals) stay in the everyday run.
-    "tests/test_t45_real.py": ("src/asrp_core/", "data/lab_export/", "tools/local_paths.py", "tools/ziva_machine_export.py"),
+    # What is kept of card T-45: the contract of import-bundle, migrate-v1, v2 inspect and the edge query, the store
+    # lock. About 65 s of subprocess starts in all, too much for the everyday level.
+    "tests/test_t45_import.py": T45,
+    "tests/test_t45_identity.py": T45,
+    "tests/test_t45_refusals.py": T45,
+    "tests/test_t45_real.py": (*T45, "src/asrp_core/asset/", "src/asrp_core/skinning.py", "src/asrp_core/tetmesh.py",
+                               "data/lab_export/", "tools/local_paths.py", "tools/ziva_machine_export.py"),  # 43 s
     # The one add-on behaviour that guards against a silently wrong result: a cache is attached only to the mesh
     # it was made for (rows, rest coordinates, polygons, ids). In headless Blender.
     "tests/test_c02_attach.py": ("blender_addon/", "src/asrp_core/export_playback.py"),
