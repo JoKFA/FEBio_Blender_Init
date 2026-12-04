@@ -61,6 +61,9 @@ HEAVY = {
     "tests/test_c02_run_revision.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/run_revision.py", "src/asrp_core/jobs.py",
                                        "src/asrp_core/legacy_results.py"),
     "tests/test_c02_job_mailbox.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/jobs.py", "src/asrp_core/run_revision.py"),
+    # T-45 on the real full-face capture and the lab's lips (data found through tools/local_paths.py; NOT VERIFIED without it).
+    # The synthetic T-45 tests (tests/test_t45_import.py, _identity, _refusals) stay in the everyday run.
+    "tests/test_t45_real.py": ("src/asrp_core/", "data/lab_export/", "tools/local_paths.py", "tools/ziva_machine_export.py"),
     # The one add-on behaviour that guards against a silently wrong result: a cache is attached only to the mesh
     # it was made for (rows, rest coordinates, polygons, ids). In headless Blender.
     "tests/test_c02_attach.py": ("blender_addon/", "src/asrp_core/export_playback.py"),
