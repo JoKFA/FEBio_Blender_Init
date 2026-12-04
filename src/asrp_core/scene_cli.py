@@ -29,7 +29,21 @@ def _import_v1(args: argparse.Namespace) -> int:
 
 def _inspect(args: argparse.Namespace) -> int:
     try:
-        view = scene_view.inspect(Path(args.store).resolve(), args.revision, args.expect_store_id)
+        root = Path(args.store).resolve()
+        store_id = revision_store.open_store(root, args.expect_store_id)
+        manifest = revision_store.read_manifest(root, args.revision)
+        if manifest.get("format") == v1_revision.FORMAT:
+            view = scene_view.inspect_v1(root, args.revision, store_id, manifest)
+        else:
+            from asrp_core import scene_v2
+
+            fmt = manifest.get("format_version", manifest.get("format"))
+            if fmt != scene_v2.FORMAT:
+                raise RevisionError("unsupported_format", "Unknown scene revision format",
+                                    "scene.json#/format_version", scene_v2.FORMAT, fmt)
+            for _ in scene_v2.verified_blobs(root, manifest):
+                pass
+            view = scene_v2.view(manifest, store_id, args.revision)
         data = canonical(view) + b"\n"  # the whole view first: an error leaves stdout empty
     except RevisionError as exc:
         return error_exit(exc)

@@ -269,7 +269,12 @@ def _build(store_id: str, revision: str, frozen: V1Revision) -> dict:
 def inspect(root: Path, revision: str, expected_store_id: str | None = None) -> dict:
     """Verify the store identity and the revision, then build its view. Writes nothing."""
     store_id = revision_store.open_store(root, expected_store_id)
-    frozen = revision_store.read_revision(root, revision)
+    manifest = revision_store.read_manifest(root, revision)
+    return inspect_v1(root, revision, store_id, manifest)
+
+
+def inspect_v1(root, revision, store_id, manifest):
+    frozen = revision_store.read_revision(root, revision, manifest=manifest)
     try:
         return _build(store_id, revision, frozen)
     except (KeyError, TypeError, IndexError, AttributeError) as exc:

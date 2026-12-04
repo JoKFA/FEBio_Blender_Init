@@ -124,8 +124,13 @@ def _is_param(node) -> bool:
 def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None = None) -> dict:
     """Publish the child of `revision` that `patch` describes. Nothing is written unless the whole batch is valid."""
     revision_store.open_store(root, expected_store_id)
-    parent: V1Revision = revision_store.read_revision(root, revision)
+    manifest = revision_store.read_manifest(root, revision)
     ops, note = parse_patch(patch)
+    if manifest.get("format_version") == "asrp-scene/2":
+        from asrp_core import scene_v2
+
+        return _edit_v2(root, revision, manifest, ops, note, expected_store_id, scene_v2)
+    parent: V1Revision = revision_store.read_revision(root, revision, manifest=manifest)
     tree = strict_json(parent.declaration, "scene.json")
     entities = {row["id"]: row for row in parent.manifest["entities"]}
     labels = {row["id"]: row["display_name"] for row in parent.manifest["entities"]}
@@ -147,6 +152,22 @@ def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None 
         declaration = (json.dumps(tree, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     child = freeze_v1(declaration, lambda names: {name: parent.files[name] for name in names}, "scene.json",
                       display_names=labels)
+    result = revision_store.publish(root, child, action="edit", expected_store_id=expected_store_id,
+                                    parent_revision=revision, note=note)
+    return dict(result, parent_revision=revision)
+
+
+def _edit_v2(root, revision, manifest, ops, note, expected_store_id, scene_v2):
+    from types import SimpleNamespace
+
+    payloads = dict(scene_v2.verified_blobs(root, manifest))
+    entities = {row["id"]: row for kind in ("objects", "attachments", "drivers") for row in manifest[kind]}
+    for index, op in enumerate(ops):
+        if not isinstance(op, dict) or op.get("op") != "rename":
+            raise _invalid("V2 accepts only rename", f"patch.ops[{index}].op")
+    for _, identity, label in _validated(ops, entities, {}):
+        entities[identity]["display_name"] = label
+    child = SimpleNamespace(manifest=manifest, blobs=payloads.items, warnings=manifest["warnings"])
     result = revision_store.publish(root, child, action="edit", expected_store_id=expected_store_id,
                                     parent_revision=revision, note=note)
     return dict(result, parent_revision=revision)
