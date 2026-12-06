@@ -127,7 +127,8 @@ def _edge_inputs(manifest, objects, surface, blobs):
         v2.require(row["source_surface_id"] == surface["id"] and weights["blob"] is not None,
                    loc, "Expected a weight map on the tissue surface", actual=identity)
         dense, order = v2.read_weights(blobs[weights["blob"]["sha256"]], surface, loc)
-        valid = isinstance(order, list) and all(v2.count(i) and i < len(dense) for i in order)
+        valid = (isinstance(order, list) and all(v2.count(i) and i < len(dense) for i in order)
+                 and len(set(order)) == len(order))
         v2.require(valid and any(dense[i] > 0 for i in order), loc, "Missing or invalid legacy weight order", actual=identity)
         v2.require(len(order) == weights["listed_count"] and
                    {i for i, w in enumerate(dense) if w != weights["default"]}.issubset(order), loc,
@@ -363,6 +364,9 @@ class Snapshot:
 def load(root, *, sealed=None):
     """Use the verified bytes without reopening external members."""
     reader = (lambda name: results.read_member(root, name)) if sealed is None else sealed.__getitem__
+    manifest = root / NAME
+    if sealed is None and (manifest.is_symlink() or manifest.is_junction()):
+        v2.invalid(NAME, "Build manifest must be a regular file without links")
     raw = reader(NAME)
     record = store.strict_json(raw, NAME)
     v2.require(isinstance(record, dict) and isinstance(record.get("format"), str), AT + "/format")
@@ -433,10 +437,19 @@ def _decode(record, payloads, refs):
         raise RevisionError("digest_mismatch", "Tet array digest differs", AT + "/mesh/content_sha256",
                             info["content_sha256"], real_digest)
     build_mesh.validate_mesh(mesh, AT + "/mesh", dict(object_id=info["object_id"]))
+    chosen = profile["effective"]["meshes"].get(info["object_id"])
+    v2.require(isinstance(chosen, dict) and all(chosen[key] == info[key] for key in
+               ("kind", "content_sha256", "lattice")), AT + "/profile/effective")
     materials = record["materials"]
     v2.require(len(materials) == 1 and materials[0]["object_id"] == info["object_id"] and all(
         v2.VALUE_CHECKS[key](materials[0][key]) for key in MATERIAL), AT + "/materials")
-    values = record["solver_defaults"]["values"]
+    solver = record["solver_defaults"]
+    values = solver["values"]
+    required = {"fps", "substeps_per_frame", "gravity_mm_per_s2", "damping", "numerical_damping_rhoi",
+                "motion_between_frames"}
+    v2.require(required.issubset(values) and v2._positive(solver["dtmin_fraction"])
+               and solver["dtmin_fraction"] <= 1 and all(v2.count(solver[field]) and solver[field] > 0
+               for field in ("max_retries", "opt_iter", "smooth_samples_per_substep")), AT + "/solver_defaults")
     for field, value in values.items():
         v2.require(v2.VALUE_CHECKS[field](value), AT + v2.pointer("solver_defaults", "values", field))
     rests, skin, embedding, selected = {}, None, None, []
@@ -553,4 +566,3 @@ def create(root, revision, profile_argument, out, expected_store_id=None):
             raise RevisionError("conflict", "Build output already exists", "--out")
     return dict(build_id=record["build_id"], manifest=NAME, revision=revision, store_id=identity,
                 warnings=manifest["warnings"])
-

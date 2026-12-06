@@ -1,6 +1,7 @@
 """Cold-start a motion against a verified build and publish one immutable results manifest."""
 
 import math
+import os
 import sys
 import tempfile
 import time
@@ -59,8 +60,8 @@ def _run_solver(folder, model, exe, timeout, threads):
 
 
 def _start(build_dir, motion_path, runs, proposed_name, exe, args):
-    raw = results.read_member(motion_path.parent, motion_path.name)
     snapshot = build.load(build_dir)
+    raw = results.read_member(motion_path.parent, motion_path.name)
     motion, landmarks = writer.decode_motion(raw, motion_path, snapshot.record, snapshot.skin)
     try:
         model, tracks, samples = writer.write_cold_start(snapshot, motion)
@@ -106,19 +107,26 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
                          env=febio.thread_env(args.threads), timeout_seconds=args.timeout,
                          febio_args=febio.command(run.FEB_NAME, run.LOG_NAME, run.PLOT_NAME, exe)[1:])
         _publish(folder, snapshot, physics, final, execution, report, payloads, formats)
-    except (RevisionError, OSError, KeyboardInterrupt) as exc:
+    except (RevisionError, OSError, ValueError, ArithmeticError, KeyboardInterrupt) as exc:
         (folder / run.PLOT_NAME).unlink(missing_ok=True)
         (folder / run.CANCEL_FILE).unlink(missing_ok=True)
         if isinstance(exc, KeyboardInterrupt):
             exc = RevisionError("cancelled", "Cancelled by the user")
         elif isinstance(exc, OSError):
             exc = RevisionError("io", str(exc), exc.filename)
+        elif not isinstance(exc, RevisionError):
+            exc = RevisionError("invalid", str(exc), checks.CHECKS)
         report.update(publish=False, failure=exc.details)
         failure_path = folder / checks.CHECKS
-        if not failure_path.exists():
-            write_json_bytes = store.canonical({**report, "failure": {k: str(v) if isinstance(v, Path) else v
-                                                                    for k, v in exc.details.items()}})
-            store.write_new(failure_path, write_json_bytes)
+        with tempfile.TemporaryDirectory(prefix=".diagnostic-", dir=folder) as pending:
+            diagnostic = Path(pending) / checks.CHECKS
+            try:
+                details = {k: str(v) if isinstance(v, Path) else v for k, v in exc.details.items()}
+                diagnostic.write_bytes(store.canonical({**report, "failure": details}))
+            except ValueError:
+                diagnostic.write_bytes(store.canonical(dict(format=report["format"], build_id=build_id,
+                                                             attempt_uuid=identity, publish=False, failure=details)))
+            os.replace(diagnostic, failure_path)
         print(f"report     {failure_path}", flush=True)
         error_exit(exc)
         cancelled = exc.details["code"] == "cancelled"
@@ -157,6 +165,9 @@ def _publish(folder, snapshot, physics, final, execution, report, payloads, form
         raise RevisionError("cancelled", "Cancelled by the user")
     _json(folder, results_candidate.RUN, execution)
     _json(folder, checks.CHECKS, report)
+    results._check_file_references(folder, manifest, results.RESULTS_NAME, legacy=False)
+    if (folder / run.CANCEL_FILE).exists():
+        raise RevisionError("cancelled", "Cancelled by the user")
     with tempfile.TemporaryDirectory(prefix=".publish-", dir=folder) as pending:
         path = Path(pending) / results.RESULTS_NAME
         store.write_new(path, store.canonical(manifest))
@@ -193,4 +204,3 @@ def command(args):
         return error_exit(exc)
     except (OSError, run.RunError) as exc:
         return error_exit(RevisionError("io", str(exc), getattr(exc, "filename", None)))
-

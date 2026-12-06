@@ -416,7 +416,7 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
              | {"spring_offset_delta_febio_mm": model.delta}},
             _inputs(model, trajectory_path, revision_inputs), length_scale=model.k)
         result = run.execute(prepared, runs_dir, exe, name or trajectory_path.stem, on_progress, cancel, timeout, threads,
-                              on_start, keep_xplt=keep_xplt)
+                              on_start, **({"keep_xplt": True} if keep_xplt else {}))
     run_dir = result.run_dir
     t1 = time.perf_counter()
     record = provenance.read(run_dir)
@@ -486,6 +486,8 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
         report["warnings"].append(report["surface_flags"]["line"])  # its own line next to the PASSED (`asrp run` prints it)
     # Only an explicit False is a failure; None is "not run" (the reason is in the check). (a) must always run.
     passed = status == "complete" and checks["a"].passed is True and all(c.passed is not False for c in checks.values())
+    if keep_xplt and not passed:
+        (run_dir / run.PLOT_NAME).unlink(missing_ok=True)
     report["passed"] = passed
     report["not_run"] = {key: c.message for key, c in checks.items() if c.passed is None}
     febio_s = record.get("timing", {}).get("febio_seconds")

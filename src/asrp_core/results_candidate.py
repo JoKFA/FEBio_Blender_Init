@@ -140,7 +140,8 @@ def _derive(root, data, need, snapshot):
     execution, check = _object(data[RUN], RUN), _object(data[CHECKS], CHECKS)
     frames, fps = execution["frames"], execution["fps"]
     v2.require(store.is_uuid4(execution["attempt_uuid"]) and execution["format"] == WRITER
-               and execution["build_id"] == record["build_id"] and execution["recorded_run_id"] == root.name,
+               and execution["build_id"] == record["build_id"]
+               and isinstance(execution["recorded_run_id"], str) and bool(execution["recorded_run_id"]),
                AT + "/subject")
     v2.require(v2.count(frames) and frames >= 2 and fps == record["solver_defaults"]["values"]["fps"], AT + "/timeline")
     timeline = _timeline(frames, fps)
@@ -191,10 +192,9 @@ def _derive(root, data, need, snapshot):
                 tracks.append(_track(row, transforms))
             streams.append(_stream(row, layer, None, header, array, expected["shape"]))
     v2.require({ref["path"] for ref in evidence} == set(data), AT + "/evidence", "Unexpected candidate evidence")
-    return dict(format=results.FORMAT, subject=_subject(execution, record, root.name),
+    return dict(format=results.FORMAT, subject=_subject(execution, record, execution["recorded_run_id"]),
                 scene=dict(**record["result_seed"]["scene"], verification="sealed_build"),
                 coordinates=results.COORDINATES, producer=dict(adapter=None, writer=WRITER, software=execution["software"]),
                 evidence=sorted(evidence, key=lambda item: item["path"]), surfaces=surfaces, streams=streams,
                 timeline=timeline, rigid_tracks=tracks, status=dict(execution="complete", verification_scope="sealed_build",
                 warnings=check["warnings"], plausibility_passed=check["plausibility_passed"]))
-

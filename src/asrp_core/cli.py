@@ -273,7 +273,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         prepared = run.standin(Path(args.feb))
         result = run.execute(prepared, Path(args.runs_dir), febio_exe(), args.name, show, None, args.timeout, args.threads,
-                             keep_xplt=args.keep_xplt)
+                             **({"keep_xplt": True} if args.keep_xplt else {}))
     except (run.RunError, OSError, ValueError) as e:
         print(f"ERROR  {e}")
         return 1
@@ -338,7 +338,8 @@ def run_scene(args: argparse.Namespace, show) -> int:
 
             result = simulate.run_scene(scene_path, motion, Path(args.runs_dir), febio_exe(),
                                         args.name, show, None, args.timeout, args.threads, on_start,
-                                        revision_inputs=revision_inputs, keep_xplt=args.keep_xplt)
+                                        revision_inputs=revision_inputs,
+                                        **({"keep_xplt": True} if args.keep_xplt else {}))
     except RevisionError as exc:
         if store is not None:
             return fail_job(exc)

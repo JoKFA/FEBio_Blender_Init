@@ -116,4 +116,3 @@ def evaluate(snapshot, model, raw, report):
     if checks["d"].passed is False and not warnings:
         raise RevisionError("invalid", checks["d"].message, f"{CHECKS}#/checks/d")
     return physics, warnings
-

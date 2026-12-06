@@ -183,4 +183,3 @@ def write_official_dy01(path: Path) -> None:
 </febio_spec>
 """
     path.write_text(text, encoding="ascii", newline="\n")
-
