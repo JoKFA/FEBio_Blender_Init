@@ -65,7 +65,7 @@ def m1(world):
 
 @pytest.fixture(scope="module")
 def m1b(world):
-    tmp, store, v1 = world["tmp"], world["store"], world["v1"]
+    tmp, store, _v1 = world["tmp"], world["store"], world["v1"]
     object_id = t.tissue_id(world["rev1"], store)
     patch = tmp / "edit.json"
     patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [
@@ -254,11 +254,13 @@ def test_the_edited_model_is_what_the_prototype_writes_for_the_same_scene_with_t
     assert t.first_difference((m1b["run"] / "model.feb").read_text(encoding="iso-8859-1"), t.normalise(ref)) is None
 
 
-def test_the_stored_spring_stiffness_is_untouched_by_the_material_edit(m1, m1b):
+def test_the_stored_spring_stiffness_is_untouched_by_the_material_edit(world, m1, m1b):
     def springs(run):
         text = (run / "model.feb").read_text(encoding="iso-8859-1")
         return [ln for ln in text.splitlines() if "<E>" in ln][1:], text.count('type="linear spring"')
-    assert springs(m1["run"]) == springs(m1b["run"]) and springs(m1["run"])[1] == 4
+    # the prototype groups springs by stiffness within 2 %, so the count comes from the unchanged generator
+    prototype = t.v1_text(world["tmp"] / "v1", world["motion"]).count('type="linear spring"')
+    assert prototype > 0 and springs(m1["run"]) == springs(m1b["run"]) and springs(m1["run"])[1] == prototype
 
 
 def test_the_edited_run_publishes_the_same_kind_of_manifest_with_the_new_identity(world, m1b):

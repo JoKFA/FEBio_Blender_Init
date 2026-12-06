@@ -24,7 +24,6 @@ helper `install` writes the wrapper that ASRP_FEBIO points at.
 
 import json
 import os
-import re
 import stat
 import sys
 import xml.etree.ElementTree as ET

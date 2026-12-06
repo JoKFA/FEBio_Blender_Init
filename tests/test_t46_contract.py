@@ -1,9 +1,9 @@
 """T-46 command contracts: `asrp build`, `asrp run BUILD MOTION --candidate-build`, the candidate results manifest
 refusals, and the v2 numeric `scene edit`. Everyday level (synthetic stand-in solver, no FEBio, no data/).
 
-The contract is E:/audit/asrp_t46/tmp/DRAFT.md as amended by RULINGS.md: success shapes, error objects
+The contract is the card's design draft as amended by the coordinator's rulings: success shapes, error objects
 {actual, at, code, expected, message}, the codes and `at` paths the draft's section 1 table gives. Where the draft is
-silent the test asserts only what is certain and the gap is a change request in TESTS_PLAN.md (CR-T1 ...).
+silent the test asserts only what is certain and the gap is a change request ruled by the coordinator (CR-T1 ...).
 """
 
 import json
@@ -129,7 +129,7 @@ def find_blob(store: Path, sha: str) -> Path:
 
 
 def corrupt_store(world, tmp_path, how: str) -> Path:
-    v1 = t.make_v1(tmp_path / "v1", landmarks=False)
+    t.make_v1(tmp_path / "v1", landmarks=False)
     store = tmp_path / "store"
     rev = t.migrate(tmp_path / "v1", store)["revision"]
     view = c.ok(c.cli("scene", "inspect", rev, "--store", store))

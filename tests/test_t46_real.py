@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 import t46_official as official
 import t46_scene as t
+
 from asrp_core import doctor
 
 TOL = 1e-9
@@ -303,7 +304,7 @@ def test_the_geometry_pc2_and_model_judges_each_fail_a_bad_copy_of_the_sealed_va
     sealed_feb = (root / "inputs" / "model.feb").read_text(encoding="iso-8859-1")
     good = t.normalise(sealed_feb)
     assert t.first_difference(good, good) is None
-    spring = next(ln for ln in good.splitlines() if "<E>" in ln and ln != next(l for l in good.splitlines() if "<E>" in l))
+    spring = next(ln for ln in good.splitlines() if "<E>" in ln and ln != next(x for x in good.splitlines() if "<E>" in x))
     bad = good.replace(spring, spring.replace("<E>", "<E>1"), 1)
     assert t.first_difference(good, bad) is not None and "<E>1" in t.first_difference(good, bad)
 
@@ -324,7 +325,7 @@ OFFICIAL_TOL = 1e-11  # FEBio prints 12 significant digits (step 1e-12 for |x| <
 
 def official_reference(tmp: Path, exe: Path) -> Path:
     if not official.official_digest_ok():
-        not_verified("the official dy01.feb in E:/audit/asrp_t46/in/official (or its SHA-256 changed)")
+        not_verified("the official dy01.feb (ASRP_OFFICIAL_EXAMPLES or official_examples in .local/paths.json), or its SHA-256 changed")
     return official.run(official.OFFICIAL.read_text(encoding="iso-8859-1"), tmp / "reference", exe, "dy01")
 
 

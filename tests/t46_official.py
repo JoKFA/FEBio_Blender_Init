@@ -1,7 +1,7 @@
 """The official-example judge for T-46 acceptance 5 (heavy: it needs the real FEBio, no lab data).
 
-Reference: FEBio's own TestSuite problem `Verify/dy01.feb` (commit fef15951, SHA-256 in E:/audit/asrp_t46/in/official/
-README.md), run AS IS by the real FEBio with one change to a copy, an added node_data logfile record (output only).
+Reference: FEBio's own TestSuite problem `Verify/dy01.feb` (commit fef15951, SHA-256 below; the file carries
+no licence, so it stays outside the repo and is found through tools/local_paths.official_examples()), run AS IS by the real FEBio with one change to a copy, an added node_data logfile record (output only).
 Candidate: the implementer's tet4 rewrite of the same problem, run by the same FEBio. A uniform body force on a free
 body moves every node identically whatever the element type (F_i = (sum_j M_ij) b), so the eight corner nodes must
 match the official run at every step. Nothing here imports asrp_core. `split_to_tet4` is the test writer's own
@@ -11,11 +11,16 @@ rewrite; it is used only to show the judge passing on a good rewrite and failing
 import hashlib
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 
-OFFICIAL = Path("E:/audit/asrp_t46/in/official/dy01.feb")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import local_paths  # noqa: E402
+
+_FOLDER = local_paths.official_examples()
+OFFICIAL = _FOLDER / "dy01.feb" if _FOLDER else None
 OFFICIAL_SHA256 = "3672ed87136052fa286dd561f631804cc5c1994bff2397c68766a103f1895820"
 LOGFILE = '\t\t<logfile>\n\t\t\t<node_data data="x;y;z" name="positions" delim="," file="positions.txt"/>\n\t\t</logfile>\n'
 
@@ -68,7 +73,7 @@ def run(feb_text: str, folder: Path, exe: Path, name: str = "model") -> Path:
     feb.write_text(add_logfile(feb_text), encoding="iso-8859-1", newline="\n")
     proc = subprocess.run([str(exe), "-i", feb.name, "-o", f"{name}.log", "-p", f"{name}.xplt", "-noconfig", "-silent"],
                           cwd=folder, capture_output=True, text=True, timeout=300)
-    log = (folder / f"{name}.log").read_text(errors="replace") if (folder / f"{name}.log").exists() else ""
+    log = (folder / f"{name}.log").read_text(encoding="utf-8", errors="replace") if (folder / f"{name}.log").exists() else ""
     assert proc.returncode == 0 and "N O R M A L   T E R M I N A T I O N" in log, f"FEBio failed: {proc.stdout[-400:]}"
     return folder / "positions.txt"
 
@@ -76,7 +81,7 @@ def run(feb_text: str, folder: Path, exe: Path, name: str = "model") -> Path:
 def read_positions(path: Path):
     """(times, {node id: (steps, 3)}) from a node_data file, parsed by hand (no asrp_core)."""
     times, rows = [], {}
-    for block in re.split(r"^\*Step", path.read_text(), flags=re.M)[1:]:
+    for block in re.split(r"^\*Step", path.read_text(encoding="utf-8"), flags=re.M)[1:]:
         lines = block.splitlines()
         times.append(float(re.search(r"=\s*(\S+)", lines[1]).group(1)))
         for line in lines[3:]:
@@ -102,4 +107,4 @@ def compare(reference: Path, candidate: Path, nodes=range(1, 9)):
 
 
 def official_digest_ok() -> bool:
-    return OFFICIAL.is_file() and hashlib.sha256(OFFICIAL.read_bytes()).hexdigest() == OFFICIAL_SHA256
+    return OFFICIAL is not None and OFFICIAL.is_file() and hashlib.sha256(OFFICIAL.read_bytes()).hexdigest() == OFFICIAL_SHA256

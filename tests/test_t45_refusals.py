@@ -289,16 +289,6 @@ def test_run_refuses_a_v2_revision(tmp_path):
                       code="unsupported_format", at="scene.json#/format_version")
 
 
-def test_a_numeric_edit_of_a_v2_revision_is_refused(tmp_path):
-    store, revision = v2_store(tmp_path)
-    patch = tmp_path / "patch.json"
-    patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [
-        {"op": "set_material", "id": t.view(store, revision)["objects"][0]["id"], "field": "E_mpa", "value": 0.03}]}),
-        encoding="utf-8")
-    refused_unchanged(store, "scene", "edit", revision, "--store", store, "--patch", patch,
-                      code="invalid", at="patch.ops[0].op")
-
-
 def test_an_edge_query_on_a_v1_revision_is_refused(tmp_path):
     store = tmp_path / "store"
     revision = c.imported(c.import_v1(c.S1, store))["revision"]

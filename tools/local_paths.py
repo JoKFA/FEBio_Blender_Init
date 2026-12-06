@@ -8,6 +8,8 @@ a folder at the repository root that git ignores and tools/check_no_lab_files.py
 
     ASRP_ZIVA_TRIP   the trip folder (the one that holds manifest.json); wins over the pointer file
     ASRP_LAB_DATA    the lab data folder; wins over paths.json
+    ASRP_BASELINES   the sealed baseline store; wins over paths.json "baselines"
+    ASRP_OFFICIAL_EXAMPLES  FEBio's own example files (no licence to copy them here); wins over "official_examples"
 
 A function returns None when the location is not known on this machine. Callers then skip and say so.
 """
@@ -56,6 +58,12 @@ def baselines() -> Path | None:
     return Path(folder) if isinstance(folder, str) and folder else None
 
 
-HOW_TO_SET = ("set ASRP_ZIVA_TRIP / ASRP_LAB_DATA / ASRP_BASELINES, "
+def official_examples() -> Path | None:
+    """The folder with FEBio TestSuite files (dy01.feb) from ASRP_OFFICIAL_EXAMPLES or .local/paths.json, or None."""
+    folder = os.environ.get("ASRP_OFFICIAL_EXAMPLES") or _read(PATHS).get("official_examples")
+    return Path(folder) if isinstance(folder, str) and folder else None
+
+
+HOW_TO_SET = ("set ASRP_ZIVA_TRIP / ASRP_LAB_DATA / ASRP_BASELINES / ASRP_OFFICIAL_EXAMPLES, "
               "or write .local/ziva_trip_pointer.json / .local/paths.json "
               "(tools/local_paths.py); the data stays outside the repo")
