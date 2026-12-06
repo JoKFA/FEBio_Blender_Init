@@ -387,3 +387,23 @@ def test_the_translation_check_can_fail():
         "link ../data/y.gif: 0 expected from the source, 1 in the translation"]
     assert translation_drift(good.replace("b.en.md", "b.md"), source, "a.md", names) != []  # must link the translation
     assert translation_drift(good.replace(note, ""), source, "a.md", names) != []  # the note that names the source
+
+
+STANDARDS = DOCS / "08-engineering-standards.md"
+STANDARDS_LIMIT = 9_000  # characters (main had 8,319 on 2026-12-06); a new rule replaces or merges an old one (docs/08, top)
+
+
+def over_limit(text: str, limit: int = STANDARDS_LIMIT) -> int:
+    """How many characters a page is over its limit, 0 when it fits."""
+    return max(0, len(text) - limit)
+
+
+def test_the_engineering_standards_page_stays_under_its_limit():
+    text = STANDARDS.read_text(encoding="utf-8")
+    assert len(text) > 5_000  # the page is read
+    assert over_limit(text) == 0, f"docs/08 is {over_limit(text)} characters over; merge or delete a rule first"
+
+
+def test_the_length_check_can_fail():
+    assert over_limit("x" * (STANDARDS_LIMIT + 1)) == 1
+    assert over_limit("x" * STANDARDS_LIMIT) == 0

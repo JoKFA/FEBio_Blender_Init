@@ -62,6 +62,6 @@
 | 角色 | 负责 |
 |---|---|
 | 项目负责人 | 定优先级与方向、拍板待决项（[11](11-risks-and-questions.md) 第 1 节）、与实验室沟通、最终验收 |
-| 实验室 | 提供场景与运动数据、回答 3 个问题（[12](12-lab-export-checklist.md)）、按四项签收表评审结果（[07](07-validation.md) 第 1 节） |
+| 实验室 | 提供场景与运动数据、回答 2 个问题（[12](12-lab-export-checklist.md)）、按四项签收表评审结果（[07](07-validation.md) 第 1 节） |
 | 开发者（人或 AI 会话） | 每次领一张独立任务卡（`tasks/T-xx.md`），按 [08 开发规范](08-engineering-standards.md) 交代码、会失败的测试与真实运行证据 |
 | 审查者 | 对照任务卡与 [08](08-engineering-standards.md) 审查合并请求，把关边界、单位、证据与文档同步 |
