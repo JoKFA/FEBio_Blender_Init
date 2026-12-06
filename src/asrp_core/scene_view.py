@@ -6,18 +6,22 @@ re-run the v1 check; that ran when the revision was made. Geometry is checked ag
 to a host that draws it.
 """
 
+from __future__ import annotations
+
 import hashlib
 import io
 import math
 import struct
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from asrp_core import revision_store, tetmesh
 from asrp_core.revision_store import RevisionError, sha256, strict_json
 from asrp_core.solver_settings import RHOI
-from asrp_core.v1_revision import SCHEMA, V1Revision, _unknown_fields, logical_path
+if TYPE_CHECKING:
+    from asrp_core.v1_revision import V1Revision
 
 VIEW_FORMAT = "asrp-scene-view/1"
 SOURCE_FORMAT = "asrp-scene/1"
@@ -144,6 +148,8 @@ def _params(node, prefix: tuple[str, ...] = (), schema=None):
 
 
 def _parameter_rows(tree: dict, groups) -> list[dict]:
+    from asrp_core.v1_revision import SCHEMA
+
     rows = []
 
     def add(owner, kind, field, param, editable, declared):
@@ -170,6 +176,8 @@ def _parameter_rows(tree: dict, groups) -> list[dict]:
 
 def _landmarks(tree: dict, files: dict, surfaces: dict, tissues: list[dict]):
     """(groups, warnings). A group is made only when exactly one tissue can own the binding."""
+    from asrp_core.v1_revision import logical_path
+
     landmarks = tree.get("landmarks")
     if landmarks is None:
         return [], []
@@ -194,6 +202,8 @@ def _landmarks(tree: dict, files: dict, surfaces: dict, tissues: list[dict]):
 
 
 def _build(store_id: str, revision: str, frozen: V1Revision) -> dict:
+    from asrp_core.v1_revision import SCHEMA, _unknown_fields, logical_path
+
     tree = strict_json(frozen.declaration, "scene.json")
     files = frozen.files
     labels = {row["id"]: row["display_name"] for row in frozen.manifest["entities"]}

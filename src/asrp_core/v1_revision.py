@@ -1,7 +1,6 @@
 """Freeze the input closure of a v1 scene without rewriting its declaration."""
 
 import os
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +8,8 @@ from tempfile import TemporaryDirectory
 
 from asrp_core import revision_store, tetmesh
 from asrp_core.revision_store import (
+    LABEL_FORBIDDEN as LABEL_FORBIDDEN,
+    LABEL_MAX as LABEL_MAX,
     SCENE_NAME,
     RevisionError,
     read_regular,
@@ -16,9 +17,10 @@ from asrp_core.revision_store import (
     same_path,
     sha256,
     strict_json,
+    valid_display_name as valid_display_name,
 )
 
-FORMAT = "asrp-v1-revision/1"
+FORMAT = revision_store.V1_REVISION_FORMAT
 SCENE_FORMAT = "asrp-scene/1"
 OBJ = ("reference_mesh", "obj")
 TET = ("preferred_tet_mesh", "asrp-tetmesh/1")
@@ -123,17 +125,6 @@ def _dependencies(groups: dict[str, list[dict]], landmarks, at) -> dict:
             raise RevisionError("invalid", "A dependency is used in conflicting roles", name)
         role_refs[1].append(ref)
     return by_path
-
-
-LABEL_MAX = 120
-LABEL_FORBIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp"})
-
-
-def valid_display_name(label) -> bool:
-    """The one rule for an entity label: text, not blank, at most 120 characters, no control, format or
-    line/paragraph separator character."""
-    return (isinstance(label, str) and bool(label.strip()) and len(label) <= LABEL_MAX
-            and not any(unicodedata.category(c) in LABEL_FORBIDDEN for c in label))
 
 
 def _entities(groups: dict[str, list[dict]], labels: dict, at) -> list[dict]:

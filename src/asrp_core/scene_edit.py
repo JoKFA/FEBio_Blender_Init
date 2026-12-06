@@ -10,8 +10,7 @@ import unicodedata
 from pathlib import Path
 
 from asrp_core import revision_store, scene_view
-from asrp_core.revision_store import RevisionError, canonical, strict_json
-from asrp_core.v1_revision import LABEL_MAX, V1Revision, freeze_v1, valid_display_name
+from asrp_core.revision_store import LABEL_MAX, RevisionError, canonical, strict_json, valid_display_name
 
 PATCH_FORMAT = "asrp-scene-patch/1"
 OP_KEYS = {
@@ -128,7 +127,9 @@ def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None 
     ops, note = parse_patch(patch)
     if manifest.get("format_version") == "asrp-scene/2":
         return _edit_v2(root, revision, manifest, ops, note, expected_store_id)
-    parent: V1Revision = revision_store.read_revision(root, revision, manifest=manifest)
+    from asrp_core.v1_revision import freeze_v1
+
+    parent = revision_store.read_revision(root, revision, manifest=manifest)
     tree = strict_json(parent.declaration, "scene.json")
     entities = {row["id"]: row for row in parent.manifest["entities"]}
     labels = {row["id"]: row["display_name"] for row in parent.manifest["entities"]}
