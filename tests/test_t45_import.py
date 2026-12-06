@@ -70,7 +70,11 @@ def test_the_helper_writes_the_drafts_fixture_and_the_draft_adoption_rules(tmp_p
     got = t.adopt(t.MAP, 3)
     assert (got["dense"], got["participants"], got["gradient"]) == ([1.0, 0.0, 0.5], [[0, 1.0], [2, 0.5]], True)
     assert (got["listed"], got["defaulted"], got["positive"], got["handling"]) == (2, 1, 2, ["filled_default"])
-    assert t.adopt({"default": 1.0, "indices": [], "values": []}, 3)["status"] == "empty_sparse"
+    empty = t.adopt({"default": 0.5, "indices": [], "values": []}, 3)  # unlisted vertices take the default (exporter)
+    assert (empty["status"], empty["handling"], empty["dense"], empty["listed"], empty["defaulted"]) == (
+        "empty_sparse", ["filled_default", "empty_sparse"], [0.5, 0.5, 0.5], 0, 3)
+    assert (empty["positive"], empty["gradient"], empty["participants"]) == (3, True, [[0, 0.5], [1, 0.5], [2, 0.5]])
+    assert t.adopt({"default": 0.0, "indices": [], "values": []}, 3)["positive"] == 0
     b.edit("ziva_maps.json", raw=(b'"indices":[2,1]', b'"indices":[2,0]'))
     assert t.origin_digest(b.root) != t.MINIMAL_ORIGIN
 
@@ -80,7 +84,7 @@ def test_a_capture_imports_and_inspects_with_exact_counts(rich):
     proc = t.inspect(store, revision)
     v = c.ok(proc)
     assert set(v) == {"format", "source_format", "store_id", "revision", "coordinates", "counts", "objects", "surfaces",
-                      "attachments", "fibers", "drivers", "warnings"}
+                      "attachments", "fibers", "drivers", "materials", "warnings"}
     assert (v["format"], v["source_format"], v["revision"]) == ("asrp-scene-view/2", "asrp-scene/2", revision)
     assert v["coordinates"] == {"length_unit": "mm", "space": "world", "up": "Z", "vertex_order": "source_rows_0_based"}
     assert v["counts"] == {"anchor": 0, "attachments": 6, "bone": 4, "fibers": 4, "gradient_attachments": 2,
@@ -95,6 +99,9 @@ def test_a_capture_imports_and_inspects_with_exact_counts(rich):
         assert (o["surface_id"], s["object_id"], s["vertex_count"], s["face_count"]) == (s["id"], o["id"], V, V - 2)
         assert s["reference_sha256"] == t.reference_sha256(*b.shapes[g]), "coordinates are mm, Z up, scaled by 0.962"
         assert row["body"] is None or o["display_name"] == row["body"]
+    models = {mid: b.attrs[o["display_name"]]["attributes"]["material__label"] for o in v["objects"] for mid in o["material_ids"]}
+    assert len(models) == 5 and set(models.values()) == {"StVK", "BaraffWitkinZiva"}, "the raw material__label of each body"
+    assert v["materials"] == [{"id": m["id"], "model": models[m["id"]]} for m in t.manifest(store, revision)["materials"]]
     ref = objects[ids["object/zGeoRef"]]
     assert "missing_body" in ref["handling"] and ref["surface_id"] == ids["surface/zGeoRef"]
     owner = {row["body"]: ids[f"object/{g}"] for g, row in b.geos.items()}
@@ -123,6 +130,7 @@ def test_adopted_weights_and_every_handling_follow_the_drafts_rules(rich):
         if want["dense"] is None:
             assert sw["blob"] is None, name
         else:
+            assert (sw["status"] == "empty_sparse") == (name == "zAttachEmpty"), name
             data = (store / "blobs" / sw["blob"]["sha256"]).read_bytes()
             assert (c.sha(data), len(data)) == (sw["blob"]["sha256"], sw["blob"]["bytes"])
             assert t.load(store / "blobs" / sw["blob"]["sha256"]) == {"weights": want["dense"], "legacy_order": None,
@@ -266,3 +274,22 @@ def test_a_sliding_attachment_hides_its_unsupported_reason_behind_other_entries(
     v = t.view(store, t.bundle_import(b, store)["revision"])
     assert any(x.startswith("unsupported") for h in t.handling_lists(v) for x in h)
     assert not any(h[0].startswith("unsupported") for h in t.handling_lists(v)), "the old assertion could not see it"
+
+
+@pytest.mark.parametrize("default, implicit", [(1.0, True), (1.0, False), (0.5, False), (0.0, False)])
+def test_an_empty_weight_table_gives_every_source_vertex_its_default(tmp_path, default, implicit):
+    """Exporter `weight_maps`: vertices that are not listed take the default; docs/03-asset.md 1.2: unlisted means 1.0."""
+    table = {"default": default, "indices": [], "values": [], **({"implicit_default": True} if implicit else {})}
+    b = t.Bundle.minimal(tmp_path / "b").edit("ziva_maps.json", lambda m: m["zAttach1"]["weight_maps"].update({"0": table}))
+    store = tmp_path / "store"
+    revision = t.bundle_import(b, store)["revision"]
+    (edge,) = t.manifest(store, revision)["attachments"]
+    sw, dense = edge["source_weights"], [default] * 3
+    assert (sw["status"], sw["default"], sw["listed_count"], sw["defaulted_count"]) == ("empty_sparse", default, 0, 3)
+    assert (sw["positive_count"], sw["handling"], edge["gradient"]) == (3 if default > 0 else 0, ["filled_default", "empty_sparse"], 0 < default < 1)
+    assert t.load(store / "blobs" / sw["blob"]["sha256"]) == {"weights": dense, "legacy_order": None,
+                                                              "reference_sha256": sw["reference_sha256"]}
+    got = t.edge_query(store, revision, edge["id"], b)
+    assert got["adopted"]["source_weights"] == dense
+    assert got["adopted"]["participants"] == ([[i, default] for i in range(3)] if default > 0 else [])
+    assert got["raw"]["source_weights"] == table

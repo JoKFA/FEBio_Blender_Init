@@ -60,19 +60,25 @@ def origin_digest(root: Path) -> str:
 
 
 def adopt(table, vertices: int) -> dict:
-    """What the draft says is adopted from one raw weight table (None = no slot 0), for a source with `vertices` rows."""
-    if table is None or not table["indices"]:
-        status = "not_exported" if table is None else "empty_sparse"
-        return dict(status=status, handling=[status], dense=None, listed=0, defaulted=0, positive=0, gradient=False,
-                    participants=[])
+    """What is adopted from one raw weight table (None = no slot 0), for a source with `vertices` rows.
+
+    Unlisted vertices take `default`, so an empty table is a dense list of `default`, not "nothing": the exporter says so
+    (tools/ziva_machine_export.py `weight_maps`, docstring "Vertices that are not listed take the default", and the
+    `implicit_default: True` row it writes for an element-less weightList, lines 480-503) and docs/03-asset.md 1.2
+    (unlisted elements default 1.0)."""
+    if table is None:
+        return dict(status="not_exported", handling=["not_exported"], dense=None, listed=0, defaulted=0, positive=0,
+                    gradient=False, participants=[])
     dense = [table["default"]] * vertices
     for i, w in zip(table["indices"], table["values"]):
         dense[i] = w
     listed = len(table["indices"])
     positive = [[i, w] for i, w in enumerate(dense) if w > 0]
-    return dict(status="present", handling=["filled_default" if listed < vertices else "copied"], dense=dense,
-                listed=listed, defaulted=vertices - listed, positive=len(positive),
-                gradient=any(0 < w < 1 for w in dense), participants=positive)
+    empty = not listed
+    handling = ["filled_default", "empty_sparse"] if empty else ["filled_default" if listed < vertices else "copied"]
+    return dict(status="empty_sparse" if empty else "present", handling=handling, dense=dense, listed=listed,
+                defaulted=vertices - listed, positive=len(positive), gradient=any(0 < w < 1 for w in dense),
+                participants=positive)
 
 
 class Bundle:
@@ -257,6 +263,10 @@ def check_migration(folder: Path, store, revision: str) -> None:
     for o, (r, _) in zip(m["objects"], rows):
         if "tet_mesh" in r:
             assert o["preferred_tet"]["content_sha256"] == r["tet_mesh"]["content_sha256"]
+    wanted = [{"id": m["source_to_id"][f"material/soft_tissues/{r['name']}"], "model": r["material"]["model"]}
+              for r in v1["soft_tissues"]]
+    assert v["materials"] == wanted, "one row per material, the model as the v1 scene.json wrote it"
+    assert all(i in {x["id"] for x in v["materials"]} for o in v["objects"] for i in o["material_ids"])
     name = {o["id"]: o["display_name"] for o in m["objects"]}
     owner = {s["id"]: name[s["object_id"]] for s in m["surfaces"]}
     assert [a["display_name"] for a in m["attachments"]] == [a["name"] for a in v1["attachments"]]

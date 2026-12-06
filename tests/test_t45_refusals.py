@@ -113,6 +113,21 @@ def test_a_faulty_manifest_is_refused_at_the_exact_field(tmp_path, fault):
     assert t.view(store, revision)["revision"] == revision, "the valid revision still reads"
 
 
+@pytest.mark.parametrize("field, value", [("nu", 0.6), ("E_mpa", -1.0)])
+def test_reading_a_revision_checks_integrity_only_and_the_value_check_waits_for_an_edit(tmp_path, field, value):
+    """ADR-56: a published v2 revision is read on integrity; an import-time value check fails only when an edit builds on it."""
+    store, revision = v2_store(tmp_path)
+    bad = t.hand_edit(store, revision, lambda m: m["materials"][0]["fields"][field].update(value=value))
+    v = t.view(store, revision)
+    assert t.view(store, bad)["revision"] == bad
+    c.ok(t.inspect(store, bad, "--edge", t.edge_id(v, "zAttach1"), "--bundle", tmp_path / "b"))
+    patch = tmp_path / "rename.json"
+    patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [
+        {"op": "rename", "id": v["objects"][0]["id"], "display_name": "X"}]}), encoding="utf-8")
+    err = c.error(c.cli("scene", "edit", bad, "--store", store, "--patch", patch))
+    assert (err["code"], err["at"]) == ("invalid", f"scene.json#/materials/0/fields/{field}/value"), err
+
+
 def tilde_s1(dst: Path) -> Path:
     c.copy_s1(dst)
     shutil.move(dst / "jaw.obj", dst / "lips_v1~2.obj")

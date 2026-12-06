@@ -109,6 +109,19 @@ def test_the_edge_query_returns_the_bundles_own_arrays_for_a_gradient_edge_and_a
         assert t.assert_fixed_handling(got["edge"]) > 0
 
 
+def test_the_23_empty_weight_tables_all_weigh_every_source_vertex(real):
+    """Each empty table (raw ziva_maps.json) has default 1.0, so positive_count is the raw source vertex count."""
+    bundle, store, revision, raw = real
+    m = t.manifest(store, revision)
+    empty = [n for n, row in raw["maps"].items() if row["type"] == "zAttachment"
+             and (row["weight_maps"].get("0") or {"indices": [0]})["indices"] == []]
+    assert len(empty) == 23 and {raw["maps"][n]["weight_maps"]["0"]["default"] for n in empty} == {1.0}
+    sw = {a["id"]: a["source_weights"] for a in m["attachments"]}
+    for name in empty:
+        got = sw[m["source_to_id"][f"attachment/{name}"]]
+        assert (got["status"], got["positive_count"]) == ("empty_sparse", source_vertices(raw, name)), name
+
+
 @pytest.fixture(scope="module", params=["ours", "ziva-soft"])
 def lips(request, tmp_path_factory):
     if not ORBICULARIS.is_file():

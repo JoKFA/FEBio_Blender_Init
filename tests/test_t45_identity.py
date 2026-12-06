@@ -111,6 +111,30 @@ def test_a_v1_scene_migrates_with_its_order_tet_and_attachments(tmp_path, varian
         assert [a["fields"]["kind"]["value"] for a in m["attachments"]] == ["hard", "spring"]
 
 
+@pytest.mark.parametrize("command", ["import-bundle", "migrate-v1"])
+def test_both_importers_record_their_source_directory_in_the_history_event(tmp_path, command):
+    source = t.Bundle.minimal(tmp_path / "b").root if command == "import-bundle" else c.copy_s1(tmp_path / "s1")
+    store = tmp_path / "store"
+    args = ("import-bundle",) if command == "import-bundle" else ("scene", "migrate-v1")
+    out = c.imported(c.cli(*args, source, "--store", store))
+    assert c.events(store)[out["event_id"]]["source_hint"] == str(Path(source).resolve())
+
+
+def test_driver_source_keys_are_checked_like_the_other_tables(tmp_path):
+    src, store = c.copy_s1(tmp_path / "src"), tmp_path / "store"
+    scene = t.load(src / "scene.json")
+    scene["drivers"].append({"name": "second", "hinge": None})
+    (src / "scene.json").write_text(json.dumps(scene, indent=2), encoding="utf-8")
+    revision = c.imported(c.cli("scene", "migrate-v1", src, "--store", store))["revision"]
+
+    def swap(m):
+        ids = m["source_to_id"]
+        ids["driver/drivers/jaw_hinge"], ids["driver/drivers/second"] = ids["driver/drivers/second"], ids["driver/drivers/jaw_hinge"]
+    err = c.error(t.inspect(store, t.hand_edit(store, revision, swap)))
+    assert err["code"] == "invalid" and err["at"] in ("scene.json#/source_to_id/driver~1drivers~1jaw_hinge",
+                                                      "scene.json#/source_to_id/driver~1drivers~1second"), err
+
+
 EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "architecture" / "examples" / "t45"
 
 
@@ -136,3 +160,13 @@ def test_the_caller_facing_examples_are_valid_and_agree():
     cited = set(blob_digests(edge["edge"]))
     assert cited and cited <= set(blob_digests(scene)), "the edge cites only blobs the manifest references"
     assert edge["revision"] == c.sha(canonical(scene)), "R is the sha256 of the canonical manifest bytes"
+    shown = json.loads((EXAMPLES / "scene-view-2.json").read_text(encoding="utf-8"))  # absent before the fix
+    assert (shown["revision"], shown["store_id"]) == (edge["revision"], edge["store_id"])
+    for table in ("objects", "surfaces", "attachments", "materials"):
+        assert {r["id"] for r in shown[table]} <= {r["id"] for r in scene[table]}, table
+    assert shown["materials"] == [{"id": r["id"], "model": r["fields"]["model"]["value"]} for r in scene["materials"]]
+    roles = [o["role"] for o in scene["objects"]]
+    assert shown["counts"] == {**{role: roles.count(role) for role in ("anchor", "bone", "skin", "tissue")},
+                               "attachments": len(scene["attachments"]), "fibers": len(scene["fibers"]),
+                               "gradient_attachments": sum(a["gradient"] for a in scene["attachments"]),
+                               "reference_only": roles.count("reference_only")}
