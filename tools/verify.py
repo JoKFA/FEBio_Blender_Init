@@ -40,7 +40,8 @@ from asrp_core.doctor import BLENDER_CANDIDATES, locate  # noqa: E402
 DOC_TESTS = ["tests/test_docs_references.py", "tests/test_task_cards.py",
              "tests/test_verify_gate.py", "tests/test_no_lab_files.py",
              "tests/test_prototype_page.py",  # the results page is a document too
-             "tests/test_one_off_files_gone.py"]
+             "tests/test_one_off_files_gone.py", "tests/test_line_endings.py",
+             "tests/test_interface_examples.py"]  # interface pages are documents callers copy from
 LEVELS = ("docs", "fast", "merge", "release", "panel")
 ALIASES = {"core": "fast", "full": "release"}  # the names these levels had before
 BUDGET_S = {"docs": 30, "fast": 60, "merge": 300, "release": 1800}
@@ -185,7 +186,7 @@ def main(argv: list[str] | None = None) -> None:
     if level == "auto":
         level = pick_level(files)
     print(f"verify level: {level}", flush=True)
-    if level == "merge":
+    if level in ("merge", "release"):  # a card closes with release
         report_added_lines()
     steps = plan(level, files)
     if any(cmd[0] == "blender" for _, cmd, _ in steps):

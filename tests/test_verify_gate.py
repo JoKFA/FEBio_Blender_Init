@@ -456,8 +456,11 @@ def test_panel_plan_runs_its_test_files_and_every_panel_script(example_tiers):
 ])
 def test_main_dispatches_auto_and_aliases_in_plan_order(argv, level, files, example_tiers, monkeypatch, recorded_steps):
     monkeypatch.setattr(verify, "changed_files", lambda: files)
+    reported = []
+    monkeypatch.setattr(verify, "report_added_lines", lambda: reported.append(True))
     verify.main(argv)
     assert recorded_steps == verify.plan(level, files)
+    assert bool(reported) == (level == "release")  # a card closes with release, so the line ratio is printed there
 
 
 @pytest.mark.parametrize("argv", [["--level", "unknown"], ["--level"], ["--level", "fast", "extra"], ["merge"]])

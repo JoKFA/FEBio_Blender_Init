@@ -67,7 +67,7 @@
 | `results` | 原序顶点读回、结果清单与回放导出 | 用封存绑定还原原序显示顶点、做已验证显示后处理、产公开结果清单（`asrp-results/1`）与派生 PC2 | [T-44](../tasks/T-44.md)、[T-50](../tasks/T-50.md) |
 | `checks` | 检查结果与 `asrp compare` | 核执行完整性（含全量实际时间）、物理合理性、显示面质量与 Ziva 对照；不改状态树 | [T-46](../tasks/T-46.md)、[T-47](../tasks/T-47.md) |
 | `asrp_query` | 独立安装包，Python 3.9 `asrp_query.open_query(static_path)` | 静态模型的进程内查询，按姿态返回四组 landmark 网格与下颌原序坐标 | [T-52](../tasks/T-52.md) |
-| CLI 与插件 | CLI 暴露全部动作并承接地基验收；插件只调 CLI、读场景视图与结果清单 | 地基保留 Blender 结果薄加载供目检，回放核对参考面、原始行号、静止坐标与连接。新面板延至地基与性能优化后 | [T-55](../tasks/T-55.md)、[ADR-61](../decisions/ADR-61.md) |
+| CLI 与插件 | CLI 暴露全部动作并承接地基验收；插件只调 CLI、读场景视图与结果清单 | 地基保留 Blender 结果薄加载供目检，回放核对参考面、原始行号、静止坐标与连接。新面板代码延至地基与性能优化后，纸面设计并行 | [T-55](../tasks/T-55.md)、[ADR-61](../decisions/ADR-61.md) |
 
 **与当前原型代码的过渡差异**（实现切点）：
 - 现行 `generate.py` 的 `build()` 把单组织模型、单段运动、FEBio 编号与 XML 绑死，且按本段有无驱动决定骨头固定或可动；第一刀由 [T-46](../tasks/T-46.md)/[T-47](../tasks/T-47.md) 切开。

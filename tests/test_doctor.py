@@ -36,6 +36,19 @@ def test_missing_tool_is_warning(monkeypatch, tmp_path):
     assert check.status == "warn"
 
 
+def test_a_tool_found_under_a_non_ascii_folder_is_flagged(tmp_path, monkeypatch):
+    exe = tmp_path / "模拟" / "febio4.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"")
+    monkeypatch.setenv("ASRP_FEBIO", str(exe))
+    assert doctor.find_tool("febio", "ASRP_FEBIO", ["febio4"], []).status == "warn"
+    plain = tmp_path / "plain" / "febio4.exe"
+    plain.parent.mkdir()
+    plain.write_bytes(b"")
+    monkeypatch.setenv("ASRP_FEBIO", str(plain))
+    assert doctor.find_tool("febio", "ASRP_FEBIO", ["febio4"], []).status == "ok"
+
+
 def test_non_ascii_path_is_flagged():
     assert doctor.check_ascii_path(Path(r"D:\work\模拟")).status == "warn"
     assert doctor.check_ascii_path(Path(r"D:\work\asrp")).status == "ok"
