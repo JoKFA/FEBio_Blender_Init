@@ -9,6 +9,10 @@ so none of it belongs in the test suite. It checks:
   (product -> consumer -> evidence, one per consumer), one disposition per review item (已修 naming who re-read the
   fix / 推迟 naming an active card that takes it over / 不采纳 with a reason, or 无审查意见 naming the reviewer), and
   the count of problems that earlier cards let through to this one;
+- on an A- or B-tier card: the decided endpoints it touches, listed before work started (`已定终点`, each
+  `终点：出处`, or `无：理由`), and `终点矛盾` naming the design and code reviewers, with each contradiction they
+  found fixed and re-read, or not adopted with a reason; a contradiction cannot be deferred (docs/08, section 5);
+- a review item is never set aside with "not in this card" alone: defer it to the card that takes it, or say why not;
 - no commit on the branch carries an AI attribution line or an AI author or committer.
 Writes nothing. Exits 1 with every problem listed.
 """
@@ -25,6 +29,10 @@ DISPOSITION = re.compile(r"^(已修|不采纳|推迟)(?:[（(]([^）)]*)[）)])?
 STATUS = re.compile(r"^(?:- \*\*状态\*\*：|\| \*\*状态\*\* \|)[ \t]*(.*)$", re.M)  # as in tests/test_task_cards.py
 REREAD = re.compile(r"(?<!未)复看[：:]\s*\S")
 NO_FINDINGS = re.compile(r"^无审查意见[（(]审查[：:]\s*\S[^）)]*[）)]$")
+TIER_AB = re.compile(r"^- \*\*重量档\*\*：[ \t]*[AB]", re.M)
+CONTRADICTIONS = re.compile(r"^- \*\*终点矛盾\*\*[（(]设计审查[：:]\s*([^；;）)]*?)\s*[；;]\s*代码审查[：:]\s*([^）)]*?)\s*[）)]"
+                            r"：[ \t]*(.*)\n?((?:[ \t]+- .*\n?)*)", re.M)
+NOT_HERE = re.compile(r"不在本卡")  # "out of this card's scope" names no card and gives no reason
 
 
 def field(section: str, name: str) -> list[str] | None:
@@ -63,24 +71,59 @@ def record_problems(card_text: str, active: set[str] | None = None) -> list[str]
     if not leaked or not re.match(r"\d+(?=$|\s|[（(])", leaked[0]):
         problems.append("漏下来的问题 must start with a whole number")
     review = re.search(r"^- \*\*审查处置\*\*：[ \t]*\n((?:[ \t]+- .*\n?)*)", section, re.M)
-    items = [line.strip()[2:] for line in review.group(1).splitlines()] if review else []
+    items = sub_items(review.group(1)) if review else []
     if not items:
         problems.append("审查处置 needs one sub-item per review finding (`  - 无审查意见（审查：谁）` if there were none)")
-    for item in items:
-        if len(items) == 1 and NO_FINDINGS.match(item):
-            continue
-        match = DISPOSITION.match(item)
-        if not match:
-            problems.append(f"审查处置 item without 已修 / 推迟 / 不采纳, or 无审查意见 without the reviewer: {item}")
-        elif match.group(1) == "推迟":
-            cards = re.findall(r"T-\d+[A-Za-z]?", match.group(2) or "")
-            if not cards:
-                problems.append(f"推迟 must name the card that takes it over, e.g. 推迟（T-47）：…: {item}")
-            elif not all(card in active for card in cards):
-                problems.append(f"推迟 names a card that is done or not in docs/tasks/: {item}")
-        elif match.group(1) == "已修" and not REREAD.search(match.group(2) or ""):
-            problems.append(f"已修 must say who re-read the fix, e.g. 已修（复看：原审查者）：…: {item}")
+    if not (len(items) == 1 and NO_FINDINGS.match(items[0])):
+        problems += [p for item in items for p in disposition_problems("审查处置", item, active)]
+    if TIER_AB.search(parts[0]):
+        problems += endpoint_problems(parts[0], section, active)
     return problems
+
+
+def sub_items(block: str) -> list[str]:
+    return [line.strip()[2:].strip() for line in block.splitlines()]
+
+
+def disposition_problems(where: str, item: str, active: set[str], deferrable: bool = True) -> list[str]:
+    match = DISPOSITION.match(item)
+    if not match:
+        return [f"{where} item without 已修 / 推迟 / 不采纳 (or 无审查意见 without the reviewer): {item}"]
+    kind, brackets, text = match.group(1), match.group(2) or "", match.group(3)
+    if kind == "已修" and not REREAD.search(brackets):
+        return [f"已修 must say who re-read the fix, e.g. 已修（复看：原审查者）：…: {item}"]
+    if kind == "不采纳" and NOT_HERE.search(text):
+        return [f"不在本卡 is not a reason: defer it to the card that takes it, or say why it is not adopted: {item}"]
+    if kind == "推迟" and not deferrable:
+        return [f"a contradiction with a decided endpoint is fixed now, never deferred (docs/08, section 5): {item}"]
+    if kind == "推迟":
+        cards = re.findall(r"T-\d+[A-Za-z]?", brackets)
+        if not cards:
+            return [f"推迟 must name the card that takes it over, e.g. 推迟（T-47）：…: {item}"]
+        if not all(card in active for card in cards):
+            return [f"推迟 names a card that is done or not in docs/tasks/: {item}"]
+    return []
+
+
+def endpoint_problems(body: str, section: str, active: set[str]) -> list[str]:
+    """An A- or B-tier card lists the decided endpoints it touches before work starts, and records what the design
+    review and the code review found against them."""
+    problems = []
+    listed = re.search(r"^- \*\*已定终点\*\*：[ \t]*(.*)\n?((?:[ \t]+- .*\n?)*)", body, re.M)
+    value, endpoints = (listed.group(1).strip(), sub_items(listed.group(2))) if listed else ("", [])
+    if endpoints and (value or not all(re.fullmatch(r"[^：]+：\s*\S.*", e) for e in endpoints)):
+        problems.append("each 已定终点 sub-item reads `终点：出处`, with nothing after the field name")
+    elif not endpoints and not re.fullmatch(r"无[：:]\s*\S.*", value):
+        problems.append("an A- or B-tier card needs `已定终点` before work starts: one sub-item `终点：出处` each, "
+                        "or `无：理由`")
+    found = CONTRADICTIONS.search(section)
+    if not found or not found.group(1) or not found.group(2):
+        return problems + ["an A- or B-tier card needs `终点矛盾（设计审查：谁；代码审查：谁）：` with one sub-item per "
+                           "contradiction, or 无 after the colon"]
+    value, items = found.group(3).strip(), sub_items(found.group(4))
+    if (value == "无") == bool(items) or (value and value != "无"):
+        return problems + ["终点矛盾 holds either 无 after the colon or one sub-item per contradiction, not both"]
+    return problems + [p for item in items for p in disposition_problems("终点矛盾", item, active, deferrable=False)]
 
 
 def attributed(messages: list[str]) -> list[str]:
@@ -152,6 +195,41 @@ def self_test() -> None:
     none = review_items.sub("", GOOD).replace("- **审查处置**：\n", "- **审查处置**：\n  - 无审查意见（审查：主会话）\n")
     assert record_problems(none, active) == [], record_problems(none, active)
     bad["no findings, no reviewer"] = none.replace("无审查意见（审查：主会话）", "无审查意见")
+    endpoints = "- **重量档**：A\n- **已定终点**：\n  - 整脸多组织：09 M-4\n  - v1 退役：ADR-61\n"
+    found = ("- **终点矛盾**（设计审查：Astra；代码审查：Neon）：\n"
+             "  - 已修（复看：Astra）：建造记录改为按对象列表\n"
+             "  - 不采纳：建造配置名叫 legacy-v1，它只是配置名，不导入 v1 模块\n")
+    tier_a = GOOD.replace("## 验收", endpoints + "## 验收").replace("- **漏下来的问题**", found + "- **漏下来的问题**")
+    assert record_problems(tier_a, active) == [], record_problems(tier_a, active)
+    clean = tier_a.replace(found, "- **终点矛盾**（设计审查：Astra；代码审查：Neon）：无\n")
+    assert record_problems(clean, active) == [], record_problems(clean, active)
+    nothing_touched = tier_a.replace("- **已定终点**：\n  - 整脸多组织：09 M-4\n  - v1 退役：ADR-61\n",
+                                     "- **已定终点**：无：只改文案\n")
+    assert record_problems(nothing_touched, active) == [], record_problems(nothing_touched, active)
+    tier_c = GOOD.replace("## 验收", "- **重量档**：C\n## 验收")
+    assert record_problems(tier_c, active) == [], record_problems(tier_c, active)
+    # The T-46 close record before the outside review, as it was written: these must fail by the named check.
+    t46 = "不采纳：`legacy-v1` 接受 `ziva_static`，理由是它是整张脸，多组织不在本卡"
+    endpoint_bad = {
+        "an A-tier card with no endpoints listed": (tier_a.replace(endpoints, "- **重量档**：A\n"), "已定终点"),
+        "endpoints 无 without a reason": (nothing_touched.replace("无：只改文案", "无"), "已定终点"),
+        "an endpoint without its source": (tier_a.replace("v1 退役：ADR-61", "v1 退役"), "终点：出处"),
+        "no contradiction record": (tier_a.replace(found, ""), "终点矛盾"),
+        "the code reviewer not named": (tier_a.replace("代码审查：Neon", "代码审查："), "终点矛盾"),
+        "the design reviewer not named": (tier_a.replace("设计审查：Astra；", "设计审查：；"), "终点矛盾"),
+        "contradictions both 无 and listed": (tier_a.replace("Neon）：\n", "Neon）：无\n"), "not both"),
+        "neither 无 nor items": (clean.replace("Neon）：无", "Neon）："), "not both"),
+        "a contradiction deferred": (tier_a.replace("已修（复看：Astra）", "推迟（T-47）"), "never deferred"),
+        "a contradiction fixed, not re-read": (tier_a.replace("已修（复看：Astra）", "已修"), "re-read"),
+        "a contradiction set aside as out of scope": (tier_a.replace(
+            "  - 不采纳：建造配置名叫 legacy-v1，它只是配置名，不导入 v1 模块", "  - " + t46), "不在本卡"),
+        "a review item set aside as out of scope": (GOOD.replace(
+            "不采纳：字段名改英文，理由是插件界面已是英文", t46), "不在本卡"),
+    }
+    for name, (text, expected) in endpoint_bad.items():
+        problems = record_problems(text, active)
+        assert any(expected in problem for problem in problems), f"self-test: the {name!r} sample gave {problems}"
+    bad.update({name: text for name, (text, _) in endpoint_bad.items()})
     for name, text in bad.items():
         assert record_problems(text, active), f"self-test: the {name!r} sample passed"
     commits = [("A <a@example.com> A <a@example.com>", "Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>"),
