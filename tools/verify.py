@@ -1,8 +1,8 @@
 """The project's check, in levels that each have a time limit (docs/08-engineering-standards.md, section 5).
 
-    uv run python tools/verify.py                   # merge: before every merge request (the definition of done)
+    uv run python tools/verify.py                   # merge: before a small merge request between cards
     uv run python tools/verify.py --level auto      # docs or fast, picked from the changed files (the editor's hook)
-    uv run python tools/verify.py --level release   # when a card is closed, and before anything goes to the lab
+    uv run python tools/verify.py --level release   # a card's merge check, once on its final commit; before the lab
 
 - docs: the lint check (`ruff check .`; it does not enforce line length and nothing is reformatted), the check that
   no lab or vendor file is tracked by git (`tools/check_no_lab_files.py`), and the tests about the documents and

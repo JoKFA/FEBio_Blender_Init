@@ -110,4 +110,4 @@ asrp/
 1. **主线永远写“现在什么是真的”**：原型或历史过程不再占主文档篇幅，原样移进 `docs/archive/`，不删除数字和证据。
 2. **一处权威、别处链接**：生效参数只改 [00](00-current-settings.md) 与原设计页；任务状态只改 [09](09-roadmap-and-tasks.md) 与 `tasks/T-xx.md`；未决项只改 [11](11-risks-and-questions.md)。
 3. **代码出处用稳定符号，不写裸行号**：文档引用代码时写 `模块路径 + 函数/常量/命令行选项名`，不写易随编辑漂移的 `file.py:<行号>`。
-4. **洁净与可核查**：本机绝对路径与证据目录只写在 [E-23](archive/explanations/E-23.md)；文档和 git 提交中不写 AI 模型和厂商名（`CLAUDE.md` / `.claude/` 作为被仓库忽略的字面文件名规则除外）；中英对照页（`15-prototype.en.md`、`16-pipeline.en.md`）随中文同步；改完必跑 `uv run python tools/verify.py --level docs`（合并前跑完整 `verify.py`）。
+4. **洁净与可核查**：本机绝对路径与证据目录只写在 [E-23](archive/explanations/E-23.md)；文档和 git 提交中不写 AI 模型和厂商名（`CLAUDE.md` / `.claude/` 作为被仓库忽略的字面文件名规则除外）；中英对照页（`15-prototype.en.md`、`16-pipeline.en.md`）随中文同步；改完必跑 `uv run python tools/verify.py --level docs`（一张卡收尾合并前跑 `--level release`，卡与卡之间的小合并请求跑不带参数的 `verify.py`）。
