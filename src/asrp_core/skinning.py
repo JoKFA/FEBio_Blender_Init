@@ -26,6 +26,10 @@ SUM_TOLERANCE = 1e-6  # how far a vertex's weights may be from summing to 1
 class SkinError(ValueError):
     """The skin file or the arrays cannot be used; the message says what is wrong and what to do."""
 
+    def __init__(self, message, field=None):
+        super().__init__(message)
+        self.field = field
+
 
 @dataclass
 class Skin:
@@ -46,43 +50,63 @@ def load(path) -> Skin:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         raise SkinError(f"{path} is not valid JSON (line {e.lineno}: {e.msg}); re-run the asset import") from None
+    return from_document(data, path)
+
+
+def mesh_source_file(mesh):
+    return f"mesh_{mesh}.obj"
+
+
+def from_document(data, path) -> Skin:
+    """Read an already decoded skin, identifying the field on a validation failure."""
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         found = data.get("format") if isinstance(data, dict) else type(data).__name__
-        raise SkinError(f"{path} has format {found!r}; this asrp reads {FORMAT!r}. Re-run the asset import")
-    try:
-        names = [str(n) for n in data["names"]]
-        k = len(names)
-        rest_world = np.asarray(data["rest_world"], dtype=np.float64)
-        bind_pre = np.asarray(data["bind_pre"], dtype=np.float64)
-        geom = np.asarray(data["geom"], dtype=np.float64)
-        sparse = data["weights"]
-    except (KeyError, TypeError, ValueError) as e:
-        raise SkinError(f"{path} is damaged ({type(e).__name__}: {e}); re-run the asset import") from None
-    if rest_world.shape != (k, 16) or bind_pre.shape != (k, 16) or geom.shape != (16,):
-        raise SkinError(
-            f"{path}: rest_world {rest_world.shape}, bind_pre {bind_pre.shape}, geom {geom.shape} do not fit "
-            f"{k} landmarks of 16 numbers each; re-run the asset import"
-        )
+        raise SkinError(f"{path} has format {found!r}; this asrp reads {FORMAT!r}. Re-run the asset import", "format")
+
+    def damaged(field, reason):
+        return SkinError(f"{path}: {field}: {reason}; re-run the asset import", field)
+
+    def matrix(field, shape):
+        try:
+            values = np.asarray(data[field], dtype=np.float64)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise damaged(field, str(exc)) from exc
+        if values.shape != shape or not np.isfinite(values).all():
+            raise damaged(field, f"matrix values do not fit shape {shape} with finite entries")
+        return values.reshape(*shape[:-1], 4, 4)
+
+    if not isinstance(data.get("names"), list):
+        raise damaged("names", "expected an array of landmarks")
+    names = [str(n) for n in data["names"]]
+    k = len(names)
+    rest_world, bind_pre = (matrix(field, (k, 16)) for field in ("rest_world", "bind_pre"))
+    geom = matrix("geom", (16,))
+    sparse = data.get("weights")
+    if not isinstance(sparse, list):
+        raise damaged("weights", "expected an array of weight rows")
     dense = np.zeros((len(sparse), k), dtype=np.float64)
     for v, pairs in enumerate(sparse):
-        for i, w in pairs:
-            if not 0 <= i < k:
-                raise SkinError(f"{path}: vertex {v} names landmark {i}, but there are {k}; re-run the asset import")
-            dense[v, i] += w
-    if not np.isfinite(dense).all():  # NaN would slip through the sum check below: abs(nan - 1) > tol is False
-        raise SkinError(f"{path}: a weight is not a finite number; re-run the asset import")
-    if (dense < 0).any():  # a negative weight can still sum to 1 with the others
-        raise SkinError(f"{path}: a weight is negative; re-run the asset import")
-    sums = dense.sum(axis=1)
-    bad = np.flatnonzero(np.abs(sums - 1.0) > SUM_TOLERANCE)
+        if not isinstance(pairs, list):
+            raise damaged("weights", f"vertex {v} needs an array of weight pairs")
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise damaged("weights", f"vertex {v} needs landmark/weight pairs")
+            i, w = pair
+            if type(i) is not int or not 0 <= i < k:
+                raise damaged("weights", f"vertex {v} names landmark {i}, but there are {k}")
+            if type(w) not in (int, float) or not -float("inf") < w < float("inf"):
+                raise damaged("weights", "a weight is not a finite number")
+            if w < 0:
+                raise damaged("weights", "a weight is negative")
+            try:
+                dense[v, i] += w
+            except OverflowError as exc:
+                raise damaged("weights", "a weight is out of range") from exc
+    bad = np.flatnonzero(np.abs(dense.sum(axis=1) - 1.0) > SUM_TOLERANCE)
     if len(bad):
-        raise SkinError(
-            f"{path}: {len(bad)} vertices have weights that do not sum to 1 (first: vertex {int(bad[0])}, "
-            f"sum {sums[bad[0]]!r}); the skin file is damaged, re-run the asset import"
-        )
+        raise damaged("weights", f"{len(bad)} vertices have weights that do not sum to 1 (first: vertex {bad[0]})")
     mesh = data.get("mesh")
-    return Skin(names, rest_world.reshape(k, 4, 4), bind_pre.reshape(k, 4, 4), geom.reshape(4, 4), dense,
-                mesh if isinstance(mesh, str) else "")
+    return Skin(names, rest_world, bind_pre, geom, dense, mesh if isinstance(mesh, str) else "")
 
 
 def deform(base, weights, translations) -> np.ndarray:

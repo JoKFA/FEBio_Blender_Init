@@ -94,12 +94,15 @@ def links_outside_git(files, paths: set[str], repo: Path = REPO) -> list[str]:
 SECTION_HEADING = re.compile(r"^#{2,6}[ \t]+(\d+(?:\.\d+)*)\.?[ \t]", re.M)  # "## 4. 标题", "### 4.2 标题", "## 13.1 标题"
 PART_HEADING = re.compile(r"^#{2,6}[ \t]+(第[一二三四五六七八九十]+部分)", re.M)
 ANY_HEADING = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*$", re.M)
-# a link to a page, then right after it "第 4.2 节" / "（第 5、10 节）" / "§4" / "第二部分"; "原" before the link marks
+# a link to a page, then right after it "第 4.2 节" / "（第 5、10 节）" / "第 9/10 节" / "§4" / "第二部分"; "原" marks
 # an address that is no longer valid on purpose
+SECTION_LIST = r"\d[\d./、，,和到至–—~\-\s]*?"
 ADDRESS = re.compile(r"(原\s*)?\[[^\]\n]*\]\(([^)\s#]+\.md)(?:#[^)\s]*)?\)\s*[（(]?\s*"
-                     r"(?:第\s*(\d[\d.、，,和到至–—~\-\s]*?)\s*节|§\s*(\d+(?:\.\d+)*)|(第[一二三四五六七八九十]+部分))")
+                     rf"(?:第\s*({SECTION_LIST})\s*节|§\s*(\d+(?:\.\d+)*(?:\s*/\s*\d+(?:\.\d+)*)*)"
+                     r"|(第[一二三四五六七八九十]+部分))")
 # the same with the number inside the link text: "[07 第 8.2 节](07-validation.md)"
-ADDRESS_IN_TEXT = re.compile(r"(原\s*)?\[[^\]\n]*?第\s*(\d[\d.、，,和到至–—~\-\s]*?)\s*节[^\]\n]*\]\(([^)\s#]+\.md)(?:#[^)\s]*)?\)")
+ADDRESS_IN_TEXT = re.compile(rf"(原\s*)?\[[^\]\n]*?第\s*({SECTION_LIST})\s*节[^\]\n]*\]"
+                             r"\(([^)\s#]+\.md)(?:#[^)\s]*)?\)")
 ANCHORED_LINK = re.compile(r"\]\(([^)\s#]*)#([^)\s]+)\)")
 EXPLICIT_ANCHOR = re.compile(r"<a\s+(?:id|name)=\"([^\"]+)\"")
 
@@ -225,6 +228,40 @@ def undefined(kind: str, files, docs: Path) -> list[str]:
     return sorted(used - defined)
 
 
+# docs/08 section 7: name code by module and symbol, never by line number (lines drift with every edit).
+# The two pages about the lab's read-only source cite it at a fixed commit, so their line numbers do not drift.
+LINE_NUMBER = re.compile(r"\.(?:py|toml|js|mjs)`?(?::\d+|\s*(?:\)|）)?\s*（?\s*第\s*\d+(?:\s*[–-]\s*\d+)?\s*行)"
+                         r"|\(\)`\s*（?\s*第\s*\d+(?:\s*[–-]\s*\d+)?\s*行")
+LAB_SOURCE_PAGES = ("03-lab-source.md", "03-asset.md")
+
+
+def line_numbers(files) -> list[str]:
+    found = []
+    for f in files:
+        if f.name in LAB_SOURCE_PAGES:
+            continue
+        for i, row in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if hit := LINE_NUMBER.search(row):
+                found.append(f"{f.name}:{i}: {hit.group(0).strip()}")
+    return found
+
+
+def test_live_documents_name_code_by_symbol_not_by_line_number():
+    assert line_numbers(live(FILES, DOCS)) == []
+
+
+def test_the_line_number_check_can_fail(tmp_path):
+    bad = ["see `src/asrp_core/cli.py:351`", "`asset.py` 第 791 行 `show_layer()`", "`show_layer()` 第 791 行回放",
+           "（`generate.py` 第 221 行）", "`generate.py` 第 326–343 行按", "`show_layer()`（第 791 行）只核对"]
+    good = ["`src/asrp_core/cli.py` 的 `import-asset`", "表的第 3 行是表头", "T-45 第 2 项", "Python 3.13"]
+    for i, text in enumerate(bad + good):
+        (tmp_path / f"p{i}.md").write_text(text + "\n", encoding="utf-8")
+    found = line_numbers(sorted(tmp_path.glob("p*.md")))
+    assert [line.split(":")[0] for line in found] == [f"p{i}.md" for i in range(len(bad))]
+    (tmp_path / "03-lab-source.md").write_text("`AUTO/x.py:145`\n", encoding="utf-8")
+    assert line_numbers([tmp_path / "03-lab-source.md"]) == []
+
+
 def test_every_relative_link_in_the_documents_points_at_a_file():
     assert len(FILES) > 15 and all(f.is_file() for f in FILES)
     assert sum(len(link_targets(f.read_text(encoding="utf-8"))) for f in FILES) > 100  # the links are found at all
@@ -308,18 +345,19 @@ def test_the_section_and_anchor_checks_can_fail(tmp_path):
         "# T-01 a card\n"
         "fine: [07](../07-page.md) 第 1 节、[07](../07-page.md)（第 1.2、4 节）、[07](../07-page.md) §4、"
         "[07](../07-page.md) 第二部分、（原 [07](../07-page.md) 第 13.2 节）、[07](../07-page.md) 第 3 条、"
-        "[gone](../gone.md) 第 9 节、[07 第 1.2 节](../07-page.md)\n"
+        "[gone](../gone.md) 第 9 节、[07 第 1.2 节](../07-page.md)、[07](../07-page.md) 第 1/4 节\n"
         "fine: [a](../07-page.md#4-对比asrp-compare) [b](../07-page.md#说明-1) [c](../07-page.md#fixed) [d](#t-01-a-card)\n"
-        "stale: [07](../07-page.md) 第 6 节、[07](../07-page.md)（第 1、5 节）、[07](../07-page.md) §4.2、"
-        "[07](../07-page.md) 第三部分、[07 第 8.2 节](../07-page.md)\n"
+        "stale: [07](../07-page.md) 第 6 节、[07](../07-page.md)（第 1、5 节）、[07](../07-page.md) §4/4.2、"
+        "[07](../07-page.md) 第三部分、[07 第 8.2 节](../07-page.md)、"
+        "[07](../07-page.md) 第 9/10 节、[07 第 1.2/4.3 节](../07-page.md)\n"
         "stale: [e](../07-page.md#4-对比) [f](../07-page.md#说明-2) [g](#nowhere)\n", encoding="utf-8")
     old = docs / "archive" / "T-00.md"
     old.write_text("# T-00 finished\n[07](../07-page.md) 第 6 节 [h](../07-page.md#gone)\n", encoding="utf-8")
     files = [docs / "07-page.md", card, old]
     assert live(files, docs) == [docs / "07-page.md", card]  # the archive is frozen history
-    assert len(addresses_by_number([card])) == 13  # "原 ..." and "第 3 条" are not addresses by section
+    assert len(addresses_by_number([card])) == 20  # "原 ..." and "第 3 条" are not addresses by section
     assert missing_sections(live(files, docs)) == [f"T-01.md: 07-page.md has no {n}"
-                                                   for n in ("6", "5", "4.2", "第三部分", "8.2")]
+                                                   for n in ("6", "5", "4.2", "第三部分", "9", "10", "8.2", "4.3")]
     assert broken_anchors(live(files, docs)) == ["T-01.md: ../07-page.md#4-对比", "T-01.md: ../07-page.md#说明-2",
                                                  "T-01.md: #nowhere"]
     assert missing_sections([old]) == ["T-00.md: 07-page.md has no 6"]  # it would be found, were the archive checked
@@ -349,3 +387,23 @@ def test_the_translation_check_can_fail():
         "link ../data/y.gif: 0 expected from the source, 1 in the translation"]
     assert translation_drift(good.replace("b.en.md", "b.md"), source, "a.md", names) != []  # must link the translation
     assert translation_drift(good.replace(note, ""), source, "a.md", names) != []  # the note that names the source
+
+
+STANDARDS = DOCS / "08-engineering-standards.md"
+STANDARDS_LIMIT = 9_000  # characters (main had 8,319 on 2026-12-06); a new rule replaces or merges an old one (docs/08, top)
+
+
+def over_limit(text: str, limit: int = STANDARDS_LIMIT) -> int:
+    """How many characters a page is over its limit, 0 when it fits."""
+    return max(0, len(text) - limit)
+
+
+def test_the_engineering_standards_page_stays_under_its_limit():
+    text = STANDARDS.read_text(encoding="utf-8")
+    assert len(text) > 5_000  # the page is read
+    assert over_limit(text) == 0, f"docs/08 is {over_limit(text)} characters over; merge or delete a rule first"
+
+
+def test_the_length_check_can_fail():
+    assert over_limit("x" * (STANDARDS_LIMIT + 1)) == 1
+    assert over_limit("x" * STANDARDS_LIMIT) == 0

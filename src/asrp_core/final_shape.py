@@ -202,7 +202,7 @@ def rest_model(scene_json_path) -> LipModel:
             raise FinalShapeError(f"the mesh {mesh_path} of soft tissue {tissue.name!r} does not exist; re-import the asset")
         meshes[tissue.name] = (mesh_path, *coords.read_obj(mesh_path))  # the surface mesh is already mm, Z up
     if skin.mesh:
-        wanted = f"mesh_{skin.mesh}.obj"
+        wanted = skinning.mesh_source_file(skin.mesh)
         found = [t for t in scene.soft_tissues if Path(t.source_obj.file).name == wanted]
         if len(found) != 1:
             raise FinalShapeError(

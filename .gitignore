@@ -17,12 +17,13 @@ assets/
 # Solver runs and large analysis output that can be regenerated
 runs/
 refs/
+# short tries before a card (docs/08, section 5); never committed (tests/test_one_off_files_gone.py)
+spike/
 
 # Derived data the team shares is committed on purpose, because the repo is private (docs ADR-19)
 data/*
 !data/lab_export/
 !data/preview/
-!data/briefing/
 !data/tetmesh/
 
 # Installers and binaries (the FEBio EULA forbids redistributing them)

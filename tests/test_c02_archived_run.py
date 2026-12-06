@@ -1,0 +1,641 @@
+"""C02 / T-44 ticket 006: `asrp results inspect <run folder>` on a complete run folder of today's `asrp run`.
+
+The command must return the results manifest of SPEC section 5 for an archived v1 run (subject kind legacy_run,
+order scope archived_reference), say truthfully what an old run does not have (no build, no session, no parent
+state, not continuable), and change nothing in the folder. A known point must be found again by (object, surface,
+layer, absolute frame) by following the manifest (SPEC 5.1, last paragraph).
+
+The run folders are made by the real command, `asrp run <scene.json> <motion.json>`, on the small synthetic box of
+tests/test_baseline.py (a hard group on the fixed skull, a spring group on a turning plate, a landmark layer), so a
+run has both layers and both PC2 caches. No lab data is needed; without FEBio the run tests skip.
+
+Where expected values come from (never from the product's output):
+- every File (length, sha256) from hashlib on the bytes on disk; formats by the rules of SPEC 5.2;
+- the subject id from hashlib on provenance.json (SPEC 5.1); the revision R from the archived scene.json and the
+  files it refers to, by the formula of SPEC section 1 (the helper is checked against the R the spec pins on S1);
+- frames, fps, shapes and values from trajectory.json (json), the .npy arrays (numpy, allow_pickle=False) and the
+  PC2 caches (struct); rest geometry from the archived OBJ parsed here; the fingerprint by the formula of SPEC
+  section 4 (checked against the constant pinned on S1);
+- rigid tracks from trajectory.json's own driver matrices (a fixed bone: identity);
+- the controlled run: a real run whose arrays are replaced here by values chosen here (absolute frame 1, row 2:
+  physics z = 2 mm, final z = 5 mm; frame 0 row 2 moved off the rest OBJ), caches rewritten with struct and the
+  provenance digests resealed here, so the records agree and only the values are ours.
+
+Today's run folders have no results.json. Once a later ticket makes `asrp run` publish results.json and the
+results-required marker, `historical` strips those two files, so the folder is again what a run made before this
+card looks like, and the tests keep testing the read-only adapter.
+"""
+
+import hashlib
+import json
+import math
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import cube_scene as cs
+import numpy as np
+import pytest
+import test_baseline as tb
+
+REPO = Path(__file__).resolve().parents[1]
+S1 = REPO / "tests" / "fixtures" / "s1"
+ERROR_CODES = {"usage", "unsupported_format", "invalid", "missing", "digest_mismatch", "store_mismatch",
+               "selection_mismatch", "layer_unavailable", "order_unverified", "conflict", "io"}
+PC2_HEAD = "<12siiffi"  # SPEC section 6 / playback.write_pc2
+IDENTITY = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+ROOT_KEYS = {"format", "subject", "scene", "coordinates", "producer", "evidence", "status", "timeline", "surfaces",
+             "streams", "rigid_tracks"}  # SPEC 5.1 table
+STREAM_KEYS = {"object_id", "surface_id", "layer", "available", "reason", "producer", "header", "array", "dtype",
+               "shape", "first_row"}
+COORDINATES = {"length_unit": "mm", "up": "Z", "space": "world", "vertex_order": "source_rows_0_based"}  # SPEC 4
+TISSUE, TISSUE_SURFACE = "tissue.tissue", "surface.tissue.tissue.rest"  # SPEC 1: kind + "." + key; surface.<id>.rest
+ROW, FRAME = 2, 1  # the known point of ticket 006 check 2
+
+
+# --- independent helpers ----------------------------------------------------------------------------------
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical(value) -> bytes:
+    """C of SPEC section 1."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def read_obj(path: Path) -> tuple[list, list]:
+    """Vertices (source rows) and polygons (0-based) of an OBJ, as SPEC 4 reads it."""
+    points, faces = [], []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if words[:1] == ["v"]:
+            points.append([float(x) for x in words[1:4]])
+        if words[:1] == ["f"]:
+            faces.append([int(x.split("/")[0]) - 1 for x in words[1:]])
+    return points, faces
+
+
+def rest_fingerprint(vertices, faces) -> str:
+    """reference_sha256 of SPEC section 4."""
+    def u(n):
+        return struct.pack("<Q", n)
+    raw = b"ASRP-REST-1\0" + u(len(vertices))
+    raw += b"".join(struct.pack("<3d", *((float(x) if x else 0.0) for x in v)) for v in vertices)
+    raw += u(len(faces)) + b"".join(u(len(f)) + b"".join(u(int(i)) for i in f) for f in faces)
+    return sha(raw)
+
+
+def blob(data: bytes, purpose: str, fmt: str) -> dict:
+    return {"purpose": purpose, "format": fmt, "bytes": len(data), "sha256": sha(data)}
+
+
+GROUPS = (("tissue", "soft_tissues"), ("bone", "bones"), ("anchor", "anchors"), ("driver", "drivers"),
+          ("attachment", "attachments"))
+
+
+def revision(root: Path) -> str:
+    """R of SPEC section 1 for the scene.json in root and the files it refers to (tissue and bone OBJ, the tissue's
+    tet mesh, the landmark weights), computed here from the bytes."""
+    scene = (root / "scene.json").read_bytes()
+    v1 = json.loads(scene)
+    entities = []
+    for kind, group in GROUPS:
+        for row in v1.get(group) or []:
+            oid = kind + "." + row["name"]
+            entities.append({"id": oid, "kind": kind, "legacy_key": row["name"], "display_name": row["name"],
+                             "surface_id": f"surface.{oid}.rest" if kind in ("tissue", "bone") else None})
+    refs = {}
+
+    def add(path, purpose, fmt):
+        path = path.replace("\\", "/")
+        assert refs.setdefault(path, (purpose, fmt)) == (purpose, fmt), path
+
+    for t in v1["soft_tissues"]:
+        add(t["mesh"]["path"], "reference_mesh", "obj")
+        add(t["tet_mesh"]["path"], "preferred_tet_mesh", "asrp-tetmesh/1")
+    for b in v1["bones"]:
+        add(b["mesh"]["path"], "reference_mesh", "obj")
+    if v1.get("landmarks"):
+        w = v1["landmarks"]["weights"]["path"]
+        data = json.loads((root / w).read_bytes())
+        add(w, "landmark_binding", "asrp-skin/1" if isinstance(data, dict) and data.get("format") == "asrp-skin/1"
+            else "opaque-v1")
+    files = [{"path": p, "blob": blob((root / p).read_bytes(), *refs[p])} for p in sorted(refs)]
+    manifest = {"format": "asrp-v1-revision/1", "scene": blob(scene, "scene_declaration", "asrp-scene/1"),
+                "files": files, "entities": entities}
+    return sha(canonical(manifest))
+
+
+def file_format(rel: str, data: bytes) -> str:
+    """File.format by SPEC 5.2."""
+    suffix = rel.rsplit(".", 1)[-1].lower()
+    fixed = {"npy": "npy", "obj": "obj", "pc2": "pc2/1", "feb": "feb"}
+    if suffix in fixed:
+        return fixed[suffix]
+    assert suffix == "json", rel  # nothing else is recorded by a v1 run
+    d = json.loads(data)
+    if isinstance(d, dict):
+        if d.get("format") == "asrp-tetmesh":
+            version = d["format_version"]  # compared by value, as the writer does: 1.0 is version 1 (ruling A)
+            if isinstance(version, float) and version.is_integer():
+                version = int(version)
+            return f"asrp-tetmesh/{version}"
+        for key in ("format", "format_version"):
+            if isinstance(d.get(key), str):
+                return d[key]
+    return "json"
+
+
+def file_entry(root: Path, rel: str) -> dict:
+    """File={path,format,bytes,sha256} of SPEC 5.1."""
+    data = (root / rel).read_bytes()
+    return {"path": rel, "format": file_format(rel, data), "bytes": len(data), "sha256": sha(data)}
+
+
+def pc2_bytes(frames: np.ndarray) -> bytes:
+    """A PC2 written with struct: 32-byte header, then float32 frame by frame, row by row, xyz."""
+    t, v, _ = frames.shape
+    flat = np.asarray(frames, dtype=np.float64).ravel().tolist()
+    return struct.pack(PC2_HEAD, b"POINTCACHE2\0", 1, v, 0.0, 1.0, t) + struct.pack(f"<{len(flat)}f", *flat)
+
+
+def load(root: Path, rel: str) -> np.ndarray:
+    return np.load(root / rel, allow_pickle=False)
+
+
+def save(root: Path, rel: str, array: np.ndarray) -> None:
+    with (root / rel).open("wb") as f:
+        np.save(f, array, allow_pickle=False)
+
+
+def read_json(root: Path, rel: str):
+    return json.loads((root / rel).read_text(encoding="utf-8"))
+
+
+def edit_json(root: Path, rel: str, change) -> None:
+    d = read_json(root, rel)
+    change(d)
+    (root / rel).write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def reseal(root: Path) -> None:
+    """Make provenance.json's recorded digests true again after a file was changed on purpose, so that only the
+    check under test can find the change."""
+    def change(prov):
+        for group in ("inputs", "outputs"):
+            for name in prov[group]:
+                data = (root / name).read_bytes()
+                prov[group][name] = {"sha256": sha(data), "bytes": len(data)}
+    edit_json(root, "provenance.json", change)
+
+
+def tree(root: Path) -> dict:
+    """Every file's bytes and every directory under root, to show that nothing was written."""
+    return {p.relative_to(root).as_posix(): (p.read_bytes() if p.is_file() else "<dir>") for p in sorted(root.rglob("*"))}
+
+
+def historical(run_dir: Path) -> Path:
+    """A run folder as a run made before this card leaves it (see the module docstring)."""
+    for name in ("results.json", "results-required.json"):
+        (run_dir / name).unlink(missing_ok=True)
+    return run_dir
+
+
+# --- running things -----------------------------------------------------------------------------------------
+
+
+def inspect(target: Path, *extra, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+    """The real entry point, `asrp results inspect`, as a subprocess, from a working folder of its own."""
+    cwd.mkdir(parents=True, exist_ok=True)
+    return subprocess.run([sys.executable, "-m", "asrp_core.cli", "results", "inspect", str(target), *map(str, extra)],
+                          cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                          env=env)
+
+
+def said(proc: subprocess.CompletedProcess) -> str:
+    return f"exit {proc.returncode}\nstdout: {proc.stdout[-3000:]}\nstderr: {proc.stderr[-3000:]}"
+
+
+def succeeded(proc: subprocess.CompletedProcess) -> dict:
+    """SPEC section 2: exit 0, stdout is one UTF-8 JSON object and a LF."""
+    assert proc.returncode == 0, said(proc)
+    assert proc.stdout.endswith("\n") and proc.stdout.count("\n") == 1, said(proc)
+    manifest = json.loads(proc.stdout)
+    assert isinstance(manifest, dict)
+    return manifest
+
+
+def refused(proc: subprocess.CompletedProcess, codes, where=None, exit_code: int = 1, root: Path | None = None) -> dict:
+    """SPEC section 2: no success output; stderr is exactly one JSON object {code,message,at,expected,actual} + LF.
+    where: a name (or names) of which one must be in `at`, the file the error is about.
+    root: the run folder, whose absolute path must not appear in `at` or `message` (revision 1, ruling 10)."""
+    codes = {codes} if isinstance(codes, str) else set(codes)
+    assert proc.returncode == exit_code, said(proc)
+    assert proc.stdout == "", said(proc)
+    assert proc.stderr.endswith("\n") and proc.stderr.count("\n") == 1, said(proc)  # one object, no traceback
+    err = json.loads(proc.stderr)
+    assert set(err) == {"code", "message", "at", "expected", "actual"}, err
+    assert err["code"] in ERROR_CODES and err["code"] in codes, err
+    if where is not None:
+        names = [where] if isinstance(where, str) else list(where)
+        assert any(n in str(err["at"]) for n in names), f"the error must point at one of {names}: {err}"
+    if root is not None:
+        text = str(err["at"]) + "\n" + str(err["message"])
+        for form in {str(root), root.as_posix(), str(root.resolve()), root.resolve().as_posix()}:
+            assert form.lower() not in text.lower(), f"an absolute path of the run folder leaks: {err}"
+    return err
+
+
+def real_run(scene: Path, motion: Path, runs_dir: Path, exit_code: int = 0) -> Path:
+    proc, run_dir = tb.asrp_run(scene, motion, runs_dir)
+    assert run_dir is not None, tb.said(proc)
+    if exit_code == 0:
+        assert proc.returncode == 0, tb.said(proc)
+    return historical(run_dir)
+
+
+def copy_run(run_dir: Path, where: Path) -> Path:
+    shutil.copytree(run_dir, where)
+    return where
+
+
+# --- the run folders (real `asrp run`) ----------------------------------------------------------------------
+
+
+def _need_febio():
+    if not tb.HAVE_FEBIO:
+        pytest.skip("FEBio not installed")
+
+
+@pytest.fixture(scope="module")
+def two_layers(tmp_path_factory) -> Path:
+    """The box with a landmark layer: physics and final arrays and both PC2 caches."""
+    _need_febio()
+    root = tmp_path_factory.mktemp("c02_two_layers")
+    scene, motion, _ = tb.lip_box(root / "box")
+    return real_run(scene, motion, root / "runs")
+
+
+@pytest.fixture(scope="module")
+def physics_only(tmp_path_factory) -> Path:
+    """The same box without a landmark layer: no final layer is produced."""
+    _need_febio()
+    root = tmp_path_factory.mktemp("c02_physics_only")
+    scene, motion, _ = tb.lip_box(root / "box", landmarks=False)
+    return real_run(scene, motion, root / "runs")
+
+
+@pytest.fixture(scope="module")
+def failed_check(tmp_path_factory) -> Path:
+    """A run that completes with a failed plausibility check (status complete, passed false); the cantilever of
+    tests/test_baseline.py, whose check (c) fails honestly."""
+    _need_febio()
+    root = tmp_path_factory.mktemp("c02_failed_check")
+    c = cs.write(root / "beam", size=(20.0, 2.0, 2.0), cells=(10, 1, 1), E=1.0, nu=0.3,
+                 attachments=[("root", "skull", "hard", None, lambda v: [i for i, p in enumerate(v) if abs(p[0]) < 1e-9])])
+    motion = cs.motion(root / "beam", cs.still(20), settle=14)
+    proc, run_dir = tb.asrp_run(c["scene"], motion, root / "runs")
+    assert proc.returncode == 1 and "plausibility FAILED" in proc.stdout, tb.said(proc)
+    return historical(run_dir)
+
+
+@pytest.fixture(scope="module")
+def failed_run(tmp_path_factory) -> Path:
+    """A run that fails (the plate jumps 2.5 rad in one frame): no results are written."""
+    _need_febio()
+    root = tmp_path_factory.mktemp("c02_failed_run")
+    c = cs.write(root / "bad", cells=(3, 3, 3), hinge=(tb.PIVOT, tb.AXIS), attachments=[
+        ("top", "skull", "hard", None, tb.at_z(10.0)), ("bottom", "plate", "hard", None, tb.at_z(0.0))])
+    motion = cs.motion(root / "bad", cs.turn(6, 1, -2.5, tb.PIVOT, tb.AXIS))
+    proc, run_dir = tb.asrp_run(c["scene"], motion, root / "runs")
+    assert proc.returncode != 0 and run_dir is not None and not (run_dir / "physics").exists(), tb.said(proc)
+    return historical(run_dir)
+
+
+def controlled(run_dir: Path, where: Path) -> Path:
+    """A copy of a real two-layer run whose values at the known point are chosen here (ticket 006 check 2):
+    absolute frame 1, row 2 is (1,1,2) mm in physics and (1,1,5) mm in final; on frame 0 row 2 sits 0.5 mm above the
+    rest OBJ in both layers, so the first displayed frame is not the rest surface. Caches follow the arrays
+    (float32 by struct); provenance digests are resealed."""
+    root = copy_run(run_dir, where)
+    rest, _ = read_obj(root / "tissue.obj")
+    off = np.array(rest[ROW]) + [0.0, 0.0, 0.5]
+    for layer, z, cache in (("physics", 2.0, "playback.pc2"), ("final", 5.0, "playback_final.pc2")):
+        a = load(root, f"{layer}/display.npy").copy()
+        a[0, ROW] = off
+        a[FRAME, ROW] = [1.0, 1.0, z]
+        save(root, f"{layer}/display.npy", a)
+        (root / cache).write_bytes(pc2_bytes(a))
+    reseal(root)
+    return root
+
+
+# --- what the manifest must say -----------------------------------------------------------------------------
+
+
+def expected(root: Path) -> dict:
+    """The manifest's checkable content, from the run folder's own files only."""
+    prov_bytes = (root / "provenance.json").read_bytes()
+    prov = json.loads(prov_bytes)
+    report = read_json(root, "run_report.json")
+    v1 = read_json(root, "scene.json")
+    traj = read_json(root, "trajectory.json")
+    closure = set(prov["inputs"]) | set(prov["outputs"]) | {"provenance.json"}  # SPEC 5.2: run evidence closure
+    if (root / "scene-binding.json").is_file():
+        closure.add("scene-binding.json")
+    t, fps = traj["frames"], traj["fps"]
+    surfaces, streams, tracks = [], [], []
+    for kind, group in (("tissue", "soft_tissues"), ("bone", "bones")):
+        for row in v1[group]:
+            oid = f"{kind}.{row['name']}"
+            fid = f"surface.{oid}.rest"
+            verts, faces = read_obj(root / row["mesh"]["path"])
+            surfaces.append({"object_id": oid, "surface_id": fid, "reference_sha256": rest_fingerprint(verts, faces),
+                             "rest": file_entry(root, row["mesh"]["path"])})
+            for layer, producer in (("physics", "v1.embed"), ("final", "v1.landmark_skinning")):
+                head, arr = f"{layer}/display.json", f"{layer}/display.npy"
+                if kind == "tissue" and arr in prov["outputs"]:
+                    shape = list(load(root, arr).shape)
+                    assert shape == [t, len(verts), 3], shape
+                    streams.append({"object_id": oid, "surface_id": fid, "layer": layer, "available": True,
+                                    "reason": None, "producer": producer, "header": file_entry(root, head),
+                                    "array": file_entry(root, arr), "dtype": "float64", "shape": shape,
+                                    "first_row": 0})
+                else:  # fixed reason codes (SPEC 5.1 for bones; coordinator ruling for a layer not applied)
+                    reason = ({"physics": "legacy_no_vertex_array", "final": "no_display_postprocess"}[layer]
+                              if kind == "bone" else "landmark_layer_not_applied")
+                    streams.append({"object_id": oid, "surface_id": fid, "layer": layer, "available": False,
+                                    "reason": reason, "producer": None, "header": None, "array": None, "dtype": None, "shape": None,
+                                    "first_row": None})
+            if kind == "bone":
+                motion = (traj["drivers"][row["driver"]] if row["motion"] == "prescribed" else [IDENTITY] * t)
+                tracks.append({"object_id": oid, "surface_id": fid, "producer": "v1.driver_motion",
+                               "transforms": motion})
+    return {
+        "subject": {"kind": "legacy_run", "id": "legacy-run." + sha(prov_bytes), "recorded_run_id": prov["run_id"],
+                    "session_id": None, "state_id": None, "parent_state_id": None, "build_id": None,
+                    "absent_reason": "not_recorded_by_v1", "continuable": False},
+        "scene": {"store_id": None, "revision": revision(root), "verification": "archived_v1"},
+        "producer": {"adapter": "asrp-legacy-results/1", "software": prov.get("software")},
+        "evidence": [file_entry(root, p) for p in sorted(closure)],
+        "execution": prov["status"],
+        "passed": report["passed"],
+        "timeline": {"fps": fps, "absolute_frames": list(range(t)), "seconds": [i / fps for i in range(t)]},
+        "surfaces": surfaces,
+        "streams": streams,
+        "rigid_tracks": tracks,
+    }
+
+
+def check_run_manifest(m: dict, root: Path):
+    """Everything ticket 006 and SPEC 5.1/5.2 pin for a complete archived v1 run."""
+    exp = expected(root)
+    assert set(m) == ROOT_KEYS, sorted(m)
+    assert m["format"] == "asrp-results/1"
+    assert m["subject"] == exp["subject"]  # no invented build/session/state/parent id, not continuable
+    assert m["scene"] == exp["scene"]
+    assert m["coordinates"] == COORDINATES
+    assert m["producer"] == exp["producer"]
+    assert m["evidence"] == exp["evidence"]
+
+    st = m["status"]
+    assert set(st) == {"execution", "plausibility_passed", "verification_scope", "warnings"}
+    assert st["execution"] == exp["execution"] == "complete"
+    assert st["plausibility_passed"] is exp["passed"]
+    assert st["verification_scope"] == "archived_reference"
+    assert isinstance(st["warnings"], list) and all(isinstance(w, str) for w in st["warnings"])
+
+    tl = m["timeline"]
+    assert set(tl) == {"fps", "absolute_frames", "seconds"}
+    assert tl == exp["timeline"]  # explicit absolute frames 0..T-1 and binary64 i/fps, exactly
+    assert all(math.isfinite(x) for x in tl["seconds"]) and tl["fps"] > 0
+
+    assert [{k: s[k] for k in ("object_id", "surface_id", "reference_sha256", "rest")} for s in m["surfaces"]] \
+        == exp["surfaces"]
+    for s in m["surfaces"]:
+        assert set(s) == {"object_id", "surface_id", "reference_sha256", "rest", "order_scope"}
+        assert s["order_scope"] in {"archived_reference", "bundle_only", "unverified"}
+    assert m["surfaces"][0]["object_id"] == TISSUE and m["surfaces"][0]["order_scope"] == "archived_reference"
+
+    streams = m["streams"]
+    assert all(set(x) == STREAM_KEYS for x in streams), streams
+    keys = [(x["object_id"], x["surface_id"], x["layer"]) for x in streams]
+    assert len(set(keys)) == len(keys)  # no key twice
+    assert streams == exp["streams"]  # every field, reason included
+    for x in streams:
+        if x["available"]:
+            assert x["reason"] is None
+        else:
+            assert isinstance(x["reason"], str) and x["reason"].strip(), x  # a stated reason
+        if x["object_id"].startswith("bone."):  # SPEC 5.1: bones have no vertex array and no display post-process
+            assert x["reason"] == {"physics": "legacy_no_vertex_array", "final": "no_display_postprocess"}[x["layer"]]
+
+    for track in m["rigid_tracks"]:
+        assert set(track) == {"object_id", "surface_id", "producer", "transforms"}
+    assert m["rigid_tracks"] == exp["rigid_tracks"]
+    assert all(len(x) == 16 for track in m["rigid_tracks"] for x in track["transforms"])
+
+    text = json.dumps(m, ensure_ascii=False)  # nothing tied to this machine or this opening
+    for form in (str(root), root.as_posix(), str(root).replace("\\", "\\\\")):
+        assert form not in text
+
+
+def lookup(m: dict, root: Path, obj: str, surface: str, layer: str, frame: int):
+    """The look-up of SPEC 5.1, done here by following the manifest: the surface must belong to the object, the
+    frame is found exactly in the timeline (never the nearest, never clamped), the array File must match the bytes
+    on disk, and the row is array[first_row + j]. None when the stream is not available."""
+    assert [s for s in m["surfaces"] if s["object_id"] == obj and s["surface_id"] == surface], (obj, surface)
+    hits = [x for x in m["streams"] if (x["object_id"], x["surface_id"], x["layer"]) == (obj, surface, layer)]
+    assert len(hits) == 1, hits
+    x = hits[0]
+    if not x["available"]:
+        return None
+    frames = m["timeline"]["absolute_frames"]
+    assert frames.count(frame) == 1
+    j = frames.index(frame)
+    data = (root / x["array"]["path"]).read_bytes()
+    assert len(data) == x["array"]["bytes"] and sha(data) == x["array"]["sha256"]
+    array = load(root, x["array"]["path"])
+    assert array.dtype == np.float64 and list(array.shape) == x["shape"]
+    return array[x["first_row"] + j]
+
+
+# --- the helpers themselves ---------------------------------------------------------------------------------
+
+
+def test_C02_archived_helpers_reproduce_the_constants_the_spec_pins_on_s1():
+    # SPEC section 8: S1's revision R, tissue fingerprint and canonical sample
+    assert revision(S1) == "dc84936c4a28aeb2c76ffa4cbe7c0f23178764043ecc2915a94000ba60b35c8b"
+    points, faces = read_obj(S1 / "tissue.obj")
+    assert (len(points), len(faces)) == (58, 112)
+    assert rest_fingerprint(points, faces) == "b2a2dfd932a121cd1f3c0a3a4c65e2ae16dfe9f97e63db58b0f8b5b2ab96e680"
+    sample = canonical(json.loads('{"z":"\\u5507","a":[1.0,-0.0,1e-7]}'))
+    assert sample.hex() == "7b2261223a5b312e302c2d302e302c31652d30375d2c227a223a22e59487227d"
+    assert file_entry(S1, "tissue_tet.json")["format"] == "asrp-tetmesh/1"
+    assert file_entry(S1, "tissue_tet.json")["sha256"] == "3f44da1fa34bbf8549f0305c2860d62c32ed2b47ca99acff2a5c80c2a9f38600"
+    assert file_entry(S1, "scene.json")["format"] == "asrp-scene/1"
+
+
+# --- the manifest of a complete run -------------------------------------------------------------------------
+
+
+def test_C02_a_real_two_layer_run_gives_the_archived_manifest_and_writes_nothing(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    before = tree(tmp_path)
+    first = inspect(root, cwd=tmp_path / "work")
+    m = succeeded(first)
+    check_run_manifest(m, root)
+    assert [x["available"] for x in m["streams"]] == [True, True, False, False, False, False]
+    assert [s["object_id"] for s in m["surfaces"]] == [TISSUE, "bone.skull", "bone.plate"]
+    # the two bones share their OBJ bytes; they stay two objects told apart by their ids
+    assert m["surfaces"][1]["reference_sha256"] == m["surfaces"][2]["reference_sha256"]
+    second = inspect(root, cwd=tmp_path / "work")
+    assert second.stdout == first.stdout  # the same object, the same bytes
+    after = tree(tmp_path)
+    assert after.pop("work") == "<dir>" and after == before  # no results.json, no store, no cache, anywhere
+
+
+def test_C02_a_known_point_is_read_back_by_object_surface_layer_and_absolute_frame(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    physics, final = load(root, "physics/display.npy"), load(root, "final/display.npy")
+    for frame in range(physics.shape[0]):
+        assert lookup(m, root, TISSUE, TISSUE_SURFACE, "physics", frame).tobytes() == physics[frame].tobytes()
+        assert lookup(m, root, TISSUE, TISSUE_SURFACE, "final", frame).tobytes() == final[frame].tobytes()
+    assert not np.array_equal(physics[FRAME], final[FRAME])  # the two layers really differ, so a swap would show
+
+
+def test_C02_the_controlled_run_reads_back_z_2_and_5_mm_and_keeps_the_obj_as_rest(two_layers, tmp_path):
+    root = controlled(two_layers, tmp_path / "run")
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    check_run_manifest(m, root)
+    assert lookup(m, root, TISSUE, TISSUE_SURFACE, "physics", FRAME)[ROW].tolist() == [1.0, 1.0, 2.0]
+    assert lookup(m, root, TISSUE, TISSUE_SURFACE, "final", FRAME)[ROW].tolist() == [1.0, 1.0, 5.0]
+    rest, faces = read_obj(root / "tissue.obj")
+    shown0 = lookup(m, root, TISSUE, TISSUE_SURFACE, "physics", 0)
+    assert shown0[ROW].tolist() == (np.array(rest[ROW]) + [0.0, 0.0, 0.5]).tolist() != rest[ROW]
+    # the rest surface is the archived OBJ, never the first displayed frame
+    tissue = m["surfaces"][0]
+    assert tissue["rest"] == file_entry(root, "tissue.obj")
+    assert tissue["reference_sha256"] == rest_fingerprint(rest, faces) != rest_fingerprint(shown0.tolist(), faces)
+    # the subject id follows provenance.json's bytes, which were resealed
+    assert m["subject"]["id"] == "legacy-run." + sha((root / "provenance.json").read_bytes())
+    assert m["subject"]["id"] != "legacy-run." + sha((two_layers / "provenance.json").read_bytes())
+    assert tree(root) == before
+
+
+def test_C02_moving_the_run_folder_keeps_the_manifest_and_its_digest(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    first = inspect(root, cwd=tmp_path / "work")
+    m = succeeded(first)
+    h = sha(canonical(m))  # SPEC section 2: a folder is checked by the H of its virtual manifest, C-encoded
+    moved = tmp_path / "moved 运行" / "elsewhere"
+    moved.parent.mkdir()
+    shutil.move(str(root), str(moved))
+    again = inspect(moved, cwd=tmp_path / "work")
+    assert succeeded(again) == m and again.stdout == first.stdout
+    check_run_manifest(m, moved)
+    # the archived run id stays the recorded one, not the folder's new name
+    assert m["subject"]["recorded_run_id"] == two_layers.name != moved.name
+    assert succeeded(inspect(moved, "--expect-sha256", h, cwd=tmp_path / "work")) == m
+    wrong = "0" * 64
+    before = tree(moved)
+    err = refused(inspect(moved, "--expect-sha256", wrong, cwd=tmp_path / "work"), "digest_mismatch")
+    assert err["expected"] == wrong and err["actual"] == h
+    assert tree(moved) == before
+
+
+def test_C02_a_run_without_a_landmark_layer_states_why_final_is_unavailable(physics_only, tmp_path):
+    root = copy_run(physics_only, tmp_path / "run")
+    assert read_json(root, "run_report.json")["landmark_layer"]["applied"] is False
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    check_run_manifest(m, root)
+    final = m["streams"][1]
+    assert (final["object_id"], final["layer"], final["available"]) == (TISSUE, "final", False)
+    assert not any("final" in f["path"] for f in m["evidence"])
+    # the final query fails explicitly; physics is never served in its place
+    assert lookup(m, root, TISSUE, TISSUE_SURFACE, "final", FRAME) is None
+    assert lookup(m, root, TISSUE, TISSUE_SURFACE, "physics", FRAME).tobytes() == \
+        load(root, "physics/display.npy")[FRAME].tobytes()
+    assert tree(root) == before
+
+
+def test_C02_a_complete_run_whose_checks_failed_still_plays_and_says_so(failed_check, tmp_path):
+    root = copy_run(failed_check, tmp_path / "run")
+    report = read_json(root, "run_report.json")
+    assert report["status"] == "complete" and report["passed"] is False  # the fixture is what it claims
+    before = tree(root)
+    m = succeeded(inspect(root, cwd=tmp_path / "work"))
+    check_run_manifest(m, root)
+    assert m["status"]["execution"] == "complete" and m["status"]["plausibility_passed"] is False
+    assert m["streams"][0]["available"] is True
+    assert m["subject"]["continuable"] is False
+    assert tree(root) == before
+
+
+def test_C02_a_failed_run_publishes_nothing(failed_run, tmp_path):
+    root = copy_run(failed_run, tmp_path / "run")
+    assert read_json(root, "provenance.json")["status"] == "failed"
+    before = tree(tmp_path)
+    proc = inspect(root, cwd=tmp_path / "work")
+    refused(proc, ERROR_CODES - {"usage"}, where=("provenance.json", "run_report.json"))
+    assert "legacy-run." not in proc.stderr
+    after = tree(tmp_path)
+    after.pop("work", None)
+    assert after == before
+
+
+# --- refusals: a record says a file exists, the file is missing, changed or contradicts another record --------
+
+
+def test_C02_one_changed_byte_names_the_file_and_both_digests(two_layers, tmp_path):
+    root = copy_run(two_layers, tmp_path / "run")
+    recorded = read_json(root, "provenance.json")["outputs"]["final/display.npy"]["sha256"]
+    raw = bytearray((root / "final/display.npy").read_bytes())
+    raw[-1] ^= 0x01  # the last byte of the last float64: same length, still a valid array
+    (root / "final/display.npy").write_bytes(bytes(raw))
+    actual = sha(bytes(raw))
+    before = tree(root)
+    err = refused(inspect(root, cwd=tmp_path / "work"), "digest_mismatch", "final/display.npy")
+    assert recorded in json.dumps(err["expected"]) and actual in json.dumps(err["actual"]), err
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled", "running"])
+def test_C02_a_run_recorded_as_not_complete_publishes_nothing(two_layers, tmp_path, status):
+    # SPEC 5: failed, cancelled and running runs never publish results, even if result files are still there
+    root = copy_run(two_layers, tmp_path / "run")
+    edit_json(root, "provenance.json", lambda d: d.update(status=status))
+    before = tree(root)
+    proc = inspect(root, cwd=tmp_path / "work")
+    refused(proc, ERROR_CODES - {"usage"}, "provenance.json")
+    assert "legacy-run." not in proc.stderr and "legacy_bundle" not in proc.stderr
+    assert tree(root) == before
+
+
+# --- revision 1 of ticket 006 (the coordinator's REVISION_006 rulings 1 to 11) -----------------------------
+# Built as the reviewer built them: a real run folder, exactly one thing changed, the affected provenance digests
+# resealed with hashlib so the digest check is not what refuses it, then the real command.
+
+
+def _skin(root: Path, change) -> bytes:
+    skin = read_json(root, "skin_mm.json")
+    change(skin)
+    return json.dumps(skin).encode("utf-8")
+
+
+# --- breakages the verifier made one at a time that the tests above did not catch ------------------------------
+
+
+# --- revision 2: three defects found on real runs in the reviewer's second round ---------------------------
+
+
+# --- revision 3 of ticket 006 (REVISION_006r3_007r1, rulings A to F) ----------------------------------------------
+# Built as before: a real run folder, one thing changed, resealed where needed, then the real command.
+

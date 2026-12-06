@@ -1,0 +1,93 @@
+"""Which tests are too heavy for the everyday run, what each of them guards, and what belongs to the prototype panel.
+
+This is the one place (docs/08-engineering-standards.md, section 5). tests/conftest.py skips what is listed here in
+a plain run; tools/verify.py brings a heavy test into the merge level when a path it guards changed, runs all of
+HEAVY at the release level, and runs PANEL only at the panel level.
+
+The rule for HEAVY: the everyday run starts no solver and no Blender, and reads none of the lab's large files.
+A key is a test file, or one function of it (`tests/test_x.py::test_name`); the value is the path prefixes it guards.
+Times are what each took on the development machine on 2026-12-02, to show why it is here.
+"""
+
+CLI = ("src/asrp_core/cli.py", "src/asrp_core/cli_common.py")
+DOCTOR = ("src/asrp_core/doctor.py",)
+# Everything the solver tests exercise through the normal run entry.
+SOLVE = ("src/asrp_core/generate.py", "src/asrp_core/simulate.py", "src/asrp_core/febio.py", "src/asrp_core/run.py",
+         "src/asrp_core/embed.py", "src/asrp_core/plausibility.py", "src/asrp_core/scene.py",
+         "src/asrp_core/trajectory.py", "src/asrp_core/tetmesh.py", "src/asrp_core/skinning.py",
+         "src/asrp_core/playback.py", "src/asrp_core/provenance.py", *CLI, *DOCTOR)
+# The lips asset and the code that imports it.
+ASSET = ("src/asrp_core/asset/", "data/lab_export/", "data/tetmesh/", "tools/build_tetmesh.py")
+COMPARE = ("src/asrp_core/compare.py", "src/asrp_core/ziva_compare.py", "src/asrp_core/ziva_export.py")
+STORE = ("src/asrp_core/revision_store.py", "src/asrp_core/v1_revision.py")
+SCENE_CLI = (*CLI, *STORE, "src/asrp_core/scene_cli.py")
+# The T-45 modules and everything they import from the core, plus the test helpers that build their inputs.
+T45 = (*SCENE_CLI, "src/asrp_core/scene_v2.py", "src/asrp_core/ziva_bundle.py", "src/asrp_core/scene_migration.py",
+       "src/asrp_core/edge_provenance.py", "src/asrp_core/scene_view.py", "src/asrp_core/scene_edit.py",
+       "src/asrp_core/scene.py", "src/asrp_core/skinning.py", "src/asrp_core/tetmesh.py", "src/asrp_core/asset/",
+       "tests/t45_bundle.py", "tests/c02_support.py")
+RESULTS_CLI = (*CLI, *STORE, "src/asrp_core/results", "src/asrp_core/scene_view.py")
+
+HEAVY = {
+    # Real solver runs.
+    "tests/test_baseline.py": (*SOLVE, *ASSET, "tools/baseline.py"),         # 112 s; the sealed lips baselines C01
+    "tests/test_generate.py": (*SOLVE, "src/asrp_core/asset/"),               # 35 s
+    "tests/test_run.py": SOLVE,                                               # 25 s
+    "tests/test_simulate.py": SOLVE,                                          # 15 s
+    "tests/test_febio.py": ("src/asrp_core/febio.py", *DOCTOR),                # 12 s
+    "tests/test_s3_attachment.py": ("src/asrp_core/generate.py", "src/asrp_core/febio.py", *DOCTOR),  # 7 s
+    "tests/test_prototype.py": (*ASSET, *SOLVE),                              # two fine-mesh lip runs; needs ASRP_SLOW=1
+    # The one test of test_head.py that runs FEBio; the rest of that file stays in the everyday run.
+    "tests/test_head.py::test_a_moving_skull_with_hard_tissue_passes_b_and_b2_and_a_wrong_expected_transform_fails_b":
+        SOLVE,
+    # The saved lip mesh and the lab's files, which change rarely.
+    "tests/test_tetmesh.py": ("src/asrp_core/tetmesh.py", "data/tetmesh/", "tools/build_tetmesh.py"),  # 43 s
+    "tests/test_tetmesh_lattice.py": ("src/asrp_core/tetmesh.py", "src/asrp_core/asset/", "data/tetmesh/"),  # 8 s
+    "tests/test_asset.py": (*ASSET, "src/asrp_core/scene.py", "src/asrp_core/tetmesh.py", "src/asrp_core/generate.py",
+                            "src/asrp_core/skinning.py", "src/asrp_core/cli.py"),  # 20 s
+    "tests/test_lab_facts.py": (*ASSET, "docs/", "src/asrp_core/final_shape.py", "src/asrp_core/trajectory.py",
+                                "src/asrp_core/febio.py", "src/asrp_core/plausibility.py", "src/asrp_core/cli.py",
+                                "tools/local_paths.py"),                      # 76 s
+    "tests/test_lab_motion.py": (*SOLVE, "src/asrp_core/asset/"),             # 6 s
+    "tests/test_t42_convert_motion.py": ("src/asrp_core/trajectory.py", "src/asrp_core/cli.py",
+                                         "src/asrp_core/asset/"),             # 8 s
+    "tests/test_compare_command.py": (*COMPARE, *SOLVE, "src/asrp_core/asset/"),  # 30 s
+    "tests/test_t42_compare.py": (*COMPARE, *SOLVE),                          # 16 s
+    "tests/test_render_prototype.py": ("tools/render_prototype.py",),         # 3 s, starts Blender
+    # What is kept of the ticket tests of card T-44: the contract of each command, not its corner cases.
+    "tests/test_c02_import.py": SCENE_CLI,
+    "tests/test_c02_scene_view.py": (*SCENE_CLI, "src/asrp_core/scene_view.py"),
+    "tests/test_c02_scene_edit.py": (*SCENE_CLI, "src/asrp_core/scene_edit.py", "src/asrp_core/scene_view.py"),
+    "tests/test_c02_bundle.py": (*RESULTS_CLI, "src/asrp_core/playback.py"),
+    "tests/test_c02_archived_run.py": (*RESULTS_CLI, "src/asrp_core/legacy_results.py", "src/asrp_core/simulate.py",
+                                       "src/asrp_core/playback.py"),
+    "tests/test_c02_export_playback.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/export_playback.py",
+                                          "src/asrp_core/legacy_results.py"),
+    "tests/test_c02_run_revision.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/run_revision.py", "src/asrp_core/jobs.py",
+                                       "src/asrp_core/legacy_results.py"),
+    "tests/test_c02_job_mailbox.py": (*RESULTS_CLI, *SOLVE, "src/asrp_core/jobs.py", "src/asrp_core/run_revision.py"),
+    # What is kept of card T-45: the contract of import-bundle, migrate-v1, v2 inspect and the edge query, the store
+    # lock, on synthetic bundles. About 65 s of subprocess starts in all, too much for the everyday level.
+    "tests/test_t45_import.py": T45,
+    "tests/test_t45_identity.py": T45,
+    "tests/test_t45_refusals.py": T45,
+    # T-45 on the real full-face capture and the lab's lips (data found through tools/local_paths.py; NOT VERIFIED without it).
+    "tests/test_t45_real.py": (*T45, "data/lab_export/", "tools/local_paths.py", "tools/ziva_machine_export.py"),  # 43 s
+    # The one add-on behaviour that guards against a silently wrong result: a cache is attached only to the mesh
+    # it was made for (rows, rest coordinates, polygons, ids). In headless Blender.
+    # It drives `asrp results inspect`, `results export-playback` and `scene inspect`, so it guards them too.
+    "tests/test_c02_attach.py": (*RESULTS_CLI, "blender_addon/", "src/asrp_core/export_playback.py",
+                                 "src/asrp_core/playback.py"),
+}
+
+# Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and
+# through `tools/verify.py --level panel`, and in no other level.
+PANEL = (
+    "tests/test_t42_panel.py",
+    "tests/test_compare_blender.py",
+)
+PANEL_SCRIPTS = ("tools/check_panel.py",)
+
+# A change under one of these brings the Blender smoke (manifest, add-on round trip, playback) into the merge level.
+BRIDGE = ("blender_addon/", "src/asrp_core/playback.py", "src/asrp_core/export_playback.py",
+          "tools/check_blender_addon.py", "tools/check_playback.py")

@@ -1,12 +1,12 @@
 """The three-step flow of the panel: Open asset, pick a motion, Run, and the result plays on the same five objects.
 
 Still no computation (ADR-03): the asset is made by `asrp import-asset`, the list of motions by `asrp list-motions`,
-the result by `asrp run`. This module reads the files those commands wrote and puts them on Blender objects:
-- Open asset: builds one mesh object per mesh of the imported scene (the soft tissue and the bones), from the OBJ
-  files in the scene folder (mm, Z up: the same numbers the solver reads);
-- a finished run: the lips object gets a Mesh Cache modifier on the run's point cache (the layer asked for), each bone
-  object gets one keyframe per frame from the run folder's trajectory.json (the transform of the driver it follows,
-  as written in the file, nothing derived); the timeline gets the motion's frame count and fps.
+the result by `asrp run`. This module never opens a scene file: it asks the core for the scene view and the results manifest
+and puts what comes back on Blender objects:
+- Open asset: builds one mesh object per surface of the scene view (the soft tissue and the bones; mm, Z up: the same numbers
+  the solver reads), keyed by object id;
+- a finished run: the lips object gets a Mesh Cache modifier on the exported cache of the layer asked for, each bone object
+  keys from the results' rigid tracks; the timeline gets the result's frames and fps. Both go through `cache_binding.attach`.
 Objects keep their identity: a second run replaces the modifier and the keyframes, never the objects.
 """
 
@@ -19,6 +19,7 @@ from pathlib import Path
 import bpy
 from mathutils import Matrix, Vector
 
+from . import edit_fields, previews, scene_view
 from .session import NO_PROJECT, core_command, core_project
 
 MM_TO_BLENDER = 0.001  # the meshes stay in mm; only the objects' scale shows them in metres
@@ -28,7 +29,6 @@ LANDMARK_RADIUS_MM = 0.8  # each landmark is a small octahedron of this radius (
 HIGHLIGHT_ATTR = "ASRP highlight"  # the colour attribute an attachment row puts on the lips
 HIGHLIGHT_ON = (1.0, 0.85, 0.0, 1.0)
 HIGHLIGHT_OFF = (0.55, 0.55, 0.55, 1.0)
-SOURCE_PHRASE = {"lab_setting": "measured in Ziva", "ours": "our value", "ziva_default": "Ziva default"}
 ROLE_KEY = "asrp_role"  # custom property on each of the five objects
 LAYER_WORDS = {"physics": "Physics only", "final": "Final shape"}
 TET_FILES = {"coarse": "lips_lattice.json", "fine": "lips.json"}  # data/tetmesh/ of the project
@@ -108,10 +108,8 @@ def scenes_folder() -> Path:
 
 
 def run_core_quiet(*args: str, timeout: float = 120) -> subprocess.CompletedProcess:
-    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-    return subprocess.run(core_command(*args), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, env=env, stdin=subprocess.DEVNULL, **kw)
+    return scene_view.run_tree(core_command(*args), timeout, env)  # a timeout stops the whole tree, not only `uv`
 
 
 def last_error(proc: subprocess.CompletedProcess) -> str:
@@ -176,49 +174,6 @@ def picked_motion(scene):
 # --- the five objects ----------------------------------------------------------------------------------------------------
 
 
-def read_obj(path: Path) -> tuple[list, list]:
-    """Vertices and faces of an OBJ as the solver reads it (asrp_core.asset.coords.read_obj): 0-based vertex lists,
-    no texture or normal indices, file order."""
-    vertices, faces = [], []
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            if line.startswith("v "):
-                vertices.append([float(c) for c in line.split()[1:4]])
-            elif line.startswith("f "):
-                faces.append([int(c.split("/")[0]) - 1 for c in line.split()[1:]])
-    return vertices, faces
-
-
-def read_scene_json(scene_json: Path) -> dict:
-    try:
-        data = json.loads(Path(scene_json).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Cannot read {scene_json}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ValueError(f"{scene_json} is not a scene description")
-    return data
-
-
-def asset_meshes(data: dict) -> list[tuple[str, str, str]]:
-    """(role, mesh file relative to the scene folder, kind) for every mesh of the scene: its soft tissues, then its bones."""
-    out = [(t["name"], t["mesh"]["path"], "tissue") for t in data.get("soft_tissues", [])]
-    out += [(b["name"], b["mesh"]["path"], "bone") for b in data.get("bones", [])]
-    return out
-
-
-def material_line(data: dict) -> str:
-    """"Material: 12 kPa, 0.4 (measured in Ziva)", read from the imported scene.json, not written here."""
-    tissues = data.get("soft_tissues") or [{}]
-    params = (tissues[0].get("material") or {}) if isinstance(tissues[0], dict) else {}
-    try:
-        e, nu = params["E_mpa"], params["nu"]
-        kpa = float(e["value"]) * 1000.0
-        where = {"lab_setting": "measured in Ziva", "ours": "our own values", "ziva_default": "Ziva's defaults"}.get(e.get("source"), "source not stated")
-        return f"Material: {kpa:g} kPa, {float(nu['value']):g} ({where})"
-    except (KeyError, TypeError, ValueError):
-        return "Material: not readable from the scene file"
-
-
 def relative_to_project(folder) -> str:
     """A folder as a path relative to the project folder, with forward slashes ("runs/_asset/<stamp>"); the whole path when
     the folder is not inside the project."""
@@ -228,14 +183,6 @@ def relative_to_project(folder) -> str:
         return folder.resolve().relative_to(project.resolve()).as_posix() if project is not None else folder.as_posix()
     except ValueError:
         return folder.as_posix()
-
-
-def units_line(data: dict) -> str:
-    """"Units: mm (1 scene unit = 0.962 mm)", read from scene.json."""
-    try:
-        return f"Units: mm (1 scene unit = {float(data['units']['mm_per_scene_unit']['value']):g} mm)"
-    except (KeyError, TypeError, ValueError):
-        return "Units: not readable from the scene file"
 
 
 def report_lines(report_path: Path) -> list[str]:
@@ -254,10 +201,6 @@ def report_lines(report_path: Path) -> list[str]:
         return ["The import report could not be read"]
 
 
-def source_phrase(source) -> str:
-    return SOURCE_PHRASE.get(source, "source not stated")
-
-
 def read_tet_summary(path: Path) -> tuple:
     """(number of tets, kind) of a tet mesh file; the kind is its "kind" field, "fine" when it has none."""
     try:
@@ -268,68 +211,16 @@ def read_tet_summary(path: Path) -> tuple:
         return None, "unreadable"
 
 
-def setup_rows(scene_json: Path, data: dict) -> dict:
-    """The Physics setup section, read from scene.json (and the tet mesh file it names): one entry per soft tissue, bone and
-    attachment, as the sentences the panel shows. The wording comes from the scene's own fields, not from names."""
-    base = Path(scene_json).parent
-    attachments = data.get("attachments") or []
-    used = {a.get("from") for a in attachments} | {a.get("to") for a in attachments}
-    tissues, bones, atts = [], [], []
-    for t in data.get("soft_tissues", []):
-        tets, kind = read_tet_summary(base / t["tet_mesh"]["path"])
-        m = t["material"]
-        e, nu, rho = m["E_mpa"], m["nu"], m["density_t_per_mm3"]
-        numbers = [f"{float(e['value']) * 1000:g} kPa", f"nu {float(nu['value']):g}", f"{float(rho['value']) * 1e12:g} kg/m3"]
-        sources = [p.get("source") for p in (e, nu, rho)]
-        if len(set(sources)) == 1:
-            material = f"{', '.join(numbers)} ({source_phrase(sources[0])})"
-        else:
-            material = ", ".join(f"{n} ({source_phrase(x)})" for n, x in zip(numbers, sources))
-        tissues.append({"name": t["name"], "line": f"{t['name']}: {'?' if tets is None else tets} tets, {kind} mesh",
-                        "material": f"{m.get('model', 'material')}: {material}"})
-    for b in data.get("bones", []):
-        does = "fixed" if b.get("motion") == "fixed" else f"follows {b.get('driver')}"
-        if b["name"] not in used:
-            does = f"display only ({does})"  # no attachment of the scene touches it
-        bones.append({"name": b["name"], "line": f"{b['name']}: {does}"})
-    pairs: dict = {}
-    for a in attachments:
-        pairs.setdefault((a.get("from"), a.get("to")), []).append(a["name"].split("_"))
-    for a in attachments:
-        n = len(a.get("weights") or [])
-        if a.get("kind") == "hard":
-            how = "hard"
-        else:
-            k = a.get("stiffness") or {}
-            # the per-volume stiffness of a "lab_setting" spring is Ziva's, the area rule that turns it into N/mm is ours
-            phrase = "Ziva's stiffness, our area rule" if k.get("source") == "lab_setting" else source_phrase(k.get("source"))
-            how = f"{a.get('kind')} {float(k['value']):g} N/mm ({phrase})" if k.get("value") is not None else str(a.get("kind"))
-        # two attachments between the same objects are told apart by the words of their own names that differ (left / right)
-        same = pairs[(a.get("from"), a.get("to"))]
-        common = set.intersection(*[set(x) for x in same])
-        who = " ".join(w for w in a["name"].split("_") if w not in common) if len(same) > 1 else ""
-        atts.append({"name": a["name"], "line": f"{a['from']} to {a['to']}{f' ({who})' if who else ''}: {n} vertices, {how}"})
-    return {"tissues": tissues, "bones": bones, "attachments": atts}
-
-
-def make_setup(data_path: Path, data: dict) -> str:
-    try:
-        return json.dumps(setup_rows(data_path, data))
-    except (KeyError, TypeError, ValueError) as exc:
-        return json.dumps({"error": f"The physics setup could not be read from scene.json ({type(exc).__name__}: {exc})"})
-
-
-def create_landmarks(context, data: dict):
-    """One small octahedron per lip landmark, centred on its rest position (mm, from scene.json: nothing is computed here), in
-    one object with the same scale as the five. None when the scene has no landmarks."""
-    pts = (data.get("landmarks") or {}).get("rest_positions_mm") or []
-    if not pts:
+def create_landmarks(context, points: list):
+    """One small octahedron per lip landmark, centred on its rest position (mm, from the scene view: nothing is computed here),
+    in one object with the same scale as the five. None when the scene has no landmarks."""
+    if not points:
         return None
     r = LANDMARK_RADIUS_MM
     corners = ((r, 0, 0), (-r, 0, 0), (0, r, 0), (0, -r, 0), (0, 0, r), (0, 0, -r))
     faces = ((0, 2, 4), (2, 1, 4), (1, 3, 4), (3, 0, 4), (2, 0, 5), (1, 2, 5), (3, 1, 5), (0, 3, 5))
     vertices, polygons = [], []
-    for x, y, z in pts:
+    for x, y, z in points:
         base = len(vertices)
         vertices += [(x + cx, y + cy, z + cz) for cx, cy, cz in corners]
         polygons += [tuple(base + i for i in f) for f in faces]
@@ -352,7 +243,7 @@ def sync_landmarks(scene) -> None:
     obj = scene.asrp_asset_landmarks
     if not is_live(obj):
         return
-    hidden = (not scene.asrp_show_landmarks) or bool(scene.asrp_asset_run)
+    hidden = (not scene.asrp_show_landmarks) or bool(scene.asrp_asset_run) or bool(scene.asrp_attached)
     obj.hide_viewport = obj.hide_render = hidden
 
 
@@ -365,11 +256,13 @@ def remove_landmarks(scene) -> None:
 
 def files_problem(scene) -> str | None:
     """A plain sentence when the scene folder or the run folder this .blend points to is gone, else None."""
-    sc, run = scene.asrp_asset_scene, scene.asrp_asset_run
+    from . import loading
+
+    sc, run = scene.asrp_asset_scene, loading.selected_run(scene)
     if sc and not Path(sc).is_file():
         return f"The scene files of this asset are gone ({Path(sc).parent}). Press Open asset again."
-    if run and not (Path(run) / "playback.json").is_file():
-        return f"The files of the last result are gone ({run}). Run the motion again, or press Open asset again."
+    if run is not None and not run[0].is_dir():
+        return f"The files of the last result are gone ({run[0]}). Run the motion again, or press Open asset again."
     return None
 
 
@@ -393,14 +286,6 @@ def select_part(context, obj) -> None:
             other.select_set(False)
     obj.select_set(True)
     context.view_layer.objects.active = obj
-
-
-def attachment_entry(scene, name: str) -> dict:
-    data = read_scene_json(Path(scene.asrp_asset_scene))
-    entry = next((a for a in data.get("attachments", []) if a.get("name") == name), None)
-    if entry is None:
-        raise ValueError(f"The scene has no attachment {name!r}")
-    return entry
 
 
 def show_vertex_colours(context) -> None:
@@ -441,6 +326,7 @@ def drop_colour_attribute(mesh, name: str) -> None:
 
 HIGHLIGHT_NAME = "ASRP highlight points"
 HIGHLIGHT_ROLE = "highlight_points"
+HIGHLIGHT_SOURCE_KEY = "asrp_highlight_source"  # custom property of the highlight object: the id of the object it was made on
 HIGHLIGHT_RADIUS_MM = 0.9
 CACHE_PROPS = ("cache_format", "filepath", "deform_mode", "time_mode", "play_mode", "frame_start", "frame_scale", "forward_axis", "up_axis")
 
@@ -468,14 +354,24 @@ def highlight_tree(material):
 
 
 def follow_lips(scene) -> None:
-    """The highlight points use the same point cache as the lips, so they sit on the same vertices while a result plays."""
+    """The highlight points use the same point cache as the surface they were made on, so they sit on the same vertices while a
+    result plays. That surface is the one object of this Scene marked with the object id the highlight remembers (not an object
+    found by its name, its place in a list or its number of vertices); with none or two such objects the points stay at rest.
+    Only a cache that went through the attach check is followed (spec section 6 step 4): `loading.verified_playing` proves, each
+    time, that the source plays the file of its attach and that the mesh under it is the one that was checked. Whatever cannot be
+    proven, for whatever reason, leaves the points at rest."""
+    from . import loading
+
     hobj = scene.asrp_highlight_object
     if not is_live(hobj):
         return
     for mod in [m for m in hobj.modifiers if m.type == "MESH_CACHE"]:
         hobj.modifiers.remove(mod)
-    lips = next((i.obj for i in scene.asrp_asset_objects if is_live(i.obj) and len(i.obj.data.vertices) == len(hobj.data.vertices)), None)
-    cache = next((m for m in lips.modifiers if m.type == "MESH_CACHE"), None) if lips is not None else None
+    try:
+        found = loading.verified_playing(scene, hobj.get(HIGHLIGHT_SOURCE_KEY) or "")
+        cache = found[1] if found is not None and len(found[0].data.vertices) == len(hobj.data.vertices) else None
+    except Exception:  # noqa: BLE001  fail closed: a mesh in edit mode, a deleted object, anything unforeseen: the points stay at rest
+        cache = None
     if cache is not None:
         mod = hobj.modifiers.new("ASRP result", "MESH_CACHE")
         for prop in CACHE_PROPS:
@@ -496,24 +392,49 @@ def clear_highlight(context) -> None:
     scene.asrp_highlight = ""
 
 
-def highlight_attachment(context, name: str) -> int:
-    """Show the vertices of an attachment as points in front of the lips (the attached vertices are on the bone side, behind the
-    surface). The lips' own display is not touched, a result on the asset is not disturbed. Returns the number of points."""
+def open_binding(scene) -> dict:
+    """What the scene remembers of the revision it was opened from (store, revision, the marks of each object, each attachment's
+    rows). ValueError when no scene was opened through the scene view (an old .blend): it is opened again, not patched."""
+    try:
+        rows = json.loads(scene.asrp_asset_setup or "{}")
+    except ValueError:
+        rows = None
+    binding = rows.get("binding") if isinstance(rows, dict) else None
+    if not isinstance(binding, dict):
+        if any(True for _ in scene.asrp_asset_objects):
+            raise ValueError("This scene was opened by an older version and its objects carry no marks. Press Open asset again.")
+        raise ValueError("No scene is open. Press Open asset first.")
+    return binding
+
+
+def part_object(scene, object_id: str):
+    """The one object of this Blender Scene that is `object_id` of the open scene (found by its marks), else ValueError."""
+    return scene_view.verified_instance(scene, object_id, open_binding(scene))
+
+
+def highlight_attachment(context, attachment_id: str) -> int:
+    """Show the vertices of an attachment as points in front of the surface it starts on (the attached vertices are on the bone
+    side, behind the surface): exactly the rows of the source surface whose weight is above zero, found by the attachment's id
+    and the object marks. The surface's own display is not touched, a result on it is not disturbed. Everything is checked
+    before the highlight that is on screen is replaced. Returns the number of points."""
     scene = context.scene
-    entry = attachment_entry(scene, name)
-    obj = asset_objects(scene).get(entry["from"])
-    if obj is None:
-        raise ValueError(f"The attachment starts on {entry['from']!r}, which is not an object of the asset")
-    clear_highlight(context)
-    vertices = {int(w[0]) for w in entry.get("weights", [])}
+    binding = open_binding(scene)
+    edge = (binding.get("attachments") or {}).get(attachment_id)
+    if edge is None:
+        raise ValueError(f"The open scene has no attachment {attachment_id!r}")
+    obj = scene_view.verified_instance(scene, edge["source_object_id"], binding)
+    vertices = set(edge["rows"])
     if not vertices or max(vertices) >= len(obj.data.vertices):
-        raise ValueError(f"The attachment {name!r} has no vertices on the {entry['from']} object. Press Open asset again.")
-    mesh = obj.data.copy()  # same vertices in the same order, so the lips' point cache fits it
+        raise ValueError(f"The attachment {attachment_id!r} has no rows on {edge['source_object_id']}. Press Open asset again.")
+    clear_highlight(context)
+    mesh = obj.data.copy()  # same vertices in the same order, so the surface's point cache fits it
+    scene_view.strip_marks(mesh)  # the copy is not an instance of the object
     mesh.name = HIGHLIGHT_NAME
     flags = [i in vertices for i in range(len(mesh.vertices))]
     mesh.attributes.new(HIGHLIGHT_ATTR, "BOOLEAN", "POINT").data.foreach_set("value", flags)
     hobj = bpy.data.objects.new(HIGHLIGHT_NAME, mesh)
     hobj[ROLE_KEY] = HIGHLIGHT_ROLE
+    hobj[HIGHLIGHT_SOURCE_KEY] = edge["source_object_id"]
     hobj.scale = obj.scale
     hobj.hide_select = True
     hobj.show_in_front = True  # seen through the lips
@@ -523,7 +444,7 @@ def highlight_attachment(context, name: str) -> int:
     gn = hobj.modifiers.new(HIGHLIGHT_NAME, "NODES")
     gn.node_group = highlight_tree(mat)
     scene.asrp_highlight_object = hobj
-    scene.asrp_highlight = name
+    scene.asrp_highlight = attachment_id
     follow_lips(scene)
     return len(vertices)
 
@@ -546,27 +467,28 @@ def material(kind: str):
     return mat
 
 
-def create_objects(context, scene_json: Path) -> dict:
-    """One mesh object per mesh of the scene, in the collection of the context; returns {role: object}."""
-    scene_json = Path(scene_json)
-    data = read_scene_json(scene_json)
-    made: dict = {}
+class Built(dict):
+    """{object id: object} of meshes made from one view, with the view and the store it came from (what `register_objects` binds)."""
+    view: dict
+    store: Path
+
+
+def create_objects(context, scene_json: Path) -> Built:
+    """One marked mesh object per surface of a v1 scene folder, in the collection of the context, as {object id: object}. The
+    folder is imported into the scene store and the meshes are built from the view the core prints, like Open asset's: nothing
+    here reads a scene file. `register_objects` takes the result."""
+    store = store_folder()
     try:
-        for role, rel, kind in asset_meshes(data):
-            vertices, faces = read_obj(scene_json.parent / rel)
-            mesh = bpy.data.meshes.new(f"{ASSET_PREFIX}{role}")
-            mesh.from_pydata(vertices, [], faces)  # keeps the vertex order the point cache relies on
-            mesh.materials.append(material(kind))
-            mesh.update()
-            obj = bpy.data.objects.new(f"{ASSET_PREFIX}{role}", mesh)
-            obj[ROLE_KEY] = role
-            context.collection.objects.link(obj)
-            obj.scale = (MM_TO_BLENDER,) * 3
-            made[role] = obj
-    except Exception:
-        remove_objects(list(made.values()))
-        raise
-    return made
+        done = scene_view.import_v1(str(Path(scene_json).parent), str(store))
+        view = scene_view.inspect(str(store), done["revision"], done["store_id"])
+    except scene_view.CoreError as exc:
+        raise ValueError(f"The scene folder could not be put into the scene store ({exc.code or 'error'})") from exc
+    made, dots = build_objects(context, view)
+    if dots is not None:
+        remove_objects([dots])  # the dots belong to Open asset's own objects
+    built = Built(made)
+    built.view, built.store = view, store
+    return built
 
 
 def remove_objects(objects) -> None:
@@ -577,18 +499,52 @@ def remove_objects(objects) -> None:
             bpy.data.meshes.remove(mesh)
 
 
-def register_objects(scene, made: dict, scene_json: Path) -> None:
+def read_view(view: dict) -> dict:
+    """Everything `bind_view` writes, read from the view before anything of the Scene is changed: the Physics setup rows with the
+    binding, the lines of the Asset section and the edit fields. ValueError when the view is not what the core promises."""
+    try:
+        return {"rows": scene_view.setup_rows(view), "material": scene_view.material_line(view), "units": scene_view.units_line(view),
+                "fields": edit_fields.read(view)}
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+        raise ValueError(f"The scene view cannot be read: {type(exc).__name__}: {exc}") from exc
+
+
+def bind_view(scene, view: dict, store, read: dict | None = None) -> None:
+    """The one place that binds a verified view to a Blender Scene: the Physics setup rows with the binding, the lines of the
+    Asset section, the store it came from (in memory only) and the edit fields. The view is read first (`read_view`, or what the
+    caller already read before it changed anything else): a view that cannot be read raises ValueError and nothing is written."""
+    read = read or read_view(view)
+    scene.asrp_asset_material, scene.asrp_asset_units = read["material"], read["units"]
+    scene.asrp_asset_setup = json.dumps(read["rows"])
+    edit_fields.make(scene, read["fields"])
+    set_open_store(scene, store)
+
+
+def set_open_store(scene, store) -> None:
+    """Remember (in memory only) the store folder of a Scene whose view is bound."""
+    _OPEN_STORES[scene.session_uid] = os.path.abspath(store)
+
+
+def register_objects(scene, made: dict, scene_json: Path | None) -> None:
+    """The objects Open made are the scene's asset, keyed by object id; meshes from `create_objects` also bind their view."""
     scene.asrp_asset_objects.clear()
-    for role, obj in made.items():
+    for oid, obj in made.items():
         item = scene.asrp_asset_objects.add()
-        item.role, item.obj = role, obj
-    scene.asrp_asset_scene = str(scene_json)
+        item.role, item.obj = oid, obj
+    scene.asrp_asset_scene = str(scene_json) if scene_json else ""  # none for a scene opened from a store: nothing to Run yet
     scene.asrp_asset_run = ""
     scene.asrp_asset_layer = ""
+    if getattr(made, "view", None) is not None:
+        bind_view(scene, made.view, made.store)
 
 
 def is_live(obj) -> bool:
     return obj is not None and len(obj.users_collection) > 0
+
+
+def in_scene(scene, obj) -> bool:
+    """The object is live and is in this Blender Scene: one that was moved into another Scene is that Scene's now."""
+    return is_live(obj) and scene in obj.users_scene
 
 
 def asset_objects(scene) -> dict:
@@ -622,40 +578,158 @@ def open_asset(context) -> dict:
         raise ValueError(f"The asset could not be imported: {last_error(proc)}")
     scene_json = out / "scene.json"
     motions = read_motions(export)
-    data = read_scene_json(scene_json)
-    made = create_objects(context, scene_json)
+    # The imported folder goes into the scene store and is opened from its view, like any other revision. scene.json stays
+    # on disk for the Run of the three steps (the run of a store revision comes with the Run tickets), and nothing here reads it.
+    store = store_folder()
     try:
-        landmarks = create_landmarks(context, data)
-    except Exception:
+        if os.path.lexists(store) and not store.is_dir():
+            raise scene_view.CoreError("a file is in the way", "io")
+        done = scene_view.import_v1(str(out), str(store))
+        view = scene_view.inspect(str(store), done["revision"], done["store_id"])
+    except scene_view.CoreError as exc:  # only the core's English code is shown: the text under it may be the system's own
+        raise ValueError(f"The asset could not be put into the scene store {store} ({exc.code or 'error'}). If that folder holds "
+                         "anything but a scene store, move it away; then press Open asset again. The scene is unchanged.") from exc
+    made = install_view(context, view, store, scene_json)
+    scene.asrp_asset_report = "\n".join(report_lines(out / "import_report.json"))
+    scene.asrp_asset_tet = choice
+    fill_motions(scene, motions)
+    return made
+
+
+def store_folder() -> Path:
+    """The scene store of Open asset: beside the scene folders it imports from the lab export."""
+    return runs_folder() / "_store"
+
+
+_OPEN_STORES: dict = {}  # scene.session_uid -> the store folder it was opened from. Memory only: no machine path goes into the .blend
+
+
+def open_store(scene) -> str:
+    """The store folder this Blender Scene was opened from, in this session. ValueError when it is not known (a .blend that was
+    loaded: Open asset or Open scene finds it again)."""
+    store = _OPEN_STORES.get(scene.session_uid)
+    if not store and scene.asrp_asset_scene and store_folder().is_dir():
+        store = str(store_folder())  # Open asset's own store (ruling 45) is found again by where it always is; the core checks its id
+    if not store:
+        raise ValueError("The scene store of this scene is not known in this session. Press Open asset again.")
+    return store
+
+
+def open_scene(context, store: str, revision: str = "", store_id: str = "", source: str = "") -> dict:
+    """Open a published revision of a scene store: `source` (a v1 scene folder) is imported first (`asrp scene import-v1`), then
+    the view of the revision is printed by the core (`asrp scene inspect`) and every mesh, the landmark dots and the Physics
+    setup are built from it. Replaces the objects of an earlier Open in this Blender Scene and leaves every other object alone.
+    Nothing of the scene is touched unless the whole view was read and built. Raises ValueError."""
+    if not store:
+        raise ValueError("Choose the scene store folder first")
+    if source:
+        done = scene_view.import_v1(source, store, store_id or None)
+        store_id, revision = done["store_id"], done["revision"]
+    elif not revision or not store_id:
+        raise ValueError("Opening a revision needs its revision and the id of its store, or a scene folder to import")
+    view = scene_view.inspect(store, revision, store_id)
+    return install_view(context, view, Path(store), None)
+
+
+def build_objects(context, view: dict) -> tuple[dict, object]:
+    """One mesh object per surface of the view (soft tissues, then bones; Open asset's `from_pydata` call, scale 0.001, marks and
+    row attribute written) and the landmark dots, as ({object id: object}, dots or None). Nothing is replaced yet: whatever went
+    wrong, whatever was built here is gone again, and ValueError says what in the view was not as the core promises."""
+    made: dict = {}
+    landmarks = None
+    mesh = None
+    try:
+        surfaces = {s["object_id"]: s for s in view["surfaces"]}
+        for item in view["objects"]:
+            if item["role"] not in ("tissue", "bone"):
+                continue  # an anchor has no surface and no mesh
+            key = item["id"]
+            if key in made:
+                raise ValueError(f"two objects are called {key!r}")
+            surface = surfaces[item["id"]]
+            vertices, faces = scene_view.checked_surface(surface)
+            name = f"{ASSET_PREFIX}{item['display_name']}"
+            mesh = bpy.data.meshes.new(name)
+            mesh.from_pydata(vertices, [], faces)  # keeps the vertex order, the first corner and the winding of every face
+            scene_view.mark_mesh(mesh, view, surface)
+            mesh.materials.append(material(item["role"]))
+            obj = bpy.data.objects.new(name, mesh)
+            mesh = None
+            obj[ROLE_KEY] = key
+            context.collection.objects.link(obj)
+            obj.scale = (MM_TO_BLENDER,) * 3
+            made[key] = obj
+        groups = view["landmark_groups"]
+        landmarks = create_landmarks(context, groups[0]["rest_positions_mm"]) if groups else None
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
         remove_objects(list(made.values()))
+        if mesh is not None:
+            bpy.data.meshes.remove(mesh)
+        raise ValueError(f"The scene view cannot be drawn: {type(exc).__name__}: {exc}") from exc
+    return made, landmarks
+
+
+def shared_elsewhere(scene, objects, meshes: bool = False) -> list:
+    """The one guard of Open and of an edit: the objects (of this Blender Scene) that another Blender Scene also holds, as
+    "name (also in Scene, Scene)", sorted. With `meshes`, also an object whose mesh has another user (a linked duplicate), as
+    "name (its mesh is also used by other, in Scene)". Empty when nothing is shared."""
+    found = []
+    for o in objects:
+        others = sorted(s.name for s in o.users_scene if s != scene)
+        twins = [t for t in bpy.data.objects if t is not o and o.data is not None and t.data is o.data] if meshes else []
+        if others:
+            found.append(f"{o.name} (also in {', '.join(others)})")
+        elif twins:
+            where = sorted({s.name for t in twins for s in t.users_scene}) or ["no Scene"]
+            found.append(f"{o.name} (its mesh is also used by {', '.join(sorted(t.name for t in twins))}, in {', '.join(where)})")
+    return sorted(found)
+
+
+def install_view(context, view: dict, store, scene_json) -> dict:
+    """Build the view's objects, and only then replace the earlier Open of this Blender Scene by them."""
+    scene = context.scene
+    earlier = {}
+    for obj in [i.obj for i in scene.asrp_asset_objects if in_scene(scene, i.obj)] + previews.scene_meshes(scene) + (
+            [scene.asrp_asset_landmarks] if is_live(scene.asrp_asset_landmarks) else []):  # the earlier Open of this Scene
+        earlier[obj.session_uid] = obj
+    shared = shared_elsewhere(scene, earlier.values())
+    if shared:  # a Blender Scene made as a linked copy holds the very same objects: replacing them here would delete them there
+        raise ValueError(f"These objects of the earlier Open are also in another Blender Scene: {'; '.join(shared)}. "
+                         "Take them out of that Scene first. Nothing was changed.")
+    made, landmarks = build_objects(context, view)
+    try:
+        read = read_view(view)
+    except ValueError:
+        remove_objects(list(made.values()) + ([landmarks] if landmarks is not None else []))
         raise
     if scene.asrp_highlight:
         clear_highlight(context)
     # The result of the asset opened before goes with it: Ziva's lips, the difference colours (their handler and the
     # views' vertex-colour shading) and the cache would otherwise stay on screen until the next Run.
     clear_result(scene)
-    for item in list(scene.asrp_asset_objects):  # the objects of an asset opened before
-        if is_live(item.obj):
-            remove_objects([item.obj])
+    ours = {o.session_uid for o in made.values()}
+    stale = {}
+    for obj in [i.obj for i in scene.asrp_asset_objects if in_scene(scene, i.obj)] + previews.scene_meshes(scene):  # the earlier Open
+        if obj.session_uid not in ours:
+            stale[obj.session_uid] = obj
+    remove_objects(list(stale.values()))
     remove_landmarks(scene)
     # The new objects were made while the old ones still held the names, so Blender called them "ASRP jaw.001".
     # The old ones are gone now: give the new ones the plain names the user saw the first time.
-    for role, obj in made.items():
-        obj.name = f"{ASSET_PREFIX}{role}"
+    for obj, item in zip(made.values(), [o for o in view["objects"] if o["role"] in ("tissue", "bone")]):
+        obj.name = f"{ASSET_PREFIX}{item['display_name']}"
         obj.data.name = obj.name
     if landmarks is not None:
         landmarks.name = LANDMARKS_NAME
         landmarks.data.name = LANDMARKS_NAME
     register_objects(scene, made, scene_json)
     scene.asrp_asset_landmarks = landmarks
-    scene.asrp_asset_material = material_line(data)
-    scene.asrp_asset_units = units_line(data)
-    scene.asrp_asset_report = "\n".join(report_lines(out / "import_report.json"))
-    scene.asrp_asset_setup = make_setup(scene_json, data)
+    scene.asrp_asset_report = ""
+    bind_view(scene, view, store, read)
     scene.asrp_setup_check = ""
-    scene.asrp_asset_tet = choice
+    scene.asrp_asset_tet = ""
+    fill_motions(scene, [])  # the motions belong to an export folder: Open asset fills them
     sync_landmarks(scene)
-    fill_motions(scene, motions)
     for other in context.selected_objects:
         other.select_set(False)
     scene.asrp_asset_hidden = ", ".join(hide_what_encloses(context, made))
@@ -738,13 +812,18 @@ def clear_result(scene) -> None:
     the previous result does not stay on screen as if it were this run's."""
     for item in scene.asrp_asset_objects:
         obj = item.obj
-        if not is_live(obj):
+        if not in_scene(scene, obj):
             continue
         for mod in [m for m in obj.modifiers if m.name == "ASRP result"]:
             obj.modifiers.remove(mod)
         clear_motion(obj)
+    for obj in previews.scene_meshes(scene):  # the marks of an attached result go with it (ruling 46)
+        for key in (scene_view.MARK_SCOPE, "asrp_attached"):  # the order scope, and the record of what the attach checked
+            if key in obj.data:
+                del obj.data[key]
     scene.asrp_asset_run = ""
     scene.asrp_asset_layer = ""
+    scene.asrp_attached = scene.asrp_source_result = scene.asrp_source_open = ""  # an attached result goes with the scene it was on
     follow_lips(scene)
     from . import compare
 
@@ -752,9 +831,9 @@ def clear_result(scene) -> None:
     sync_landmarks(scene)
 
 
-def set_cache(obj, folder: Path, manifest: dict, cache_file: str) -> None:
-    """Put the point cache `cache_file` of the run folder on the object: the only place a cache is attached (the Load
-    result button, Run, the Results layer buttons and Ziva's lips all come here). It is checked first
+def set_cache(obj, folder: Path, manifest: dict, cache_file: str, first: float = 0.0) -> None:
+    """Put the point cache `cache_file` of a playback package on an object it made itself: the results the Advanced Run loads as new
+    objects, and Ziva's lips. Nothing of the open scene gets a cache here (that is `cache_binding.attach`'s). It is checked first
     (`check_point_cache`); a cache that is cut off or does not fit its manifest is refused and the object is left as it was."""
     from . import check_point_cache
 
@@ -769,53 +848,33 @@ def set_cache(obj, folder: Path, manifest: dict, cache_file: str) -> None:
     cache.deform_mode = "OVERWRITE"
     cache.time_mode = "FRAME"
     cache.play_mode = "SCENE"
-    cache.frame_start = 0.0  # scene frame 0 = solver frame 0
+    cache.frame_start = float(first)  # `first` = the scene frame of the package's first frame (0: scene frame 0 = solver frame 0)
     cache.frame_scale = 1.0
     cache.forward_axis = "POS_Y"  # solver and Blender are both Z-up
     cache.up_axis = "POS_Z"
-
-
-def default_layer(manifest: dict) -> str:
-    """Final shape when the run produced one (the motion had a landmark layer), else Physics only."""
-    return "final" if "final" in (manifest.get("versions") or {}) else "physics"
-
-
-def lips_object(scene, run_dir: Path):
-    """The object of the soft tissue the run's point cache belongs to (the run folder's scene.json names it)."""
-    tissues = read_scene_json(Path(run_dir) / "scene.json").get("soft_tissues", [])
-    objs = asset_objects(scene)
-    if len(tissues) != 1 or tissues[0]["name"] not in objs:
-        raise ValueError("The run's soft tissue is not one of the asset's objects. Press Open asset again.")
-    return objs[tissues[0]["name"]]
+    cache.show_viewport = cache.show_render = True  # on only after the checks above (a saved file holds it off)
 
 
 def show_layer(scene, run_dir: Path, layer: str) -> None:
-    """Point the lips at the cache of `layer` ("physics" or "final") of the run folder."""
-    from . import playback_cache, read_manifest
+    """Point the lips at the cache of `layer` ("physics" or "final") of the run folder: the attach check of spec section 6, on the
+    object the run's results name."""
+    from . import cache_binding, loading
 
-    manifest = read_manifest(run_dir)
-    cache_file = playback_cache(manifest, layer)
-    obj = lips_object(scene, run_dir)
-    if len(obj.data.vertices) != len(manifest["vertices"]):
-        raise ValueError(f"The lips object has {len(obj.data.vertices)} vertices but the run's point cache has "
-                         f"{len(manifest['vertices'])}: the run was made from another asset. Press Open asset again.")
-    set_cache(obj, run_dir, manifest, cache_file)
-    scene.asrp_asset_layer = layer
-    follow_lips(scene)
-    from . import compare
-
-    compare.sync(bpy.context)  # Ziva's lips and the difference colours follow the layer on display
+    manifest, digest = cache_binding.results_manifest(str(run_dir))
+    oid, sid, _layer = loading.pick(manifest, layer)
+    cache_binding.attach(bpy.context, str(run_dir), oid, sid, layer, read=(manifest, digest))
 
 
-def key_bone(obj, rows: list) -> None:
-    """One keyframe per frame (location, rotation) from the 16-number transforms of the motion file, linear in between."""
+def key_bone(obj, rows: list, frames: list | None = None) -> None:
+    """One keyframe per frame (location, rotation) from the 16-number transforms of the motion file, linear in between; at the
+    given absolute frames (a result's timeline), else at 0, 1, 2, ..."""
     clear_motion(obj)
     edit = bpy.context.preferences.edit
     before = edit.keyframe_new_interpolation_type
     edit.keyframe_new_interpolation_type = "LINEAR"
     try:
         previous = None
-        for frame, m in enumerate(rows):
+        for frame, m in zip(frames if frames is not None else range(len(rows)), rows, strict=True):
             mat = Matrix(((m[0], m[1], m[2], m[3]), (m[4], m[5], m[6], m[7]), (m[8], m[9], m[10], m[11]), (0.0, 0.0, 0.0, 1.0)))
             quat = mat.to_3x3().to_quaternion()
             if previous is not None:
@@ -835,17 +894,19 @@ PLAY_REQUESTS: list = []  # one entry per play request (what a check without a w
 RANGE_AREAS = ("DOPESHEET_EDITOR", "TIMELINE")  # the Timeline is a Dope Sheet mode; both are zoomed to the scene's range
 
 
-def windows(context) -> list:
+def windows(context, scene=None) -> list:
+    """The windows; with `scene`, only those that show that Blender Scene."""
     try:
-        return list(context.window_manager.windows)
+        found = list(context.window_manager.windows)
     except AttributeError:
         return []
+    return [w for w in found if scene is None or w.scene == scene]
 
 
 def zoom_timelines(context) -> int:
     """Zoom every timeline / dope sheet area to the scene's frame range (View All). Returns how many were zoomed."""
     count = 0
-    for window in windows(context):
+    for window in windows(context, context.scene):
         for area in window.screen.areas:
             if area.type not in RANGE_AREAS:
                 continue
@@ -861,77 +922,63 @@ def zoom_timelines(context) -> int:
     return count
 
 
-def start_playback(context) -> bool:
-    """Start the animation playing (once: a second call does not pause it). False when there is no window to play in."""
-    for window in windows(context):
+def start_playback(context):
+    """Start the animation playing (once: a second call does not pause it). True when it plays, False when there is no window that
+    shows this Blender Scene, None when there is one and Blender refused or cancelled the playback."""
+    tried = False
+    for window in windows(context, context.scene):
         screen = window.screen
         if screen.is_animation_playing:
             return True
+        tried = True
         try:
             with context.temp_override(window=window, screen=screen):
-                bpy.ops.screen.animation_play()
-            return True
+                if "FINISHED" in bpy.ops.screen.animation_play():
+                    return True
         except RuntimeError:
             continue
-    return False
+    return None if tried else False
 
 
-def show_playback(context, frames: int) -> None:
+def show_playback(context, frames: int, first: int = 0):
     """After a run: the timeline is on the motion's first frame with the motion's range, the timelines are zoomed to it, and
     playback starts by itself. In a Blender without a window the play request is only recorded."""
     scene = context.scene
-    scene.frame_start, scene.frame_end = 0, frames - 1
-    scene.frame_current = 0
+    scene.frame_start, scene.frame_end = first, first + frames - 1
+    scene.frame_current = first
     zoom_timelines(context)
     started = start_playback(context)
-    PLAY_REQUESTS.append((scene.frame_start, scene.frame_end, started))
+    PLAY_REQUESTS.append((scene.frame_start, scene.frame_end, bool(started)))
+    return started
 
 
 def apply_result(context, run_dir) -> str:
-    """A finished run onto the asset's objects: the lips' point cache (the default layer), the bones' keyframes, the
-    timeline. Returns the layer shown. Raises ValueError (nothing is half-applied: the asset is put back at rest)."""
-    from . import hide_object, read_manifest, show_entry
+    """A finished run onto the asset's objects (step 3's result): its default layer through the attach check (the lips' point
+    cache, the bones' keyframes from the results' rigid tracks), the timeline, playback. Returns the layer shown. Raises ValueError
+    and leaves the asset at rest: a run that does not fit the open asset, or a folder that holds only an old package."""
+    from . import hide_object, loading, show_entry
 
-    scene, run_dir = context.scene, Path(run_dir)
-    objs = asset_objects(scene)
+    scene = context.scene
+    asset_objects(scene)
     try:
-        manifest = read_manifest(run_dir)
-        run_scene = read_scene_json(run_dir / "scene.json")
-        traj = json.loads((run_dir / "trajectory.json").read_text(encoding="utf-8"))
-        frames = int(manifest["frame_count"])
-        if int(traj["frames"]) != frames:
-            raise ValueError(f"The run's motion has {traj['frames']} frames but its point cache has {frames}")
-        drivers = {d["name"]: d for d in run_scene.get("drivers", [])}
-        clear_result(scene)
-        for bone in run_scene.get("bones", []):
-            obj = objs.get(bone["name"])
-            if obj is None:
-                raise ValueError(f"The run has a bone {bone['name']!r} that the asset does not have. Press Open asset again.")
-            if bone.get("motion") != "prescribed":
-                continue  # fixed: stays where it is
-            driver = bone["driver"]
-            if drivers.get(driver, {}).get("blend") is not None:
-                raise ValueError(f"The bone {bone['name']!r} follows the derived driver {driver!r}; the panel plays only the "
-                                 "motion file's own drivers")
-            rows = traj["drivers"].get(driver)
-            if rows is None:
-                if drivers.get(driver, {}).get("absent_means_rest"):
-                    continue  # the motion leaves this driver out: the bone does not move
-                raise ValueError(f"The motion has no transforms for {driver!r}, which the bone {bone['name']!r} follows")
-            key_bone(obj, rows)
-        layer = default_layer(manifest)
-        show_layer(scene, run_dir, layer)
+        plan = loading.deliver_run(context, run_dir)
     except Exception:
         clear_result(scene)
         raise
-    scene.asrp_asset_run = str(run_dir)
+    follow_up(context, plan, hide_object, show_entry)
+    return plan.selection["layer"]
+
+
+def follow_up(context, plan, hide_object, show_entry):
+    """What a delivered run does after the attach has committed: landmarks, the timeline on the motion, playback (in the windows that
+    show this Blender Scene only), the results list hidden, the asset visible. Not part of the attach: a failure here is the caller's
+    note, never an undone delivery. `hide_object` and `show_entry` are the entry module's. Returns what `start_playback` says."""
+    scene = context.scene
+    objs = asset_objects(scene)
     sync_landmarks(scene)
-    render = scene.render
-    render.fps, render.fps_base = int(manifest["fps"]), 1.0
-    scene.frame_start, scene.frame_end = 0, frames - 1
-    scene.frame_set(0)
-    show_playback(context, frames)
+    scene.frame_set(plan.first)
+    started = show_playback(context, len(plan.want["frames"]), plan.first)
     show_entry(scene, -1)  # an older result of the results list is not shown with this one
     for obj in objs.values():
         hide_object(obj, False)
-    return layer
+    return started

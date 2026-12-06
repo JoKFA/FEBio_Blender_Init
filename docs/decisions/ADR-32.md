@@ -16,8 +16,8 @@
   - 2026-11-24 限定范围（[ADR-51](ADR-51.md)）：“未存权重默认 1.0”仅适用于当前演示场景家族，不推广到第二族场景，待取数核实。
 - **旧嘴唇（`legacy-v1`）现行物理范围与配置**：
   - 两种旧嘴唇（`ours` 与 `ziva-soft`）共用 `legacy-v1` 建造配置，保留已落盘的 N/mm 刚度与分档，改材料不重算旧弹簧（[ADR-48](ADR-48.md)）。
-  - 细网格默认粘连未变：上唇 `hard`（`asrp import-asset --attachments` 默认 `ours`，`src/asrp_core/cli.py:351`）。全改软约束已在 [T-37](../archive/tasks/T-37.md) 第 2 项量过、未采用。
-  - `ziva-soft` 是现成选项，Blender 面板配粗格子时使用（`blender_addon/asrp_blender/asset.py:92`，[ADR-44](ADR-44.md)）。
+  - 细网格默认粘连未变：上唇 `hard`（`asrp import-asset --attachments` 默认 `ours`，`src/asrp_core/cli.py` 的 `import-asset --attachments`）。全改软约束已在 [T-37](../archive/tasks/T-37.md) 第 2 项量过、未采用。
+  - `ziva-soft` 是现成选项，Blender 面板配粗格子时使用（`blender_addon/asrp_blender/asset.py` 的 `import_arguments`，[ADR-44](ADR-44.md)）。
   - 第一阶段嘴唇的四项原型范围约定（保留于旧嘴唇）：
     1. **两组直接粘连**：上唇 74 个顶点连颅骨（`zAttachment1`）默认用 `hard`（颅骨固定，没有“算两遍”的问题）；下唇 76 个顶点连下颌（`zAttachment2`）用 `spring`，基础刚度为参数，硬绑是刚度趋于无穷的极限。
        - 注：上唇 `hard` 属近似，Ziva 140 个粘连全是软约束，刚度 1×10⁸ N/m³（[03](../03-asset.md) 第 5 节，需乘面积才是弹簧刚度，[E-14](../archive/explanations/E-14.md) 第 3 条）。

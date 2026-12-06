@@ -6,7 +6,7 @@
 ## 项目现在在哪（2026-11-24）
 
 - **已交付基线（原型机一、二）**：单嘴唇 + 骨头在 Blender 里三步跑通（下颌张开 12°、实验室中性到 AA、甩头），与 Ziva 逐帧对比完成；操作与数字见 [15 原型机结果页](15-prototype.md)。
-- **当前主线（地基阶段 v2，[T-42](tasks/T-42.md)–[T-52](tasks/T-52.md)）**：把单组织冷启动原型重构为可长期演进的四边界核心（**场景、建造、段、结果**），支撑多组织、皮肤、连续段续算、`asrp_query` 训练查询，同时直接承接实验室演示场景、第二族场景以及在 Blender 里从零搭建的新模型（[T-39](tasks/T-39.md)）。
+- **当前主线（地基阶段 v2，见 [09 路线图](09-roadmap-and-tasks.md)）**：以**场景、建造、段、结果**组织核心，支撑多组织、皮肤、连续段续算、`asrp_query` 训练查询，同时直接承接实验室演示场景、第二族场景以及在 Blender 里从零搭建的新模型（[T-39](tasks/T-39.md)）。
 - **核心架构**：直接看 **[architecture/README.md](architecture/README.md)**（原型 v1 架构已完整归档至 [archive/prototype/04-v1-architecture.md](archive/prototype/04-v1-architecture.md)）。
 
 ---
@@ -22,7 +22,7 @@
 | **做物理建模或查 FEBio 坑** | [05 Ziva 到 FEBio 对应](05-ziva-to-febio.md) + [05 FEBio 踩坑清单](05-febio-pits.md) + [03 资产说明](03-asset.md) |
 | **做验证、写检查或代码审查** | [08 开发规范](08-engineering-standards.md) + [07 验证与验收](07-validation.md) + 对应单张任务卡 |
 | **看风险、拍板项、下次上机要取什么** | [11 风险与待决问题](11-risks-and-questions.md) + [12 导出清单](12-lab-export-checklist.md) |
-| **实验室成员** | [01](01-overview.md) → [15 原型机](15-prototype.md)（[English](15-prototype.en.md)） → [12 导出清单](12-lab-export-checklist.md)（“给实验室的一页”是可直接回复的 3 个问题） |
+| **实验室成员** | [01](01-overview.md) → [15 原型机](15-prototype.md)（[English](15-prototype.en.md)） → [12 导出清单](12-lab-export-checklist.md)（“给实验室的一页”是可直接回复的 2 个问题） |
 | **读文档时遇到“为什么这样定”** | 查 [13 设计解释](13-explanations.md) 目录，只点开对应的 `explanations/E-xx.md` |
 
 ---
@@ -36,16 +36,16 @@
 | [00-current-settings.md](00-current-settings.md) | 现行线程、FEBio 运行、材料、单位、网格、粘连、门限、实测基线与环境版本一页查全 |
 | [01-overview.md](01-overview.md) | 项目一页纸：换什么、原型已交付什么、现在地基做什么、接下来怎么演进 |
 | [02-requirements.md](02-requirements.md) | 替代目标（ADR-45）、产品能力需求、通用硬约束（N-01..07）与论文用法对照 |
-| **[architecture/](architecture/README.md)** | **主系统架构（地基 v2）**：四处边界、模块与 CLI、场景版本、建造与粘连、会话与结果、`asrp_query`、实验室代码分界 |
+| **[architecture/](architecture/README.md)** | **主系统架构（地基 v2）**：核心数据、模块与 CLI、场景版本、建造与粘连、会话与结果、`asrp_query`、实验室代码分界 |
 | [03-asset.md](03-asset.md) / [03-lab-source.md](03-lab-source.md) | 实验室两族全脸场景事实（41 组织/2 皮肤/10 骨/140 粘连边/84 运动）、单位与轴、只读源码笔记 |
 | [05-ziva-to-febio.md](05-ziva-to-febio.md) / [05-febio-pits.md](05-febio-pits.md) | Ziva 到 FEBio 物理映射、单位与物理尺度、求解与阻尼设置；以及 27 条实测踩坑速查 |
 | [06-ui.md](06-ui.md) | Blender 宿主约定、地基新面板待补设计缺口，以及已交付原型面板精简规格 |
 | [07-validation.md](07-validation.md) | 地基四项研究员签收与裁判分工、管线与合理性检查、下颌直线廉价对照、Ziva 对比口径与排查 |
 | [08-engineering-standards.md](08-engineering-standards.md) | 仓库边界、环境、分支/提交、代码与测试规矩、验证门分级、文档维护规矩 |
-| [09-roadmap-and-tasks.md](09-roadmap-and-tasks.md) + `tasks/` | 地基主线（`T-42..T-52`）、地基之上五组演进方向，以及活跃任务卡索引 |
-| [10-decisions.md](10-decisions.md) + `decisions/` | 按主题浓缩的现行铁律总览，以及 43 条生效中独立决策文件（`ADR-xx.md`） |
+| [09-roadmap-and-tasks.md](09-roadmap-and-tasks.md) + `tasks/` | 地基主线及停点、地基之上的演进方向，以及活跃任务卡索引 |
+| [10-decisions.md](10-decisions.md) + `decisions/` | 现行决策索引，含 51 份现行 ADR；另有 11 份旧 ADR 在 `archive/decisions/` |
 | [11-risks-and-questions.md](11-risks-and-questions.md) | 负责人待拍板项、地基 13 项不定项总表、实验室待答/待取清单、活跃风险与假设台账 |
-| [12-lab-export-checklist.md](12-lab-export-checklist.md) | 下次上 Ziva 机器要取的清单（`D12–D22`）与发给实验室的 3 个问题 |
+| [12-lab-export-checklist.md](12-lab-export-checklist.md) | 下次上 Ziva 机器要取的清单（`D12–D22`）与发给实验室的 2 个问题 |
 | [13-explanations.md](13-explanations.md) + `explanations/` | 长期有效的设计解释（`E-11/13/20/22/24/25`）、T-34 逐帧基线（`E-19`）及归档解释索引 |
 | [glossary.md](glossary.md) | 全项目统一术语表（含 15 个地基核心术语与旧分法说明） |
 | [templates/](templates/) | 任务卡和合并请求模板 |
@@ -55,7 +55,7 @@
 | 文档 | 说明 |
 |---|---|
 | [15-prototype.md](15-prototype.md)（[English](15-prototype.en.md)） | 已交付原型机一、二的实测结果页（数字自动绑定 `data/preview/` 存档） |
-| [16-pipeline.md](16-pipeline.md)（[English](16-pipeline.en.md)） | 当前原型已跑通的 12 步实操命令流（地基新命令见 `architecture/README.md`，待 `T-47` 切换后更新） |
+| [16-pipeline.md](16-pipeline.md)（[English](16-pipeline.en.md)） | 原型的 12 步实操命令流（地基新命令见 `architecture/README.md`，待 [T-55](tasks/T-55.md) 切换后更新） |
 | [14-ziva-demo-walkthrough.md](14-ziva-demo-walkthrough.md) | 2026-11-10 实验室 Maya + Ziva 与钢琴界面操作录像记录 |
 | [paper/](paper/README.md) | 论文：大纲和写作计划 `outline.md`（按现状、方案、结果三步写原型机的软件实现和与 Ziva 的交叉验证），英文正文 `paper.md`，参考文献 `references.bib`，图；用 Pandoc 生成 PDF |
 
@@ -110,4 +110,4 @@ asrp/
 1. **主线永远写“现在什么是真的”**：原型或历史过程不再占主文档篇幅，原样移进 `docs/archive/`，不删除数字和证据。
 2. **一处权威、别处链接**：生效参数只改 [00](00-current-settings.md) 与原设计页；任务状态只改 [09](09-roadmap-and-tasks.md) 与 `tasks/T-xx.md`；未决项只改 [11](11-risks-and-questions.md)。
 3. **代码出处用稳定符号，不写裸行号**：文档引用代码时写 `模块路径 + 函数/常量/命令行选项名`，不写易随编辑漂移的 `file.py:<行号>`。
-4. **洁净与可核查**：本机绝对路径与证据目录只写在 [E-23](archive/explanations/E-23.md)；文档和 git 提交中不写 AI 模型和厂商名（`CLAUDE.md` / `.claude/` 作为被仓库忽略的字面文件名规则除外）；中英对照页（`15-prototype.en.md`、`16-pipeline.en.md`）随中文同步；改完必跑 `uv run python tools/verify.py --level docs`（合并前跑完整 `verify.py`）。
+4. **洁净与可核查**：本机绝对路径与证据目录只写在 [E-23](archive/explanations/E-23.md)；文档和 git 提交中不写 AI 模型和厂商名（`CLAUDE.md` / `.claude/` 作为被仓库忽略的字面文件名规则除外）；中英对照页（`15-prototype.en.md`、`16-pipeline.en.md`）随中文同步；改完必跑 `uv run python tools/verify.py --level docs`（一张卡收尾合并前跑 `--level release`，卡与卡之间的小合并请求跑不带参数的 `verify.py`）。

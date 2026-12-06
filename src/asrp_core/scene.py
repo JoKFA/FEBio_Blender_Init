@@ -725,8 +725,8 @@ def obj_vertex_count(path: Path) -> int:
         return sum(1 for line in f if line.startswith("v "))
 
 
-def _check_file(base: Path, ref: FileRef, what: str, report: Report) -> Path | None:
-    path = base / ref.path
+def _check_file(base: Path, resolve, ref: FileRef, what: str, report: Report) -> Path | None:
+    path = resolve(ref.path)
     if not path.is_file():
         report.errors.append(f"{what}: file {ref.path} is missing (looked in {base}); restore it or re-import the asset")
         return None
@@ -740,9 +740,9 @@ def _check_file(base: Path, ref: FileRef, what: str, report: Report) -> Path | N
     return path
 
 
-def _check_tet_mesh(base: Path, tissue: SoftTissue, units: Units, report: Report) -> None:
+def _check_tet_mesh(base: Path, resolve, tissue: SoftTissue, units: Units, report: Report) -> None:
     what = f"soft tissue {tissue.name!r}"
-    path = base / tissue.tet_mesh.path
+    path = resolve(tissue.tet_mesh.path)
     if not path.is_file():
         report.errors.append(f"{what}: tet mesh file {tissue.tet_mesh.path} is missing (looked in {base})")
         return
@@ -786,7 +786,8 @@ def _check_names(scene: Scene, report: Report) -> None:
                     "the FEBio input file, where other characters (for example & < > or a space) break it. Rename it")
 
 
-def _check_references(scene: Scene, base: Path, report: Report) -> None:
+def _check_references(scene: Scene, base: Path, report: Report, reference_path=None) -> None:
+    resolve = base.joinpath if reference_path is None else reference_path
     _check_names(scene, report)
     names = [o.name for o in scene.soft_tissues] + [o.name for o in scene.bones] + [o.name for o in scene.anchors]
     seen = set()
@@ -801,12 +802,12 @@ def _check_references(scene: Scene, base: Path, report: Report) -> None:
 
     vertex_counts = {}
     for t in scene.soft_tissues:
-        path = _check_file(base, t.mesh, f"soft tissue {t.name!r}", report)
+        path = _check_file(base, resolve, t.mesh, f"soft tissue {t.name!r}", report)
         if path is not None:
             vertex_counts[t.name] = obj_vertex_count(path)
-        _check_tet_mesh(base, t, scene.units, report)
+        _check_tet_mesh(base, resolve, t, scene.units, report)
     for b in scene.bones:
-        _check_file(base, b.mesh, f"bone {b.name!r}", report)
+        _check_file(base, resolve, b.mesh, f"bone {b.name!r}", report)
 
     drivers = {d.name for d in scene.drivers}
     listed_drivers = f"drivers: {', '.join(sorted(drivers)) or 'none'}"
@@ -909,7 +910,7 @@ def _check_references(scene: Scene, base: Path, report: Report) -> None:
             )
 
     if scene.landmarks is not None:
-        _check_file(base, scene.landmarks.weights, "landmark weights", report)
+        _check_file(base, resolve, scene.landmarks.weights, "landmark weights", report)
 
 
 def _check_trajectory(scene: Scene, path: Path, report: Report) -> None:
@@ -978,18 +979,18 @@ def _check_trajectory(scene: Scene, path: Path, report: Report) -> None:
         report.warnings.append(f"trajectory: driver {d!r} moves no bone in this scene; its motion is ignored")
 
 
-def check(scene_path, trajectory_path=None) -> Report:
+def check(scene_path, trajectory_path=None, *, reference_path=None) -> Report:
     """Check a scene and everything it refers to; with a trajectory, check that they fit together.
 
     Without a trajectory, a prescribed bone needs no motion yet (T-05). Errors make `asrp check`
-    fail; warnings do not.
+    fail; warnings do not. A private revision copy may supply a resolver for its logical paths.
     """
     scene_path = Path(scene_path)
     report = Report()
     _read_json(scene_path, report)
     if report.scene is None:
         return report
-    _check_references(report.scene, scene_path.parent, report)
+    _check_references(report.scene, scene_path.parent, report, reference_path)
     if trajectory_path is not None:
         _check_trajectory(report.scene, Path(trajectory_path), report)
     return report
