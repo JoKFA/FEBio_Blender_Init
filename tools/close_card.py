@@ -21,7 +21,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 AI = r"\b(claude|anthropic|openai|codex|gemini|copilot|chatgpt)\b"
 ATTRIBUTION = re.compile(rf"^\s*(co-authored-by:.*{AI}|.*generated (with|by) .*{AI})", re.I | re.M)
-DISPOSITION = re.compile(r"^(已修|不采纳|推迟)[（(]?([^）)：:]*(?:[：:][^）)]*)?)[）)]?[：:]\s*(\S.*)$")
+DISPOSITION = re.compile(r"^(已修|不采纳|推迟)(?:[（(]([^）)]*)[）)])?[：:]\s*(\S.*)$")
+STATUS = re.compile(r"^(?:- \*\*状态\*\*：|\| \*\*状态\*\* \|)[ \t]*(.*)$", re.M)  # as in tests/test_task_cards.py
 REREAD = re.compile(r"(?<!未)复看[：:]\s*\S")
 NO_FINDINGS = re.compile(r"^无审查意见[（(]审查[：:]\s*\S[^）)]*[）)]$")
 
@@ -35,8 +36,15 @@ def field(section: str, name: str) -> list[str] | None:
     return [v for v in values if v]
 
 
+def is_done(card_text: str) -> bool:
+    status = STATUS.search(card_text)
+    return bool(status) and status[1].strip("| ").startswith(("✅", "已完成"))
+
+
 def active_cards() -> set[str]:
-    return {card.stem for card in (REPO / "docs" / "tasks").glob("T-*.md")}
+    """The cards in docs/tasks/ that are not done (done cards may stay there until they are archived)."""
+    return {card.stem for card in (REPO / "docs" / "tasks").glob("T-*.md")
+            if not is_done(card.read_text(encoding="utf-8"))}
 
 
 def record_problems(card_text: str, active: set[str] | None = None) -> list[str]:
@@ -52,7 +60,7 @@ def record_problems(card_text: str, active: set[str] | None = None) -> list[str]
     if not flows or any(flow.count("→") < 2 for flow in flows):
         problems.append("上下游 must read: product → consumer → evidence (one line or sub-item per consumer)")
     leaked = field(section, "漏下来的问题")
-    if not leaked or not re.match(r"\d+(?!\d)", leaked[0]):
+    if not leaked or not re.match(r"\d+(?=$|\s|[（(])", leaked[0]):
         problems.append("漏下来的问题 must start with a whole number")
     review = re.search(r"^- \*\*审查处置\*\*：[ \t]*\n((?:[ \t]+- .*\n?)*)", section, re.M)
     items = [line.strip()[2:] for line in review.group(1).splitlines()] if review else []
@@ -65,12 +73,12 @@ def record_problems(card_text: str, active: set[str] | None = None) -> list[str]
         if not match:
             problems.append(f"审查处置 item without 已修 / 推迟 / 不采纳, or 无审查意见 without the reviewer: {item}")
         elif match.group(1) == "推迟":
-            cards = re.findall(r"T-\d+[A-Za-z]?", match.group(2))
+            cards = re.findall(r"T-\d+[A-Za-z]?", match.group(2) or "")
             if not cards:
                 problems.append(f"推迟 must name the card that takes it over, e.g. 推迟（T-47）：…: {item}")
-            elif not any(card in active for card in cards):
-                problems.append(f"推迟 names no active card in docs/tasks/ (done cards are archived): {item}")
-        elif match.group(1) == "已修" and not REREAD.search(match.group(2)):
+            elif not all(card in active for card in cards):
+                problems.append(f"推迟 names a card that is done or not in docs/tasks/: {item}")
+        elif match.group(1) == "已修" and not REREAD.search(match.group(2) or ""):
             problems.append(f"已修 must say who re-read the fix, e.g. 已修（复看：原审查者）：…: {item}")
     return problems
 
@@ -133,7 +141,13 @@ def self_test() -> None:
         "fix nobody re-read": GOOD.replace("已修（复看：原审查者）", "已修"),
         "fix marked not re-read": GOOD.replace("已修（复看：原审查者）", "已修（未复看：原审查者）"),
         "re-reader left blank": GOOD.replace("已修（复看：原审查者）", "已修（复看：）"),
+        "deferred to one done card of two": GOOD.replace("推迟（T-47）", "推迟（T-47、T-45）"),
+        "card in the text, not in brackets": GOOD.replace("推迟（T-47）：", "推迟：在 T-47 之前就有，原因："),
+        "re-reader in the text, not in brackets": GOOD.replace("已修（复看：原审查者）：", "已修：原意见要复看：某人，位置："),
+        "leak count not whole": GOOD.replace("2(T-45 的空表默认值)", "2.5"),
     }
+    assert is_done("| **状态** | ✅ 已完成（2026-12-03） |\n") and is_done("- **状态**：✅ 已完成\n")
+    assert not is_done("- **状态**：🟢 可以开始\n") and not is_done("# 没有状态行\n")
     review_items = re.compile(r"(?m)^  - (已修|推迟|不采纳).*\n")
     none = review_items.sub("", GOOD).replace("- **审查处置**：\n", "- **审查处置**：\n  - 无审查意见（审查：主会话）\n")
     assert record_problems(none, active) == [], record_problems(none, active)
