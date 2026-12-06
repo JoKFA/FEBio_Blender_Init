@@ -124,7 +124,7 @@ def _verified_warnings(report, snapshot, frames):
     entries = report.get("checks")
     v2.require(isinstance(entries, dict), checks_at, "Missing plausibility checks")
     model = snapshot.static
-    required = {"b": bool(model.hard), "b2": any(group.kind == "spring" for group in model.groups), "c": False}
+    required = {"b": bool(model.hard), "b2": any(group.kind == "spring" and group.stiffness for group in model.groups), "c": False}
     for name, must_pass in required.items():
         item = entries.get(name)
         v2.require(isinstance(item, dict) and "passed" in item
@@ -182,7 +182,7 @@ def _verified_warnings(report, snapshot, frames):
                warnings_at + "/0/worst", "Worst sample differs from the recorded volume extrema")
 
     examples = warning.get("examples")
-    v2.require(isinstance(examples, list) and 0 < len(examples) <= min(count, checks.VOLUME_EXAMPLE_LIMIT),
+    v2.require(isinstance(examples, list) and len(examples) == min(count, checks.VOLUME_EXAMPLE_LIMIT),
                warnings_at + "/0/examples", "Invalid number of volume warning examples")
     previous = (-1, -1)
     for index, sample in enumerate(examples):
@@ -192,6 +192,11 @@ def _verified_warnings(report, snapshot, frames):
         if key == (worst_frame, worst_element):
             v2.require(sample == worst, location, "Example and worst sample differ at the same element and frame")
         previous = key
+    v2.require(count > checks.VOLUME_EXAMPLE_LIMIT or worst in examples, warnings_at + "/0/examples",
+               "A complete example list must contain the worst sample")
+    v2.require(set(warning) == {"code", "count", "expected", "worst", "examples", "object_id", "element", "frame",
+                                "actual"}, warnings_at + "/0",
+               "Unexpected field in the volume warning summary")
     return warnings
 
 
@@ -232,7 +237,8 @@ def _derive(root, data, need, snapshot):
                and execution["landmarks_applied"] == (motion.get("landmarks") is not None), AT + "/timeline")
     samples = _object(data[SAMPLES], SAMPLES)
     v2.require(samples["build_id"] == record["build_id"] and samples["frames"] == frames and samples["fps"] == fps
-               and samples.get("physics_length_scale") == record["physics_length_scale"],
+               and v2.number(samples.get("physics_length_scale"))
+               and samples["physics_length_scale"] == record["physics_length_scale"],
                AT + "/evidence")
     v2.require(execution["status"] == "complete" and check["publish"] is True and
                check["build_id"] == record["build_id"] and check["attempt_uuid"] == execution["attempt_uuid"],

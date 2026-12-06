@@ -124,11 +124,11 @@ def _edge_inputs(manifest, objects, surface, blobs):
             unsupported(at + "/fields/stiffness_n_per_mm/value", "Expected migrated attachment stiffness", identity)
         weights = row["source_weights"]
         loc = at + "/source_weights"
-        v2.require(row["source_surface_id"] == surface["id"] and weights["blob"] is not None,
-                   loc, "Expected a weight map on the tissue surface", actual=identity)
         if weights["default"] != 0:
             raise RevisionError("unsupported", "legacy-v1 requires a zero attachment weight default",
                                 loc, expected=0, actual=weights["default"])
+        v2.require(row["source_surface_id"] == surface["id"] and weights["blob"] is not None,
+                   loc, "Expected a weight map on the tissue surface", actual=identity)
         dense, order = v2.read_weights(blobs[weights["blob"]["sha256"]], surface, loc)
         valid = (isinstance(order, list) and all(v2.count(i) and i < len(dense) for i in order)
                  and len(set(order)) == len(order))
