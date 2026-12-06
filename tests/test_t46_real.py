@@ -167,12 +167,26 @@ def febio():
 
 
 @pytest.fixture(scope="module")
-def cases(tmp_path_factory, febio):
-    """M-1 for ours and ziva-soft: migrate, build, run at one thread. Shared by the milestone and the pair tests."""
+def built_case(tmp_path_factory):
+    """Build each sealed case on first use, including when only one seam node is selected."""
+    builds = {}
+
+    def get(case):
+        if case not in builds:
+            p = Pipeline(tmp_path_factory.mktemp(case.replace("-", "_")), case)
+            p.build()
+            builds[case] = p
+        return builds[case]
+
+    return get
+
+
+@pytest.fixture(scope="module")
+def cases(built_case, febio):
+    """M-1 for ours and ziva-soft: run the shared builds at one thread."""
     out = {}
     for case in ("lips-ours", "lips-ziva-soft"):
-        p = Pipeline(tmp_path_factory.mktemp(case.replace("-", "_")), case)
-        p.build()
+        p = built_case(case)
         p.run_1, p.proc_1 = p.candidate("t1", 1)
         out[case] = p
     return out
@@ -244,14 +258,12 @@ def test_acceptance_4_fixed_against_prescribed_zero_against_a_repeat_at_one_and_
 # --- Blender ------------------------------------------------------------------------------------------------------------
 
 
-def blender_check(tmp: Path, receipt: Path, expected: np.ndarray, name: str, rest: Path) -> dict:
-    """`rest` is the run's sealed rest mesh of the surface (build/surfaces/<surface_id>/rest.json): the receipt's own
-    vertices and faces are compared with it, so a receipt that plays the right cache on the wrong mesh fails."""
+def blender_check(tmp: Path, layers: dict, controls: dict, rest: Path) -> dict:
+    """Check both receipts against the run's independent layer arrays and sealed rest mesh."""
     exe = need_blender()
-    spec, result, array = tmp / f"{name}_spec.json", tmp / f"{name}_result.json", tmp / f"{name}_expected.npy"
-    np.save(array, expected)
-    spec.write_text(json.dumps({"receipt": str(receipt), "expected": str(array), "rest": str(rest), "result": str(result),
-                                "tolerance": 1e-4}), encoding="utf-8")
+    spec, result = tmp / "blender_spec.json", tmp / "blender_result.json"
+    spec.write_text(json.dumps({"layers": layers, "controls": controls, "rest": str(rest), "result": str(result),
+                                "tolerance": 1e-4}), encoding="utf-8", newline="\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
     done = subprocess.run([str(exe), "--background", "--factory-startup", "--python-exit-code", "1", "--python",
                            str(BLENDER_SCRIPT), "--", str(spec)], capture_output=True, text=True, encoding="utf-8",
@@ -265,20 +277,19 @@ def test_blender_plays_both_exported_layers_of_the_lips_frame_by_frame_and_refus
     layers = p.layers(p.run_1)
     rest = p.run_1 / "build" / "surfaces" / layers["physics:stream"]["surface_id"] / "rest.json"
     assert rest.is_file()
+    playback = {}
+    if any(not (p.tmp / f"pb_lips-ours_{layer}").exists() for layer in ("physics", "final")):
+        pc2_judge(p.run_1, layers, p.tmp, p.tissue, "lips-ours")
     for layer in ("physics", "final"):
         out = p.tmp / f"pb_lips-ours_{layer}"
-        if not out.exists():
-            pc2_judge(p.run_1, layers, p.tmp, p.tissue, "lips-ours")
-        verdict = blender_check(p.tmp, out / "playback.json", layers[layer], f"good_{layer}", rest)
-        print(f"[blender {layer}] {verdict}")
-        assert verdict["passed"] and verdict["frames"] == layers[layer].shape[0] and verdict["moved_mm"] > 1.0, verdict
-        assert verdict["faces"] > 1000 and verdict["faces_equal"] and verdict["rest_worst_mm"] < 1e-9, verdict
+        array = p.tmp / f"{layer}_expected.npy"
+        np.save(array, layers[layer])
+        playback[layer] = {"receipt": str(out / "playback.json"), "expected": str(array)}
     swapped = layers["final"].copy()
     swapped[:, [100, 5000]] = swapped[:, [5000, 100]]
-    receipt = p.tmp / "pb_lips-ours_final" / "playback.json"
-    bad = blender_check(p.tmp, receipt, swapped, "swapped", rest)
-    print(f"[blender, rows 100 and 5000 swapped in the expectation] {bad}")
-    assert not bad["passed"] and bad["worst_mm"] > 1e-4
+    swapped_file = p.tmp / "swapped_expected.npy"
+    np.save(swapped_file, swapped)
+    controls = {"swapped": {"expected": str(swapped_file)}}
     # the rest mesh is judged too: an expectation whose vertex or face differs fails with the cache itself correct
     sealed = json.loads(rest.read_text(encoding="utf-8"))
     moved = {**sealed, "vertices_mm": [list(v) for v in sealed["vertices_mm"]]}
@@ -287,17 +298,27 @@ def test_blender_plays_both_exported_layers_of_the_lips_frame_by_frame_and_refus
     flipped["faces"][3] = flipped["faces"][3][::-1]
     for name, doc in (("moved_vertex", moved), ("flipped_face", flipped)):
         wrong = p.tmp / f"rest_{name}.json"
-        wrong.write_text(json.dumps(doc), encoding="utf-8")
-        verdict = blender_check(p.tmp, receipt, layers["final"], name, wrong)
+        wrong.write_text(json.dumps(doc), encoding="utf-8", newline="\n")
+        controls[name] = {"rest": str(wrong)}
+    verdicts = blender_check(p.tmp, playback, controls, rest)
+    for layer in ("physics", "final"):
+        verdict = verdicts[layer]
+        print(f"[blender {layer}] {verdict}")
+        assert verdict["passed"] and verdict["frames"] == layers[layer].shape[0] and verdict["moved_mm"] > 1.0, verdict
+        assert verdict["faces"] > 1000 and verdict["faces_equal"] and verdict["rest_worst_mm"] < 1e-9, verdict
+    bad = verdicts["swapped"]
+    print(f"[blender, rows 100 and 5000 swapped in the expectation] {bad}")
+    assert not bad["passed"] and bad["worst_mm"] > 1e-4
+    for name in ("moved_vertex", "flipped_face"):
+        verdict = verdicts[name]
         print(f"[blender, rest mesh with a {name}] {verdict}")
         assert not verdict["passed"] and verdict["worst_mm"] < 1e-4, verdict
         assert (verdict["rest_worst_mm"] > 1e-3) if name == "moved_vertex" else (not verdict["faces_equal"]), verdict
 
 
 @pytest.mark.parametrize("case", ["lips-ours", "lips-ziva-soft"])
-def test_the_lip_seam_rule_is_recorded_as_required_for_ours_and_not_applicable_for_ziva_soft(tmp_path_factory, case):
-    p = Pipeline(tmp_path_factory.mktemp("seam_" + case.replace("-", "_")), case)
-    p.build()
+def test_the_lip_seam_rule_is_recorded_as_required_for_ours_and_not_applicable_for_ziva_soft(built_case, case):
+    p = built_case(case)
     record = json.loads((p.build_dir / "build.json").read_text(encoding="utf-8"))
     (mesh,) = record["profile"]["effective"]["meshes"].values()
     expected = {"lips-ours": "required", "lips-ziva-soft": "not_applicable"}[case]
@@ -375,14 +396,16 @@ def write_official_dy01(path: Path):
 OFFICIAL_TOL = 1e-11  # FEBio prints 12 significant digits (step 1e-12 for |x| < 10); the measured good rewrite differs by 2e-12
 
 
-def official_reference(tmp: Path, exe: Path) -> Path:
+@pytest.fixture(scope="module")
+def official_reference(tmp_path_factory, febio) -> Path:
     if not official.official_digest_ok():
         not_verified("the official dy01.feb (ASRP_OFFICIAL_EXAMPLES or official_examples in .local/paths.json), or its SHA-256 changed")
-    return official.run(official.OFFICIAL.read_text(encoding="iso-8859-1"), tmp / "reference", exe, "dy01")
+    tmp = tmp_path_factory.mktemp("official_dy01")
+    return official.run(official.OFFICIAL.read_text(encoding="iso-8859-1"), tmp / "reference", febio, "dy01")
 
 
-def test_the_official_judge_passes_a_good_tet4_rewrite_and_fails_wrong_loads(tmp_path, febio):
-    ref = official_reference(tmp_path, febio)
+def test_the_official_judge_passes_a_good_tet4_rewrite_and_fails_wrong_loads(tmp_path, febio, official_reference):
+    ref = official_reference
     text = official.OFFICIAL.read_text(encoding="iso-8859-1")
     good = official.run(official.split_to_tet4(text), tmp_path / "good", febio, "good")
     maximum, where = official.compare(ref, good)
@@ -399,8 +422,8 @@ def test_the_official_judge_passes_a_good_tet4_rewrite_and_fails_wrong_loads(tmp
     assert official.compare(ref, same)[0] <= OFFICIAL_TOL
 
 
-def test_the_new_writers_tet4_rewrite_of_dy01_matches_the_official_run_at_all_eight_corners(tmp_path, febio):
-    ref = official_reference(tmp_path, febio)
+def test_the_new_writers_tet4_rewrite_of_dy01_matches_the_official_run_at_all_eight_corners(tmp_path, febio, official_reference):
+    ref = official_reference
     feb = tmp_path / "candidate" / "dy01_tet4.feb"
     feb.parent.mkdir()
     write_official_dy01(feb)

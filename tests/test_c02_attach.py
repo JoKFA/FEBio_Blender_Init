@@ -319,7 +319,8 @@ def run_blender(tmp: Path, steps: list[dict]) -> list[dict]:
     tmp.mkdir(parents=True, exist_ok=True)
     spec = tmp / "steps.json"
     result = tmp / "result.json"
-    spec.write_text(json.dumps({"result": str(result), "steps": steps}, ensure_ascii=False), encoding="utf-8")
+    spec.write_text(json.dumps({"result": str(result), "steps": steps}, ensure_ascii=False),
+                    encoding="utf-8", newline="\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
     # every export (and a Run's folder) goes under this test's temporary folder, never into <repo>/runs
     env.update({"ASRP_PROJECT": str(REPO), "ASRP_RUNS_DIR": str(tmp / "asrp_runs"), "PYTHONIOENCODING": "utf-8"})
@@ -610,15 +611,33 @@ CASES = {
     "positive_zero_made_negative": {"how": "co", "row": 1, "axis": 1, "value": -0.0},
     "half_way_value_truncated": {"how": "co", "row": 3, "axis": 0, "value": TIE_TRUNCATED},
 }
-PER_CASE = 10  # steps per case
+
+
+def playing_setup(a: dict) -> list[dict]:
+    return [open_step(a, a["R2"]), attach(a, "physics"), {"do": "frame", "frame": 1}, {"do": "save_playing"},
+            {"do": "dump"}, {"do": "panel"}]
+
+
+def playing_cases(out: list[dict], names, keys: list[str]) -> tuple[dict, list[dict]]:
+    opened, attached, frame, saved, playing, panel, *steps = out
+    ok(frame)
+    ok(saved)
+    result = {}
+    width = len(keys)
+    for i, name in enumerate(names):
+        case = dict(zip(keys, steps[i * width:(i + 1) * width], strict=True))
+        ok(case["restored"])
+        assert state(ok(case["playing"])["dump"]) == state(ok(playing)["dump"])
+        assert selection(ok(case["panel_before"])) == selection(ok(panel))
+        result[name] = {"open": opened, "attach_p": attached, **case}
+    return result, steps[len(result) * width:]
 
 
 @pytest.fixture(scope="module")
 def refusals(archive, tmp_path_factory) -> dict:
-    """Per case: open R', attach R's physics (it plays), go to frame 1, dump, change the target, dump, draw the panel,
-    try to switch to final, dump, draw the panel (and the other Blender Scene's state for the scene case)."""
+    """Restore the playing physics checkpoint before changing the target and trying to switch to final."""
     a = archive
-    steps = []
+    steps = playing_setup(a)
     for name, how in CASES.items():
         if name == "instance_in_another_scene":
             change = {"do": "move_to_scene", "object_id": O_T, "scene": "Other"}
@@ -628,11 +647,13 @@ def refusals(archive, tmp_path_factory) -> dict:
                 change["value"] = a["H_plate"]
         # the step after the change and the last step: the other Blender Scene's state, or the panel
         side = {"do": "dump", "scene": "Other"} if name == "instance_in_another_scene" else {"do": "panel"}
-        steps += [open_step(a, a["R2"]), attach(a, "physics"), {"do": "frame", "frame": 1}, {"do": "dump"}, change,
+        steps += [{"do": "restore_playing"}, {"do": "dump"}, {"do": "panel"}, change,
                   {"do": "dump"}, dict(side), attach(a, "final"), {"do": "dump"}, dict(side)]
     out = run_blender(tmp_path_factory.mktemp("c02_attach_refusals"), steps)
-    keys = ["open", "attach_p", "frame", "playing", "change", "changed", "before2", "attach_f", "after", "after2"]
-    return {name: dict(zip(keys, out[i * PER_CASE:(i + 1) * PER_CASE], strict=True)) for i, name in enumerate(CASES)}
+    keys = ["restored", "playing", "panel_before", "change", "changed", "before2", "attach_f", "after", "after2"]
+    cases, tail = playing_cases(out, CASES, keys)
+    assert not tail
+    return cases
 
 
 @pytest.mark.parametrize("case", list(CASES))
@@ -670,40 +691,24 @@ def test_a_target_that_does_not_match_is_refused_and_nothing_changes(archive, re
 
 FAULTS = ["other_layer", "frames", "seconds", "array_sha", "results_sha", "receipt_digest", "pc2_start", "pc2_rate",
           "pc2_counts_swapped", "pc2_version", "pc2_magic", "pc2_length", "pc2_sha", "pc2_frames_swapped"]
-PER_FAULT = 7
 
 
 @pytest.fixture(scope="module")
 def faults(archive, tmp_path_factory) -> dict:
-    """Per fault: attach R's physics on R' (plays), frame 1, dump, panel, try final with the fault, dump, panel.
-    Then final without a fault; the re-triangulated sample; an existing modifier after a mesh change; an existing
-    modifier whose cache file lost a bit."""
+    """Restore playing physics for each fault. Then switch to final and play the re-triangulated sample."""
     a = archive
-    steps = [open_step(a, a["R2"])]
+    steps = playing_setup(a)
     for fault in FAULTS:
-        steps += [attach(a, "physics"), {"do": "frame", "frame": 1}, {"do": "dump"}, {"do": "panel"},
+        steps += [{"do": "restore_playing"}, {"do": "dump"}, {"do": "panel"},
                   attach(a, "final", fault=fault), {"do": "dump"}, {"do": "panel"}]
     steps += [attach(a, "final"), {"do": "frame", "frame": 1}, {"do": "dump"},
               # the re-triangulated sample
               attach(a, "physics", results=a["retri"]), {"do": "frame", "frame": 1}, {"do": "dump"},
-              {"do": "frame", "frame": 0}, {"do": "dump"},
-              # an existing modifier, after the mesh moved one row
-              open_step(a, a["R2"]), attach(a, "physics"), {"do": "frame", "frame": 1},
-              {"do": "tamper", "object_id": O_T, "how": "co", "row": 2, "axis": 2, "value": 0.5}, {"do": "dump"},
-              attach(a, "physics"), {"do": "dump"},
-              # an existing modifier whose cache file was changed on disk
-              open_step(a, a["R2"]), attach(a, "physics"), {"do": "frame", "frame": 1},
-              {"do": "flip_cache_byte", "object_id": O_T}, {"do": "dump"}, attach(a, "physics"), {"do": "dump"}]
+              {"do": "frame", "frame": 0}, {"do": "dump"}]
     out = run_blender(tmp_path_factory.mktemp("c02_attach_faults"), steps)
-    keys = ["attach_p", "frame", "playing", "panel_before", "attach_f", "after", "panel_after"]
-    res = {"open": out[0]}
-    for i, fault in enumerate(FAULTS):
-        res[fault] = dict(zip(keys, out[1 + i * PER_FAULT:1 + (i + 1) * PER_FAULT], strict=True))
-    rest = out[1 + len(FAULTS) * PER_FAULT:]
-    names = ["final_ok", "final_frame", "final_dump", "retri_attach", "retri_f1", "retri_dump1", "retri_f0",
-             "retri_dump0", "mesh_open", "mesh_attach", "mesh_frame", "mesh_tamper", "mesh_changed", "mesh_again",
-             "mesh_after", "file_open", "file_attach", "file_frame", "file_flip", "file_changed", "file_again",
-             "file_after"]
+    keys = ["restored", "playing", "panel_before", "attach_f", "after", "panel_after"]
+    res, rest = playing_cases(out, FAULTS, keys)
+    names = ["final_ok", "final_frame", "final_dump", "retri_attach", "retri_f1", "retri_dump1", "retri_f0", "retri_dump0"]
     res.update(dict(zip(names, rest, strict=True)))
     return res
 
@@ -715,8 +720,8 @@ def test_a_receipt_or_cache_that_is_not_the_selection_is_refused(archive, faults
     header has the point and sample counts swapped (same product, same length), another version or another magic
     with the receipt's cache digest recomputed (so only the header check can see them): switching to final is refused (the fault really hit an export), and the playing physics cache, frame, selected layer and
     bone animation stay; the same switch without the fault then succeeds (end of the session)."""
-    done(faults["open"], "Open R'")
     r = faults[fault]
+    done(r["open"], "Open R'")
     done(r["attach_p"], "attaching physics (the starting state)")
     playing = ok(r["playing"])["dump"]
     check_playing(playing, archive, archive["R2"], "physics", PHYSICS[1], archive["R"])

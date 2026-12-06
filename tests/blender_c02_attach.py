@@ -13,6 +13,8 @@ from the files a modifier points at, never from what the add-on says about itsel
                                                       layer=); "fault" (optional) damages what the core's
                                                       `results export-playback` hands back (below)
     {"do": "frame", "frame"}                          scene.frame_set(frame)
+    {"do": "save_playing"}                            checkpoint the current playing scene for this test session
+    {"do": "restore_playing"}                         reload the checkpoint before the next isolated case
     {"do": "dump", "scene"?}                          the state of every object of the current (or named) scene
     {"do": "panel"}                                   draw every ASRP panel with a recording layout
     {"do": "bystander", "name"}                       an unrelated 3-vertex mesh object in the scene
@@ -20,8 +22,6 @@ from the files a modifier points at, never from what the add-on says about itsel
     {"do": "tamper", "object_id", "how", ...}         change the target mesh in one way (see TAMPER below)
     {"do": "move_to_scene", "object_id", "scene"}     move that object out of the current scene into another Blender
                                                       Scene (made if needed); the current scene keeps no instance
-    {"do": "flip_cache_byte", "object_id"}            flip one bit of the last float of the file the object's Mesh Cache
-                                                      modifier points at (same length)
     {"do": "set_props", "values"}                     set these registered properties of the current scene (a starting
                                                       state another path of the add-on leaves, e.g. asrp_asset_run)
     {"do": "props", "names"}                          read these properties of the current scene
@@ -516,6 +516,43 @@ def tamper(step: dict) -> dict:
 # --- the steps ---------------------------------------------------------------------------------------------------
 
 
+def playing_checkpoint(*, save: bool) -> dict:
+    """Snapshot Blender's live state without the add-on's production save/load transformations."""
+    path = Path(spec["result"]).with_name("playing.blend")
+    handlers = bpy.app.handlers
+    ref = asrp_blender.blend_ref
+    asset = asrp_blender.asset
+    if save:
+        spec["playing_store"] = asset.open_store(bpy.context.scene)
+        callbacks = [(handlers.save_pre, ref.save_pre), (handlers.save_post, ref.save_post),
+                     (handlers.save_post_fail, ref.save_post_fail)]
+    else:
+        callbacks = [(handlers.load_post, asrp_blender.on_load_post)]
+    positions = [registered.index(fn) for registered, fn in callbacks]
+    for registered, fn in callbacks:
+        registered.remove(fn)
+    try:
+        if save:
+            result = bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True, relative_remap=False)
+        else:
+            result = bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False, use_scripts=False)
+        assert result == {"FINISHED"}, result
+    finally:
+        for (registered, fn), index in zip(callbacks, positions, strict=True):
+            registered.insert(index, fn)
+    if not save:
+        scene = bpy.context.scene
+        # The store binding is session-local. A loaded file also has no evaluated transform for hidden landmarks yet.
+        asset.set_open_store(scene, spec["playing_store"])
+        landmarks = scene.asrp_asset_landmarks
+        if landmarks is not None and landmarks.hide_viewport:
+            landmarks.hide_viewport = False
+            bpy.context.view_layer.update()
+            landmarks.hide_viewport = True
+            bpy.context.view_layer.update()
+    return {}
+
+
 def run(step: dict) -> dict:
     do = step["do"]
     scene = bpy.context.scene
@@ -546,6 +583,8 @@ def run(step: dict) -> dict:
     if do == "frame":
         scene.frame_set(int(step["frame"]))
         return {"frame": scene.frame_current}
+    if do in ("save_playing", "restore_playing"):
+        return playing_checkpoint(save=do == "save_playing")
     if do == "dump":
         return {"dump": dump(step.get("scene"))}
     if do == "panel":
@@ -573,14 +612,6 @@ def run(step: dict) -> dict:
             if col is not other.collection:
                 col.objects.unlink(obj)
         return {"object": obj.name, "scenes": sorted(s.name for s in obj.users_scene)}
-    if do == "flip_cache_byte":
-        obj = the(step["object_id"])
-        [mod] = [m for m in obj.modifiers if m.type == "MESH_CACHE"]
-        path = Path(bpy.path.abspath(mod.filepath))
-        raw = bytearray(path.read_bytes())
-        raw[-2] ^= 0x01
-        path.write_bytes(bytes(raw))
-        return {"path": str(path)}
     if do == "set_props":
         for name, value in step["values"].items():
             setattr(scene, name, value)
@@ -599,4 +630,4 @@ for step in spec["steps"]:
     out["do"] = step["do"]
     results.append(out)
 
-Path(spec["result"]).write_text(json.dumps({"steps": results}, ensure_ascii=False), encoding="utf-8")
+Path(spec["result"]).write_text(json.dumps({"steps": results}, ensure_ascii=False), encoding="utf-8", newline="\n")

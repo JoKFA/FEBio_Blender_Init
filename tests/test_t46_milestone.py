@@ -36,15 +36,29 @@ def tree_digest(folder: Path) -> dict:
 
 
 @pytest.fixture(scope="module")
-def world(tmp_path_factory):
-    """One scene, imported once; M-1 on revision 1, M-1b on revision 2 (E edited), the v1 reference run of each."""
+def v1_inputs(tmp_path_factory):
+    """Inputs shared by the legacy reference and the candidate milestones."""
     tmp = tmp_path_factory.mktemp("t46_milestone")
     v1 = t.make_v1(tmp / "v1")
     motion = t.make_motion(tmp / "v1")
+    return {"tmp": tmp, "v1": v1, "motion": motion, "env": t.standin(tmp)}
+
+
+@pytest.fixture(scope="module")
+def v1_reference(v1_inputs):
+    base, motion = v1_inputs["tmp"], v1_inputs["motion"]
+    ref = c.cli("run", base / "v1" / "scene.json", motion, "--runs-dir", base / "v1runs",
+                "--name", "ref", "--threads", "1", extra_env=v1_inputs["env"])
+    assert ref.returncode == 0, ref.stdout + ref.stderr
+    return t.run_folder(ref)
+
+
+@pytest.fixture(scope="module")
+def world(v1_inputs):
+    tmp = v1_inputs["tmp"]
     store = tmp / "store"
     rev1 = t.migrate(tmp / "v1", store)["revision"]
-    env = t.standin(tmp)
-    return {"tmp": tmp, "v1": v1, "motion": motion, "store": store, "rev1": rev1, "env": env}
+    return {**v1_inputs, "store": store, "rev1": rev1, "object_id": t.tissue_id(rev1, store)}
 
 
 def pipeline(world, revision: str, tag: str) -> dict:
@@ -54,8 +68,9 @@ def pipeline(world, revision: str, tag: str) -> dict:
     proc = t.candidate_run(tmp / f"build_{tag}", world["motion"], tmp / f"runs_{tag}", world["env"], name=tag)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     run = t.run_folder(proc)
+    inspected = c.cli("results", "inspect", run)
     return {"built": built, "build_dir": tmp / f"build_{tag}", "before": before, "proc": proc, "run": run,
-            "manifest": c.ok(c.cli("results", "inspect", run))}
+            "manifest": c.ok(inspected), "manifest_stdout": inspected.stdout}
 
 
 @pytest.fixture(scope="module")
@@ -65,11 +80,10 @@ def m1(world):
 
 @pytest.fixture(scope="module")
 def m1b(world):
-    tmp, store, _v1 = world["tmp"], world["store"], world["v1"]
-    object_id = t.tissue_id(world["rev1"], store)
+    tmp, store, object_id = world["tmp"], world["store"], world["object_id"]
     patch = tmp / "edit.json"
     patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [
-        {"op": "set_material", "id": object_id, "field": "E_mpa", "value": v1_E_edit()}]}), encoding="utf-8")
+        {"op": "set_material", "id": object_id, "field": "E_mpa", "value": v1_E_edit()}]}), encoding="utf-8", newline="\n")
     edited = c.ok(c.cli("scene", "edit", world["rev1"], "--store", store, "--patch", patch))
     # the same scene as the prototype would have it, authored with the new E: the independent reference
     ref = t.make_v1(tmp / "v1_edit", E=t.E_EDIT)
@@ -141,26 +155,23 @@ def test_the_evidence_holds_the_exact_motion_and_model_bytes(world, m1):
         assert sha(m1["run"] / e["path"]) == e["sha256"] and (m1["run"] / e["path"]).stat().st_size == e["bytes"]
 
 
-def test_the_physics_layer_is_rest_plus_the_plates_translation_and_matches_the_prototype_run(world, m1):
+def test_the_physics_layer_is_rest_plus_the_plates_translation_and_matches_the_prototype_run(world, m1, v1_reference):
     display = world["v1"]["display"]
     mf = m1["manifest"]
-    obj = t.tissue_id(world["rev1"], world["store"])
+    obj = world["object_id"]
     arr = t.load_array(m1["run"], t.stream(mf, obj, "physics")["array"])
     assert arr.dtype == np.float64 and arr.shape == (t.FRAMES, len(display), 3)
     want = t.expected_physics(display)
     assert np.abs(arr - want).max() <= TOL, np.abs(arr - want).max()
     assert np.abs(arr[1:] - arr[:1]).max() > 0.4, "the lips did not move: the test would pass on a still run"
     # the unchanged prototype, same scene, same stand-in: its own display array
-    ref = c.cli("run", world["tmp"] / "v1" / "scene.json", world["motion"], "--runs-dir", world["tmp"] / "v1runs",
-                "--name", "ref", "--threads", "1", extra_env=world["env"])
-    assert ref.returncode == 0, ref.stdout + ref.stderr
-    ref_arr = np.load(t.run_folder(ref) / "physics" / "display.npy")
+    ref_arr = np.load(v1_reference / "physics" / "display.npy")
     assert np.abs(arr - ref_arr).max() <= TOL, np.abs(arr - ref_arr).max()
 
 
 def test_the_final_layer_adds_the_landmark_layer_to_the_physics(world, m1):
     display, w = world["v1"]["display"], world["v1"]["W"]
-    obj = t.tissue_id(world["rev1"], world["store"])
+    obj = world["object_id"]
     final = t.load_array(m1["run"], t.stream(m1["manifest"], obj, "final")["array"])
     physics = t.load_array(m1["run"], t.stream(m1["manifest"], obj, "physics")["array"])
     assert np.abs(final - t.expected_final(display, w)).max() <= TOL
@@ -196,7 +207,7 @@ def test_the_rigid_tracks_carry_the_plates_motion_and_the_skulls_rest(m1):
 
 
 def test_the_playback_export_of_each_layer_is_the_float32_cast_of_that_layer(world, m1, tmp_path):
-    obj = t.tissue_id(world["rev1"], world["store"])
+    obj = world["object_id"]
     for layer in ("physics", "final"):
         s = t.stream(m1["manifest"], obj, layer)
         out = c.ok(c.cli("results", "export-playback", m1["run"], "--object", obj, "--surface", s["surface_id"],
@@ -208,23 +219,24 @@ def test_the_playback_export_of_each_layer_is_the_float32_cast_of_that_layer(wor
         pc2 = t.read_pc2(tmp_path / layer / "playback.pc2")
         source = t.load_array(m1["run"], s["array"])
         assert pc2.shape == source.shape and pc2.tobytes() == source.astype("<f4").tobytes()  # bit for bit, sign bits too
-    again = c.error(c.cli("results", "export-playback", m1["run"], "--object", obj, "--surface", "no-such-surface",
-                          "--layer", "physics", "--out", tmp_path / "x"))
+    again = c.error(c.cli_in_process("results", "export-playback", m1["run"], "--object", obj, "--surface",
+                                     "no-such-surface", "--layer", "physics", "--out", tmp_path / "x"))
     assert again["code"] == "selection_mismatch"
 
 
-def test_a_bone_has_no_final_layer_and_the_reader_says_why(world, m1, tmp_path):
+def test_a_bone_has_no_final_layer_and_the_reader_says_why(m1, tmp_path):
     bone = next(s for s in m1["manifest"]["streams"] if s["layer"] == "final" and not s["available"])
-    err = c.error(c.cli("results", "export-playback", m1["run"], "--object", bone["object_id"], "--surface",
-                        bone["surface_id"], "--layer", "final", "--out", tmp_path / "bone"))
+    err = c.error(c.cli_in_process("results", "export-playback", m1["run"], "--object", bone["object_id"], "--surface",
+                                   bone["surface_id"], "--layer", "final", "--out", tmp_path / "bone"))
     assert err["code"] == "layer_unavailable" and err["at"] == "streams" and err["actual"] == bone["reason"]
 
 
 def test_inspect_reads_the_folder_the_file_and_the_pinned_digest_alike(m1):
-    by_folder = c.cli("results", "inspect", m1["run"])
-    by_file = c.cli("results", "inspect", m1["run"] / "results.json")
-    assert by_folder.stdout == by_file.stdout and by_folder.returncode == 0
-    bad = c.error(c.cli("results", "inspect", m1["run"], "--expect-sha256", "0" * 64))
+    path = m1["run"] / "results.json"
+    by_file = c.cli("results", "inspect", path, "--expect-sha256", sha(path))
+    assert c.ok(by_file) == m1["manifest"]
+    assert by_file.stdout == m1["manifest_stdout"]
+    bad = c.error(c.cli_in_process("results", "inspect", m1["run"], "--expect-sha256", "0" * 64))
     assert bad["code"] == "digest_mismatch"
 
 
@@ -275,18 +287,13 @@ def test_the_edited_run_publishes_the_same_kind_of_manifest_with_the_new_identit
 # --- the judges, shown to pass on the prototype and to fail on bad cases (they run without the new commands) ---------
 
 
-def test_the_hand_values_and_the_normaliser_are_confirmed_by_the_unchanged_prototype(tmp_path):
-    info = t.make_v1(tmp_path / "v1")
-    motion = t.make_motion(tmp_path / "v1")
-    env = t.standin(tmp_path)
-    ref = c.cli("run", tmp_path / "v1" / "scene.json", motion, "--runs-dir", tmp_path / "runs", "--name", "ref",
-                "--threads", "1", extra_env=env)
-    assert ref.returncode == 0, ref.stdout + ref.stderr
-    run = t.run_folder(ref)
-    assert t.worst(np.load(run / "physics" / "display.npy"), t.expected_physics(info["display"]))[0] <= TOL
-    assert t.worst(np.load(run / "final" / "display.npy"), t.expected_final(info["display"], info["W"]))[0] <= TOL
-    text = t.v1_text(tmp_path / "v1", motion)
-    assert t.first_difference(t.normalise(text), t.v1_feb_with_zero_head(tmp_path / "v1")) is None
+def test_the_hand_values_and_the_normaliser_are_confirmed_by_the_unchanged_prototype(v1_inputs, v1_reference):
+    info = v1_inputs["v1"]
+    assert t.worst(np.load(v1_reference / "physics" / "display.npy"), t.expected_physics(info["display"]))[0] <= TOL
+    assert t.worst(np.load(v1_reference / "final" / "display.npy"), t.expected_final(info["display"], info["W"]))[0] <= TOL
+    folder = v1_inputs["tmp"] / "v1"
+    text = t.v1_text(folder, v1_inputs["motion"])
+    assert t.first_difference(t.normalise(text), t.v1_feb_with_zero_head(folder)) is None
 
 
 def test_the_array_judge_fails_a_two_nanometre_nudge_a_row_swap_and_a_missing_frame(tmp_path):

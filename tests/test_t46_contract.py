@@ -42,6 +42,11 @@ def world(tmp_path_factory):
     return World(tmp=tmp, v1=v1, motion=motion, store=store, rev=rev, env=t.standin(tmp), tissue=t.tissue_id(rev, store))
 
 
+@pytest.fixture
+def copied_store(world, tmp_path):
+    return shutil.copytree(world["store"], tmp_path / "store")
+
+
 def fresh_build(world, name: str) -> Path:
     out = world["tmp"] / name
     shutil.copytree(world["build"], out)
@@ -98,17 +103,18 @@ def test_build_refuses_an_out_inside_the_store(world):
     ("not-a-revision", "invalid", "revision"),
     ("0" * 64, "missing", None),
 ])
-def test_build_refuses_a_bad_or_unknown_revision(world, revision, code, at):
-    err = c.error(c.cli("build", revision, "--store", world["store"], "--profile", "legacy-v1", "--out", world["tmp"] / "b_bad"))
-    assert err["code"] == code and (at is None or err["at"] == at) and not (world["tmp"] / "b_bad").exists()
+def test_build_refuses_a_bad_or_unknown_revision(copied_store, tmp_path, revision, code, at):
+    out = tmp_path / "b_bad"
+    err = c.error(c.cli_in_process("build", revision, "--store", copied_store, "--profile", "legacy-v1", "--out", out))
+    assert err["code"] == code and (at is None or err["at"] == at) and not out.exists()
 
 
-def test_build_refuses_the_wrong_store_id_and_a_missing_profile_file(world):
-    err = c.error(c.cli("build", world["rev"], "--store", world["store"], "--profile", "legacy-v1", "--out",
-                        world["tmp"] / "b_id", "--expect-store-id", "11111111-1111-4111-8111-111111111111"))
+def test_build_refuses_the_wrong_store_id_and_a_missing_profile_file(world, copied_store, tmp_path):
+    err = c.error(c.cli_in_process("build", world["rev"], "--store", copied_store, "--profile", "legacy-v1", "--out",
+                                   tmp_path / "b_id", "--expect-store-id", "11111111-1111-4111-8111-111111111111"))
     assert err["code"] == "store_mismatch" and err["at"] == "store.json#/store_id"
-    err = c.error(c.cli("build", world["rev"], "--store", world["store"], "--profile", world["tmp"] / "no_such.json",
-                        "--out", world["tmp"] / "b_prof"))
+    err = c.error(c.cli_in_process("build", world["rev"], "--store", copied_store, "--profile", tmp_path / "no_such.json",
+                                   "--out", tmp_path / "b_prof"))
     assert err["code"] == "missing" and err["at"] == "--profile"
 
 
@@ -421,12 +427,12 @@ def test_a_numeric_edit_succeeds_with_the_five_keys_and_a_new_revision(world, tm
     ({"op": "set_spring", "id": "x", "value": 1.0}, "patch.ops[0].op"),
     ({"op": "set_fps", "value": 60}, "patch.ops[0].op"),
 ])
-def test_a_bad_numeric_edit_is_refused_where_it_is_wrong_and_changes_nothing(world, tmp_path, op, at):
-    store = tmp_path / "store"
-    shutil.copytree(world["store"], store)
+def test_a_bad_numeric_edit_is_refused_where_it_is_wrong_and_changes_nothing(world, copied_store, tmp_path, op, at):
+    store = copied_store
     before = c.snapshot(store)
     op = {k: (world["tissue"] if v == "TISSUE" else v) for k, v in op.items()}
-    err = c.error(c.cli("scene", "edit", world["rev"], "--store", store, "--patch", patch(world, [op])))
+    err = c.error(c.cli_in_process("scene", "edit", world["rev"], "--store", store, "--patch",
+                                   write_patch(tmp_path / "p.json", [op])))
     assert err["code"] == "invalid" and err["at"] == at, err
     assert c.snapshot(store) == before, "a refused batch left a new version or event behind"
 
@@ -539,9 +545,9 @@ def test_the_resealing_helper_alone_changes_nothing_a_reader_can_see(world, publ
     clean run and for the genuine volume-warning run. So the refusals come from the doctored value, not the helper."""
     for kind in ("clean", "ratio"):
         folder = doctored(world, published, kind, lambda checks: None, f"control_{kind}")
-        mf = c.ok(c.cli("results", "inspect", folder))
+        mf = c.ok(c.cli_in_process("results", "inspect", folder))
         assert mf["status"]["execution"] == "complete"
-    assert c.ok(c.cli("results", "inspect", published["ratio"]))["status"]["plausibility_passed"] is False
+    assert c.ok(c.cli_in_process("results", "inspect", published["ratio"]))["status"]["plausibility_passed"] is False
 
 
 @pytest.mark.parametrize("item", ["b", "b2", "c"])
@@ -550,7 +556,7 @@ def test_results_inspect_refuses_a_published_result_whose_checks_say_a_bone_or_s
         checks["checks"][item]["passed"] = False
 
     folder = doctored(world, published, "clean", fail, f"item_{item}")
-    err = c.error(c.cli("results", "inspect", folder))
+    err = c.error(c.cli_in_process("results", "inspect", folder))
     assert err["code"] == "invalid" and err["at"].startswith("checks.json"), err
 
 
@@ -561,7 +567,7 @@ def test_results_inspect_refuses_a_failed_volume_item_whose_manifest_has_no_warn
 
     folder = doctored(world, published, "ratio", strip, "d_no_warning")
     assert json.loads((folder / "checks.json").read_bytes())["checks"]["d"]["passed"] is False
-    err = c.error(c.cli("results", "inspect", folder))
+    err = c.error(c.cli_in_process("results", "inspect", folder))
     assert err["code"] == "invalid" and err["at"].startswith("checks.json"), err
 
 
@@ -571,17 +577,21 @@ def test_results_inspect_refuses_a_failed_volume_item_whose_only_warning_is_anot
                                "actual": 2.2, "expected": [0.5, 2.0]}]
 
     folder = doctored(world, published, "ratio", swap, "d_other_warning")
-    err = c.error(c.cli("results", "inspect", folder))
+    err = c.error(c.cli_in_process("results", "inspect", folder))
     assert err["code"] == "invalid" and err["at"].startswith("checks.json"), err
 
 
-def test_the_volume_warning_in_results_is_a_summary_not_one_entry_per_element_and_frame(world):
+@pytest.fixture(scope="module")
+def warning_summary(world):
     moves = t.growing_edges()
-    truth = t.volume_truth(moves)  # by hand: (frame, element, ratio), ordered by frame then element
-    assert len(truth) > 200 and all(r > 2.0 for _, _, r in truth), "the fixture is meant to be far above 100 pairs"
     proc = run(world, world["build"], {"move": moves}, "summary")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    folder = t.run_folder(proc)
+    return t.run_folder(proc), t.volume_truth(moves)
+
+
+def test_the_volume_warning_in_results_is_a_summary_not_one_entry_per_element_and_frame(world, warning_summary):
+    folder, truth = warning_summary  # by hand: (frame, element, ratio), ordered by frame then element
+    assert len(truth) > 200 and all(r > 2.0 for _, _, r in truth), "the fixture is meant to be far above 100 pairs"
     mf = c.ok(c.cli("results", "inspect", folder))
     (warning,) = [w for w in mf["status"]["warnings"] if w["code"] == "volume_ratio_out_of_range"]
     assert warning["count"] == len(truth)
@@ -660,7 +670,7 @@ def test_results_inspect_refuses_a_result_whose_solver_failed_or_whose_hard_and_
             checks["checks"][what.split("_")[0]]["passed"] = None
 
     folder = doctored(world, published, "clean", doctor, f"r2_{what}")
-    err = c.error(c.cli("results", "inspect", folder))
+    err = c.error(c.cli_in_process("results", "inspect", folder))
     assert err["code"] == "invalid" and err["at"].startswith("checks.json"), err
 
 
@@ -750,15 +760,13 @@ def test_an_edit_that_repeats_the_stored_value_keeps_the_revision(world, tmp_pat
     assert out["revision"] == world["rev"] and out["parent_revision"] == world["rev"]
 
 
-def test_checks_json_keeps_the_same_bounded_warning_summary_as_results_json(world):
-    proc = run(world, world["build"], {"move": t.growing_edges()}, "summary2")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    folder = t.run_folder(proc)
+def test_checks_json_keeps_the_same_bounded_warning_summary_as_results_json(warning_summary):
+    folder, truth = warning_summary
     in_checks = json.loads((folder / "checks.json").read_bytes())["warnings"]
     in_results = json.loads((folder / "results.json").read_bytes())["status"]["warnings"]
     assert in_checks == in_results
     (warning,) = [w for w in in_checks if w["code"] == "volume_ratio_out_of_range"]
-    assert warning["count"] == len(t.volume_truth(t.growing_edges())) and len(warning["examples"]) <= 100
+    assert warning["count"] == len(truth) and len(warning["examples"]) <= 100
 
 
 # --- ADR-63 point 1: every v2 driver carries its motion channel key ------------------------------------------------------
@@ -795,7 +803,7 @@ def rekeyed_motion(world, path: Path, old: str, new: str) -> Path:
 
 
 def write_patch(path: Path, ops: list) -> Path:
-    path.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": ops}), encoding="utf-8")
+    path.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": ops}), encoding="utf-8", newline="\n")
     return path
 
 
@@ -918,33 +926,34 @@ BAD_CHANNELS = {
 
 
 @pytest.mark.parametrize("case", sorted(BAD_CHANNELS))
-def test_adr63_a_v2_revision_with_a_missing_or_bad_driver_channel_is_refused_on_read_at_that_field(world, tmp_path, case):
+def test_adr63_a_v2_revision_with_a_missing_or_bad_driver_channel_is_refused_on_read_at_that_field(
+        world, copied_store, tmp_path, case):
     """Read time, not only write time: ADR-63 says a v2 revision without `channel` is refused when read, as a structure
     error at that driver. Empty, non-ASCII, non-text and shared channels break the same key the motion is matched by,
     so they are structure too (ADR-56 keeps only parameter value ranges out of the read), and every reader refuses them
     at the field: `scene inspect`, `build` (before it writes anything) and `scene edit` (before it publishes)."""
-    store = tmp_path / "store"
-    shutil.copytree(world["store"], store)
+    store = copied_store
 
     def good(m):  # positive control: the same hand edit with a valid channel reads fine
         m["drivers"][driver_index(m, "plate_drive")]["channel"] = "plate_ok"
 
     control = b.hand_edit(store, world["rev"], good)
-    assert [d.get("channel") for d in b.view(store, control)["drivers"]] == ["head", "plate_ok"]
+    view = c.ok(c.cli_in_process("scene", "inspect", control, "--store", store))
+    assert [d.get("channel") for d in view["drivers"]] == ["head", "plate_ok"]
 
     index = driver_index(b.manifest(store, world["rev"]), "plate_drive")
     bad = b.hand_edit(store, world["rev"], lambda m: BAD_CHANNELS[case](m["drivers"][index]))
     wanted = {f"scene.json#/drivers/{index}/channel"}
     if case == "shared":
         wanted.add(f"scene.json#/drivers/{driver_index(b.manifest(store, world['rev']), 'head')}/channel")
-    err = c.error(c.cli("scene", "inspect", bad, "--store", store))
+    err = c.error(c.cli_in_process("scene", "inspect", bad, "--store", store))
     assert err["code"] == "invalid" and err["at"] in wanted, err
-    err = c.error(c.cli("build", bad, "--store", store, "--profile", "legacy-v1", "--out", tmp_path / "b"))
+    err = c.error(c.cli_in_process("build", bad, "--store", store, "--profile", "legacy-v1", "--out", tmp_path / "b"))
     assert err["code"] == "invalid" and err["at"] in wanted, err
     assert not (tmp_path / "b").exists()
     head = next(d["id"] for d in b.manifest(store, world["rev"])["drivers"] if d["display_name"] == "head")
     before = c.snapshot(store)
-    err = c.error(c.cli("scene", "edit", bad, "--store", store, "--patch", write_patch(
+    err = c.error(c.cli_in_process("scene", "edit", bad, "--store", store, "--patch", write_patch(
         tmp_path / "p.json", [{"op": "rename", "id": head, "display_name": "head_shown"}])))
     assert err["code"] == "invalid" and err["at"] in wanted, err
     assert c.snapshot(store) == before, "a refused edit left a new version or event behind"

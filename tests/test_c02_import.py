@@ -6,12 +6,13 @@ path rules, command, exit codes and the error object, the event) and section 8 (
 constants pinned on tests/fixtures/s1).
 
 Where expected values come from: the constants the spec pins (section 8), recomputed here from the fixture's bytes
-with hashlib/json/struct (tests/c02_support.py, which imports nothing of asrp_core), or bytes of inputs these tests
-build themselves. Never the product's own output. Every command goes through the real command line as a process.
+with hashlib/json/struct (the independent checks in tests/c02_support.py), or bytes of inputs these tests
+build themselves. Never the product's own output. Path and publication tests use real CLI processes.
 """
 
 import json
 import os
+import shutil
 import struct
 import sys
 import uuid
@@ -38,6 +39,7 @@ from c02_support import (
     blob,
     canonical,
     check_store,
+    cli_in_process,
     copy_s1,
     entities,
     error,
@@ -82,12 +84,21 @@ def published(store: Path, out: dict, folder: Path, inventory: dict) -> dict:
     return state
 
 
-@pytest.fixture
-def s1_store(tmp_path):
-    """A store holding S1, and its snapshot."""
-    store = tmp_path / "store"
+@pytest.fixture(scope="module")
+def s1_seed(tmp_path_factory):
+    store = tmp_path_factory.mktemp("c02_import_seed") / "store"
     out = imported(import_v1(S1, store))
     return store, out
+
+
+@pytest.fixture
+def s1_store(tmp_path, s1_seed):
+    seed, out = s1_seed
+    return shutil.copytree(seed, tmp_path / "store"), out.copy()
+
+
+def import_in_process(source, store, *more):
+    return cli_in_process("scene", "import-v1", source, "--store", store, *more)
 
 
 # --- guards: the spec's constants and these tests' own helpers (they pass on any code) ---------------------------
@@ -211,7 +222,7 @@ def test_a_declaration_that_is_not_strict_json_is_refused_and_nothing_is_publish
     before = snapshot(store)
     src = copy_s1(tmp_path / "src")
     replace_once(src / "scene.json", *STRICT[case])
-    err = error(import_v1(src, store), 1)
+    err = error(import_in_process(src, store), 1)
     assert err["code"] == "invalid", err
     assert snapshot(store) == before  # no event, no blob, no version
 
@@ -304,7 +315,7 @@ def test_an_obj_with_the_wrong_sha256_reports_both_digests(tmp_path, s1_store):
     src = copy_s1(tmp_path / "src")
     data = (src / "jaw.obj").read_bytes()
     (src / "jaw.obj").write_bytes(data[:-2] + b"1\n")  # same length, last coordinate changed
-    err = error(import_v1(src, store), 1)
+    err = error(import_in_process(src, store), 1)
     assert err["code"] == "digest_mismatch", err
     assert (err["expected"], err["actual"]) == (JAW_SHA, sha((src / "jaw.obj").read_bytes()))
     assert snapshot(store) == before
@@ -315,7 +326,7 @@ def test_a_tet_file_whose_content_no_longer_matches_its_own_digest_is_refused(tm
     before = snapshot(store)
     src = copy_s1(tmp_path / "src")
     replace_once(src / "tissue_tet.json", b"[5.0, 0.0, 0.0]", b"[6.0, 0.0, 0.0]")  # node 1 moved, same length
-    err = error(import_v1(src, store), 1)
+    err = error(import_in_process(src, store), 1)
     assert err["code"] in ("digest_mismatch", "invalid"), err
     assert snapshot(store) == before
 
@@ -323,11 +334,11 @@ def test_a_tet_file_whose_content_no_longer_matches_its_own_digest_is_refused(tm
 def test_the_expected_store_id_is_checked(tmp_path, s1_store):
     store, first = s1_store
     before = snapshot(store)
-    err = error(import_v1(S1, store, "--expect-store-id", str(uuid.uuid4())), 1)
+    err = error(import_in_process(S1, store, "--expect-store-id", str(uuid.uuid4())), 1)
     assert err["code"] == "store_mismatch", err
     assert snapshot(store) == before
     missing = tmp_path / "nowhere"
-    err = error(import_v1(S1, missing, "--expect-store-id", first["store_id"]), 1)
+    err = error(import_in_process(S1, missing, "--expect-store-id", first["store_id"]), 1)
     assert err["code"] == "missing", err
     assert not missing.exists()  # an expected identity never creates a store
     right = imported(import_v1(S1, store, "--expect-store-id", first["store_id"]))  # the control: the right U works

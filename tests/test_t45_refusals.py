@@ -44,32 +44,43 @@ CAPTURE_FAULTS = {
 }
 
 
-def refused_without_a_trace(tmp_path, edit, code="invalid"):
-    """Import the draft's fixture, then a faulty copy of it into the same store: the second is refused, stdout is empty
-    and the store is byte for byte what it was."""
-    store = tmp_path / "store"
-    t.bundle_import(t.Bundle.minimal(tmp_path / "good"), store)
+@pytest.fixture(scope="module")
+def v2_seed(tmp_path_factory):
+    return v2_store(tmp_path_factory.mktemp("t45_refusal_seed"))
+
+
+@pytest.fixture
+def copied_v2_store(tmp_path, v2_seed):
+    seed, revision = v2_seed
+    return shutil.copytree(seed, tmp_path / "store"), revision
+
+
+def refused_without_a_trace(tmp_path, store, edit, code="invalid"):
+    """A faulty import must leave the valid store byte for byte as it was, with empty stdout."""
     before = c.snapshot(store)
     bad = t.Bundle.minimal(tmp_path / "bad")
     edit(bad)
-    err = c.error(c.cli("import-bundle", bad.root, "--store", store))
+    err = c.error(c.cli_in_process("import-bundle", bad.root, "--store", store))
     assert err["code"] == code, err
     assert c.snapshot(store) == before
     return err
 
 
 @pytest.mark.parametrize("fault", sorted(CAPTURE_FAULTS))
-def test_a_faulty_capture_is_refused_at_the_field(tmp_path, fault):
+def test_a_faulty_capture_is_refused_at_the_field(tmp_path, copied_v2_store, fault):
     name, change, at, actual = CAPTURE_FAULTS[fault]
-    err = refused_without_a_trace(tmp_path, lambda b: b.edit(name, raw=change) if isinstance(change, tuple) else b.edit(name, change))
+    store, _ = copied_v2_store
+    err = refused_without_a_trace(tmp_path, store,
+                                  lambda b: b.edit(name, raw=change) if isinstance(change, tuple) else b.edit(name, change))
     assert err["at"].startswith(at[:-1]) if at.endswith("*") else err["at"] == at, err
     assert actual is None or err["actual"] == actual, err
 
 
-def test_a_changed_obj_under_its_old_seal_is_a_digest_mismatch_naming_it(tmp_path):
+def test_a_changed_obj_under_its_old_seal_is_a_digest_mismatch_naming_it(tmp_path, copied_v2_store):
     def swap(b):  # same size, one coordinate changed, the seal left as it was
         b.edit("ziva_meshes/zGeoSkin.obj", raw=(b"v 1 0 0", b"v 2 0 0"), seal=False)
-    err = refused_without_a_trace(tmp_path, swap, "digest_mismatch")
+    store, _ = copied_v2_store
+    err = refused_without_a_trace(tmp_path, store, swap, "digest_mismatch")
     assert "zGeoSkin.obj" in err["at"]
 
 
@@ -104,13 +115,15 @@ MANIFEST_FAULTS = {
 
 
 @pytest.mark.parametrize("fault", sorted(MANIFEST_FAULTS))
-def test_a_faulty_manifest_is_refused_at_the_exact_field(tmp_path, fault):
+def test_a_faulty_manifest_is_refused_at_the_exact_field(copied_v2_store, fault):
     change, at, bare = MANIFEST_FAULTS[fault]
-    store, revision = v2_store(tmp_path)
-    err = c.error(t.inspect(store, t.hand_edit(store, revision, change)))
+    store, revision = copied_v2_store
+    bad = t.hand_edit(store, revision, change)
+    err = c.error(c.cli_in_process("scene", "inspect", bad, "--store", store))
     assert (err["code"], err["at"]) == ("invalid", at)
     assert not bare or (err["actual"], err["expected"]) == (None, None)
-    assert t.view(store, revision)["revision"] == revision, "the valid revision still reads"
+    assert c.ok(c.cli_in_process("scene", "inspect", revision, "--store", store))["revision"] == revision, \
+        "the valid revision still reads"
 
 
 @pytest.mark.parametrize("field, value", [("nu", 0.6), ("E_mpa", -1.0)])
@@ -183,14 +196,14 @@ def test_a_killed_writer_leaves_the_store_usable(tmp_path):
 
 
 @pytest.mark.parametrize("which", ["a surface mesh", "the adopted weights"])
-def test_one_changed_byte_in_a_referenced_blob_is_a_digest_mismatch_at_inspect(tmp_path, which):
-    store, revision = v2_store(tmp_path)
+def test_one_changed_byte_in_a_referenced_blob_is_a_digest_mismatch_at_inspect(copied_v2_store, which):
+    store, revision = copied_v2_store
     m = t.manifest(store, revision)
     digest = (m["surfaces"][0]["mesh"] if which == "a surface mesh" else m["attachments"][0]["source_weights"]["blob"])["sha256"]
     blob = store / "blobs" / digest
     data = blob.read_bytes()
     blob.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))  # same length: only a hash can see it
-    err = c.error(t.inspect(store, revision))
+    err = c.error(c.cli_in_process("scene", "inspect", revision, "--store", store))
     assert err["code"] == "digest_mismatch" and digest in err["at"].replace("\\", "/"), err
 
 

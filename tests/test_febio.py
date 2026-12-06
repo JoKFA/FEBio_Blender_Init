@@ -119,18 +119,32 @@ def test_read_node_series_refuses_a_missing_file_a_bad_row_and_a_folder_in_the_n
 
 def test_step_counter_agrees_with_steps_done_however_the_log_arrives(tmp_path):
     log = tmp_path / "grow.log"
-    text = "\n".join(f"{'-' * 5} converged at time : {i}\nother text {i}\n" for i in range(40)).encode()
-    for piece in (1, 7, 64, 1000):  # arbitrary cuts, including ones inside a line
-        log.write_bytes(b"")
-        counter = febio.StepCounter(log)
-        assert counter.poll() == 0
-        for i in range(0, len(text), piece):
-            with log.open("ab") as f:
-                f.write(text[i:i + piece])
-            now = counter.poll()
-            assert now <= febio.steps_done(log) and now >= febio.steps_done(log) - 1  # a half-written line may lag by one
-        assert counter.poll() == febio.steps_done(log) == 40
-    assert febio.StepCounter(tmp_path / "missing.log").poll() == 0
+    counter = febio.StepCounter(log)
+    assert counter.poll() == febio.steps_done(log) == 0  # file absent
+    log.write_bytes(b"")
+    assert counter.poll() == febio.steps_done(log) == 0  # file created empty
+
+    chunks = [
+        (b"----- con", 0, 0),                        # cut inside the keyword
+        (b"verged at time : 1", 0, 1),              # steps_done sees the match before the newline
+        (b"", 0, 1),                                # an empty poll keeps the partial line
+        (b"\r", 0, 1),
+        (b"\n", 1, 1),                             # complete a split CRLF
+        (b"other text\n--- converged at time : 2\n--- converged at time : 3\r\n", 3, 3),
+        (b"", 3, 3),
+    ]
+    for chunk, complete, visible in chunks:
+        with log.open("ab") as f:
+            f.write(chunk)
+        assert counter.poll() == complete and febio.steps_done(log) == visible
+
+    keyword = b"- converged at time"
+    for size, byte in enumerate(keyword + b"\n", start=1):
+        with log.open("ab") as f:
+            f.write(bytes([byte]))
+        assert counter.poll() == (3 if size <= len(keyword) else 4)
+        assert febio.steps_done(log) == (3 if size < len(keyword) else 4)
+    assert counter.poll() == febio.steps_done(log) == 4
 
 
 def test_s1_dynamic_jaw_runs_in_real_febio(tmp_path):
