@@ -126,6 +126,9 @@ def _edge_inputs(manifest, objects, surface, blobs):
         loc = at + "/source_weights"
         v2.require(row["source_surface_id"] == surface["id"] and weights["blob"] is not None,
                    loc, "Expected a weight map on the tissue surface", actual=identity)
+        if weights["default"] != 0:
+            raise RevisionError("unsupported", "legacy-v1 requires a zero attachment weight default",
+                                loc, expected=0, actual=weights["default"])
         dense, order = v2.read_weights(blobs[weights["blob"]["sha256"]], surface, loc)
         valid = (isinstance(order, list) and all(v2.count(i) and i < len(dense) for i in order)
                  and len(set(order)) == len(order))
@@ -223,7 +226,8 @@ def _parameters(manifest, tissue):
     scale = manifest["coordinates"]["physics_length_scale"]["value"]
     solver = manifest["solver"]
     defaults = dict(numerical_damping_rhoi=generate.RHOI, motion_between_frames="linear")
-    values_solver = {**defaults, **_values(solver)}
+    values_solver = {**defaults, **{key: value for key, value in _values(solver).items()
+                                  if value is not None or key not in defaults}}
     for field in ("fps", "substeps_per_frame", "gravity_mm_per_s2", "damping"):
         v2.require(field in values_solver, f"scene.json#/solver/{field}/value", "Required solver setting is absent")
     return scale, dict(id=material["id"], object_id=tissue["id"], **{k: values[k] for k in MATERIAL}), dict(

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from asrp_core import build, plausibility, playback, results, trajectory
+from asrp_core import build, checks, plausibility, playback, results, trajectory
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.revision_store import RevisionError
@@ -23,8 +23,6 @@ RESERVED = {
 }
 AT = "results.json#"
 LAYERS = ("physics", "final")
-VOLUME_WARNING = "volume_ratio_out_of_range"
-VOLUME_EXAMPLE_LIMIT = 100
 
 
 def _timeline(frames, fps):
@@ -115,15 +113,22 @@ def _object(data, name):
     return value
 
 
-def _volume_summary(report, object_id, frames, elements):
-    """Reapply the publish rule to the archived checks and summarize the volume exceptions."""
+def _verified_warnings(report, snapshot, frames):
+    """Verify the recorded publish gates against the sealed build and warning summary."""
+    solver = report.get("solver")
+    v2.require(isinstance(solver, dict) and type(solver.get("exit_code")) is int and solver["exit_code"] == 0
+               and solver.get("normal_termination") is True, CHECKS + "#/solver",
+               "FEBio must exit successfully and report normal termination")
+
     checks_at = CHECKS + "#/checks"
     entries = report.get("checks")
     v2.require(isinstance(entries, dict), checks_at, "Missing plausibility checks")
-    for name in ("b", "b2", "c"):
+    model = snapshot.static
+    required = {"b": bool(model.hard), "b2": any(group.kind == "spring" for group in model.groups), "c": False}
+    for name, must_pass in required.items():
         item = entries.get(name)
         v2.require(isinstance(item, dict) and "passed" in item
-                   and (item["passed"] is True or item["passed"] is None),
+                   and (item["passed"] is True or (item["passed"] is None and not must_pass)),
                    f"{checks_at}/{name}", "A required plausibility check failed or is missing")
 
     at = checks_at + "/d"
@@ -146,40 +151,48 @@ def _volume_summary(report, object_id, frames, elements):
                "The overall verdict does not match the plausibility checks")
     warnings = report.get("warnings")
     warnings_at = CHECKS + "#/warnings"
-    v2.require(isinstance(warnings, list) and len(warnings) == count, warnings_at,
-               "Volume warnings do not match the number of out-of-range ratios")
-    if count == 0:
-        return []
+    v2.require(isinstance(warnings, list) and len(warnings) == (1 if count else 0), warnings_at,
+               "Expected one summary for out-of-range volumes")
+    if not count:
+        return warnings
 
-    examples, worst, worst_key = [], None, None
-    previous = (-1, -1)
-    smallest, largest = float("inf"), 0
-    for i, warning in enumerate(warnings):
-        location = f"{warnings_at}/{i}"
-        v2.require(isinstance(warning, dict) and warning.get("code") == VOLUME_WARNING
-                   and warning.get("object_id") == object_id and warning.get("expected") == [low, high],
-                   location, "Only volume ratio warnings are allowed")
-        element, frame, ratio = warning.get("element"), warning.get("frame"), warning.get("actual")
+    warning = warnings[0]
+    object_id = snapshot.record["mesh"]["object_id"]
+    elements = len(snapshot.mesh.tets)
+    v2.require(isinstance(warning, dict) and warning.get("code") == checks.VOLUME_WARNING
+               and v2.count(warning.get("count")) and warning["count"] == count <= frames * elements
+               and warning.get("expected") == [low, high], warnings_at, "Invalid volume warning summary")
+
+    def sample_key(sample, at):
+        v2.require(isinstance(sample, dict) and set(sample) == {"object_id", "element", "frame", "ratio"}
+                   and sample["object_id"] == object_id, at, "Invalid volume warning sample")
+        element, frame, ratio = sample["element"], sample["frame"], sample["ratio"]
         v2.require(v2.count(element) and element < elements and v2.count(frame) and frame < frames
-                   and v2.number(ratio) and minimum <= ratio <= maximum and (ratio < low or ratio > high)
-                   and (frame, element) > previous,
-                   location, "Invalid or out-of-order volume warning")
-        previous = (frame, element)
-        smallest, largest = min(smallest, ratio), max(largest, ratio)
-        sample = dict(object_id=object_id, element=element, frame=frame, ratio=ratio)
-        if i < VOLUME_EXAMPLE_LIMIT:
-            examples.append(sample)
-        # The bounds are reciprocal. Ties pick the latest frame and then the first element.
-        severity = ratio if ratio > high else 1.0 / ratio
-        key = (severity, frame, -element)
-        if worst_key is None or key > worst_key:
-            worst, worst_key = sample, key
-    v2.require((minimum >= low or smallest == minimum) and (maximum <= high or largest == maximum),
-               warnings_at, "Volume warnings do not include the recorded extreme ratios")
-    # The original diagnostic fields point to the worst sample for existing readers.
-    return [dict(code=VOLUME_WARNING, count=count, worst=worst, examples=examples,
-                 object_id=object_id, element=worst["element"], frame=worst["frame"],
-                 actual=worst["ratio"], expected=[low, high])]
+                   and v2.number(ratio) and minimum <= ratio <= maximum and (ratio < low or ratio > high),
+                   at, "Invalid volume warning sample")
+        return frame, element
+
+    worst = warning.get("worst")
+    worst_frame, worst_element = sample_key(worst, warnings_at + "/0/worst")
+    severity = checks.volume_severity(worst["ratio"])
+    v2.require(worst["ratio"] in (minimum, maximum)
+               and severity == max(checks.volume_severity(minimum), checks.volume_severity(maximum))
+               and warning.get("object_id") == object_id and warning.get("element") == worst_element
+               and warning.get("frame") == worst_frame and warning.get("actual") == worst["ratio"],
+               warnings_at + "/0/worst", "Worst sample differs from the recorded volume extrema")
+
+    examples = warning.get("examples")
+    v2.require(isinstance(examples, list) and 0 < len(examples) <= min(count, checks.VOLUME_EXAMPLE_LIMIT),
+               warnings_at + "/0/examples", "Invalid number of volume warning examples")
+    previous = (-1, -1)
+    for index, sample in enumerate(examples):
+        location = f"{warnings_at}/0/examples/{index}"
+        key = sample_key(sample, location)
+        v2.require(key > previous, location, "Volume warning examples must be in frame and element order")
+        if key == (worst_frame, worst_element):
+            v2.require(sample == worst, location, "Example and worst sample differ at the same element and frame")
+        previous = key
+    return warnings
 
 
 def derive(root, data, formats, snapshot=None):
@@ -218,12 +231,13 @@ def _derive(root, data, need, snapshot):
     v2.require(motion["frames"] == frames and abs(motion["fps"] - fps) <= 1e-9
                and execution["landmarks_applied"] == (motion.get("landmarks") is not None), AT + "/timeline")
     samples = _object(data[SAMPLES], SAMPLES)
-    v2.require(samples["build_id"] == record["build_id"] and samples["frames"] == frames and samples["fps"] == fps,
+    v2.require(samples["build_id"] == record["build_id"] and samples["frames"] == frames and samples["fps"] == fps
+               and samples.get("physics_length_scale") == record["physics_length_scale"],
                AT + "/evidence")
     v2.require(execution["status"] == "complete" and check["publish"] is True and
                check["build_id"] == record["build_id"] and check["attempt_uuid"] == execution["attempt_uuid"],
                AT + "/status")
-    warnings = _volume_summary(check, record["mesh"]["object_id"], frames, len(snapshot.mesh.tets))
+    warnings = _verified_warnings(check, snapshot, frames)
     v2.require(len(check["records"]["record_times"]) == frames - 1, CHECKS + "#/records")
     if execution["keep_xplt"]:
         evidence.append(need("model.xplt", "febio-xplt"))

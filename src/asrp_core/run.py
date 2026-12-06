@@ -296,6 +296,18 @@ def execute(
     return _finish(run_dir, record, status, failure, frames, proc, keep_xplt=keep_xplt)
 
 
+def unlink_with_retry(path: Path) -> None:
+    """Windows may hold a finished FEBio process's file handle for a moment."""
+    for attempt in range(50):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.1)
+
+
 def _finish(run_dir: Path, record: dict, status: str, failure, frames: int, proc, *, keep_xplt: bool = False) -> Result:
     if status != "complete":
         shutil.rmtree(run_dir / "physics", ignore_errors=True)  # a failed run shows no results, ever (04 sec. 9)
@@ -304,17 +316,10 @@ def _finish(run_dir: Path, record: dict, status: str, failure, frames: int, proc
         data_file = febio.data_file(run_dir / FEB_NAME, febio.NODE_DATA_NAME)
     except ValueError:
         data_file = None  # not a plain name: it was refused when the results were read, and nothing is deleted
-    for attempt in range(50):  # Windows may hold the killed FEBio's file handle for a moment
-        try:
-            if not (status == "complete" and keep_xplt):
-                (run_dir / PLOT_NAME).unlink(missing_ok=True)  # derived, large (04 sec. 4)
-            if data_file == febio.NODE_DATA_FILE:  # likewise the raw node data: it is read into physics/positions.npy
-                (run_dir / data_file).unlink(missing_ok=True)  # and not kept; a file with any other name is not ours
-            break
-        except PermissionError:
-            if attempt == 49:
-                raise
-            time.sleep(0.1)
+    if not (status == "complete" and keep_xplt):
+        unlink_with_retry(run_dir / PLOT_NAME)
+    if data_file == febio.NODE_DATA_FILE:  # only remove the raw positions file we own
+        unlink_with_retry(run_dir / data_file)
     (run_dir / CANCEL_FILE).unlink(missing_ok=True)
     if status == "cancelled":
         failure = febio.Failure(None, "cancelled by the user")

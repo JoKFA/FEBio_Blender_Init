@@ -54,6 +54,7 @@ import json
 import shutil
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -407,16 +408,27 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
             raise SceneRunError(str(e), trajectory_path.name) from e
         raise SceneRunError(str(e)) from e
     generated_s = time.perf_counter() - t0
-    with tempfile.TemporaryDirectory() as tmp:
-        feb = Path(tmp) / run.FEB_NAME
-        feb.write_text(model.feb_text, encoding="ascii", newline="\n")
-        prepared = run.Prepared(
-            feb, "generated", ["asrp", "run", scene_path.name, trajectory_path.name],
-            {"generator": {w.split(".", 1)[1]: v for w, v, _ in generator_settings(model) if w.startswith("generator.")}
-             | {"spring_offset_delta_febio_mm": model.delta}},
-            _inputs(model, trajectory_path, revision_inputs), length_scale=model.k)
-        result = run.execute(prepared, runs_dir, exe, name or trajectory_path.stem, on_progress, cancel, timeout, threads,
-                              on_start, **({"keep_xplt": True} if keep_xplt else {}))
+    result = None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            feb = Path(tmp) / run.FEB_NAME
+            feb.write_text(model.feb_text, encoding="ascii", newline="\n")
+            prepared = run.Prepared(
+                feb, "generated", ["asrp", "run", scene_path.name, trajectory_path.name],
+                {"generator": {w.split(".", 1)[1]: v for w, v, _ in generator_settings(model) if w.startswith("generator.")}
+                 | {"spring_offset_delta_febio_mm": model.delta}},
+                _inputs(model, trajectory_path, revision_inputs), length_scale=model.k)
+            result = run.execute(prepared, runs_dir, exe, name or trajectory_path.stem, on_progress, cancel, timeout, threads,
+                                  on_start, **({"keep_xplt": True} if keep_xplt else {}))
+        return _finish_scene_run(result, model, trajectory_path, generated_s, revision_inputs, keep_xplt)
+    except BaseException:
+        if keep_xplt and result is not None:
+            with suppress(OSError):
+                run.unlink_with_retry(result.run_dir / run.PLOT_NAME)
+        raise
+
+
+def _finish_scene_run(result, model, trajectory_path, generated_s, revision_inputs, keep_xplt):
     run_dir = result.run_dir
     t1 = time.perf_counter()
     record = provenance.read(run_dir)
@@ -487,7 +499,7 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
     # Only an explicit False is a failure; None is "not run" (the reason is in the check). (a) must always run.
     passed = status == "complete" and checks["a"].passed is True and all(c.passed is not False for c in checks.values())
     if keep_xplt and not passed:
-        (run_dir / run.PLOT_NAME).unlink(missing_ok=True)
+        run.unlink_with_retry(run_dir / run.PLOT_NAME)
     report["passed"] = passed
     report["not_run"] = {key: c.message for key, c in checks.items() if c.passed is None}
     febio_s = record.get("timing", {}).get("febio_seconds")

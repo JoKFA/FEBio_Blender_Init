@@ -1,5 +1,7 @@
 """The FEBio 4 cold-start writer and the official dynamic free-body example."""
 
+from copy import copy
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -48,7 +50,9 @@ def decode_motion(raw, path, record, skin):
     found = trajectory.landmark_translations(motion)
     moves = None
     if found is not None:
-        names, tracks = found
+        names, tracks = found  # trajectory.from_json already refuses duplicate names.
+        v2.require(np.isfinite(tracks).all(), at + "/landmarks/translations_mm",
+                   "Landmark translations must be finite")
         v2.require(skin is not None, at + "/landmarks", "Build has no landmark binding")
         columns = {n: i for i, n in enumerate(skin.names)}
         moves = np.zeros((motion.frames, len(columns), 3))
@@ -86,7 +90,8 @@ def _written_transform(samples, body, k, frames):
 
 
 def write_cold_start(snapshot, motion):
-    record, model = snapshot.record, snapshot.static
+    record, model = snapshot.record, copy(snapshot.static)
+    model.bodies = {name: replace(body) for name, body in model.bodies.items()}
     solver = record["solver_defaults"]
     values = solver["values"]
     model.trajectory = motion
@@ -111,7 +116,8 @@ def write_cold_start(snapshot, motion):
             tracks[b["object_id"]] = _written_transform(samples, b, model.k, model.frames)
             model.bodies[b["name"]].transforms = tracks[b["object_id"]]
     return model, tracks, dict(format="asrp-cold-start-samples/1", build_id=record["build_id"],
-                               fps=model.fps, frames=model.frames, substeps_per_frame=model.substeps, curves=curves)
+                               fps=model.fps, frames=model.frames, physics_length_scale=model.k,
+                               substeps_per_frame=model.substeps, curves=curves)
 
 
 def write_official_dy01(path: Path) -> None:
@@ -125,38 +131,22 @@ def write_official_dy01(path: Path) -> None:
     ramp = [(0, 0), (1, 1)]
     curves = [generate.load_controller(i, f"LC{i}", ramp, "SMOOTH", extension) for i in (1, 2)]
     curves.append(generate.load_controller(3, "LC3", [(0, 1), (1, 1)], extension=extension))
+    control = generate.dynamic_control(
+        10, 0.1, plot="PLOT_MAJOR_ITRS", output="OUTPUT_MAJOR_ITRS", retries=5, opt_iter=10, dtmin=0.01,
+        plot_range="0,-1",
+        solver_settings=(
+            "<equation_scheme>staggered</equation_scheme>",
+            "<lstol>0.9</lstol>", "<lsmin>0.01</lsmin>", "<lsiter>5</lsiter>", "<max_refs>15</max_refs>",
+            "<dtol>0.001</dtol>", "<etol>0.01</etol>", "<rtol>0</rtol>",
+            "<rhoi>-2</rhoi>", "<alpha>1</alpha>", "<beta>0.25</beta>", "<gamma>0.5</gamma>",
+            '<qn_method type="BFGS"><max_ups>10</max_ups></qn_method>',
+        ),
+    )
+    loads = generate.load_section(generate.body_load("const", ['<x lc="1">0</x>', '<y lc="2">0</y>', '<z lc="3">1</z>']))
     text = f"""<?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
   <Module type="solid"/>
-  <Control>
-    <analysis>DYNAMIC</analysis>
-    <time_steps>10</time_steps>
-    <step_size>0.1</step_size>
-    <plot_range>0,-1</plot_range>
-    <plot_level>PLOT_MAJOR_ITRS</plot_level>
-    <output_level>OUTPUT_MAJOR_ITRS</output_level>
-    <time_stepper type="default">
-      <max_retries>5</max_retries>
-      <opt_iter>10</opt_iter>
-      <dtmin>0.01</dtmin>
-      <dtmax>0.1</dtmax>
-    </time_stepper>
-    <solver type="solid">
-      <equation_scheme>staggered</equation_scheme>
-      <lstol>0.9</lstol>
-      <lsmin>0.01</lsmin>
-      <lsiter>5</lsiter>
-      <max_refs>15</max_refs>
-      <dtol>0.001</dtol>
-      <etol>0.01</etol>
-      <rtol>0</rtol>
-      <rhoi>-2</rhoi>
-      <alpha>1</alpha>
-      <beta>0.25</beta>
-      <gamma>0.5</gamma>
-      <qn_method type="BFGS"><max_ups>10</max_ups></qn_method>
-    </solver>
-  </Control>
+{control}
   <Material>
 {material}
   </Material>
@@ -169,17 +159,11 @@ def write_official_dy01(path: Path) -> None:
   <MeshDomains>
     <SolidDomain name="tissue" mat="tissue"/>
   </MeshDomains>
-  <Loads>
-    <body_load type="const"><x lc="1">0</x><y lc="2">0</y><z lc="3">1</z></body_load>
-  </Loads>
+{loads}
   <LoadData>
 {chr(10).join(curves)}
   </LoadData>
-  <Output>
-    <logfile>
-      <node_data data="x;y;z" name="positions" delim="," file="positions.txt"/>
-    </logfile>
-  </Output>
+{generate.node_output()}
 </febio_spec>
 """
     path.write_text(text, encoding="ascii", newline="\n")

@@ -266,6 +266,8 @@ def _fields(fields, table, at, required=(), admit=True):
                   or key in ("mode", "correspondence", "maintain_offset", "damping", "envelope")
                   and "not_applicable" in value["handling"]
                   or key == "envelope" and "unreadable" in value["handling"]))
+        absent |= (table == "solver" and key in ("numerical_damping_rhoi", "motion_between_frames")
+                   and value["value"] is None)
         require(not admit or absent or VALUE_CHECKS[key](value["value"]), path + "/value")
 
 

@@ -465,6 +465,49 @@ def load_controller(identity, name, points, interpolation="LINEAR", extension=""
             f"{rows}\n      </points>\n    </load_controller>")
 
 
+def dynamic_control(steps, dt, *, plot, output, retries, opt_iter, dtmin, solver_settings,
+                    dtmax_controller=None, plot_range=None):
+    """Write a dynamic solid Control block, with the caller's time and solver settings."""
+    controller = "" if dtmax_controller is None else f' lc="{dtmax_controller}"'
+    plot_span = "" if plot_range is None else f"    <plot_range>{plot_range}</plot_range>\n"
+    settings = "\n".join(f"      {line}" for line in solver_settings)
+    return f"""  <Control>
+    <analysis>DYNAMIC</analysis>
+    <time_steps>{steps}</time_steps>
+    <step_size>{_num(dt)}</step_size>
+{plot_span}    <plot_level>{plot}</plot_level>
+    <output_level>{output}</output_level>
+    <time_stepper type="default">
+      <max_retries>{retries}</max_retries>
+      <opt_iter>{opt_iter}</opt_iter>
+      <dtmin>{_num(dtmin)}</dtmin>
+      <dtmax{controller}>{_num(dt)}</dtmax>
+    </time_stepper>
+    <solver type="solid">
+{settings}
+    </solver>
+  </Control>"""
+
+
+def body_load(kind, parameters, *, name=None):
+    label = "" if name is None else f' name="{_x(name)}"'
+    rows = "\n".join(f"      {parameter}" for parameter in parameters)
+    return f'    <body_load{label} type="{kind}">\n{rows}\n    </body_load>'
+
+
+def load_section(*loads):
+    entries = "\n".join(loads)
+    return f"  <Loads>\n{entries}\n  </Loads>"
+
+
+def node_output():
+    return f"""  <Output>
+    <logfile>
+      <node_data data="x;y;z" name="{febio.NODE_DATA_NAME}" delim="," file="{febio.NODE_DATA_FILE}"/>
+    </logfile>
+  </Output>"""
+
+
 def _feb(m: Model, *, material=None, samples=None, control=None) -> str:
     k = m.k
     node_lines, bodies, springs, anchors_of = allocate_nodes(m)
@@ -540,7 +583,7 @@ def _feb(m: Model, *, material=None, samples=None, control=None) -> str:
 
             if samples is not None:
                 samples.append(dict(body=b.name, dof=dof, controller_id=len(curves),
-                                    unit="mm" if kind == "rigid_displacement" else "rad",
+                                    unit="febio_length" if kind == "rigid_displacement" else "rad",
                                     points=[[float(t), float(v)] for t, v in curves[-1]],
                                     frame_values=[float(v) for v in values]))
     load_lines = []
@@ -549,31 +592,19 @@ def _feb(m: Model, *, material=None, samples=None, control=None) -> str:
             load_lines.append(load_controller(i, "must_points", [(t, dt) for t in times], "STEP"))
         else:
             load_lines.append(load_controller(i, f"lc{i}", points))
-    gravity = "\n".join(f'      <{axis} lc="1">{_num(FEBIO_GRAVITY_SIGN * g)}</{axis}>' for axis, g in zip("xyz", m.gravity))
-    if m.mass_damping:  # nothing is written for 0, so a scene without damping gives the .feb it always gave
-        gravity += ('\n    </body_load>\n    <body_load name="damping" type="mass damping">\n'
-                    f"      <C>{_num(m.mass_damping)}</C>")
+    control_xml = dynamic_control(
+        (m.frames - 1) * m.substeps, dt, plot="PLOT_MUST_POINTS", output="OUTPUT_MUST_POINTS",
+        retries=control["max_retries"], opt_iter=control["opt_iter"], dtmin=dt * control["dtmin_fraction"],
+        dtmax_controller=2, solver_settings=('<qn_method type="BFGS"/>', f"<rhoi>{_num(m.rhoi)}</rhoi>"))
+    gravity = [f'<{axis} lc="1">{_num(FEBIO_GRAVITY_SIGN * g)}</{axis}>' for axis, g in zip("xyz", m.gravity)]
+    loads = [body_load("const", gravity, name="gravity")]
+    if m.mass_damping:  # A zero damping rate keeps the same .feb as before damping was supported.
+        loads.append(body_load("mass damping", [f"<C>{_num(m.mass_damping)}</C>"], name="damping"))
     return f"""<?xml version="1.0" encoding="ISO-8859-1"?>
 <!-- written by asrp_core.generate (T-06a): coordinates are geometric mm x k = {_num(k)} (ADR-36) -->
 <febio_spec version="4.0">
   <Module type="solid"/>
-  <Control>
-    <analysis>DYNAMIC</analysis>
-    <time_steps>{(m.frames - 1) * m.substeps}</time_steps>
-    <step_size>{_num(dt)}</step_size>
-    <plot_level>PLOT_MUST_POINTS</plot_level>
-    <output_level>OUTPUT_MUST_POINTS</output_level>
-    <time_stepper type="default">
-      <max_retries>{control["max_retries"]}</max_retries>
-      <opt_iter>{control["opt_iter"]}</opt_iter>
-      <dtmin>{_num(dt * control["dtmin_fraction"])}</dtmin>
-      <dtmax lc="2">{_num(dt)}</dtmax>
-    </time_stepper>
-    <solver type="solid">
-      <qn_method type="BFGS"/>
-      <rhoi>{_num(m.rhoi)}</rhoi>
-    </solver>
-  </Control>
+{control_xml}
   <Material>
 {chr(10).join(materials)}
   </Material>
@@ -597,19 +628,11 @@ def _feb(m: Model, *, material=None, samples=None, control=None) -> str:
   <Discrete>
 {chr(10).join(discrete)}
   </Discrete>
-  <Loads>
-    <body_load name="gravity" type="const">
-{gravity}
-    </body_load>
-  </Loads>
+{load_section(*loads)}
   <LoadData>
 {chr(10).join(load_lines)}
   </LoadData>
-  <Output>
-    <logfile>
-      <node_data data="x;y;z" name="{febio.NODE_DATA_NAME}" delim="," file="{febio.NODE_DATA_FILE}"/>
-    </logfile>
-  </Output>
+{node_output()}
 </febio_spec>
 """
 

@@ -717,8 +717,8 @@ class LatticeReport:
     outside_max_mm: float
     embedded_rest_max_mm: float  # largest difference between the embedded display mesh at rest and the surface
     rebuild_identical: bool | None  # building again from the same input gives the same content hash
-    cubes_touched: int  # cubes a surface sample falls in
-    cubes_kept: int  # touched cubes plus the ones they enclose
+    cubes_touched: int | None  # cubes a surface sample falls in
+    cubes_kept: int | None  # touched cubes plus the ones they enclose
     boundary_genus: int  # informational: a welded lattice need not have a manifold boundary
     nonmanifold_edges: int  # informational
     failures: list[str]
@@ -751,11 +751,12 @@ def check_lattice(mesh: TetMesh, vertices_mm, triangles, cell_mm: float, shift_m
     else:
         rest_error = float("inf")
     identical = None
-    cubes, touched = (), 0
+    kept, touched = None, None
     if check_rebuild:
         again = lattice_tetrahedralize(vertices, triangles, cell_mm, shift_mm)
         identical = content_sha256(again.nodes, again.tets) == content_sha256(mesh.nodes, mesh.tets)
         cubes, touched = lattice_cubes(vertices, triangles, cell_mm, shift_mm)
+        kept = len(cubes)
     bad_edges, _, _, genus = surface_topology(boundary_faces(mesh.tets))
 
     failures = []
@@ -780,7 +781,7 @@ def check_lattice(mesh: TetMesh, vertices_mm, triangles, cell_mm: float, shift_m
         failures.append("building again from the same input gave different bytes")
     return LatticeReport(
         q, components, int((counts > 2).sum()), int((out > LATTICE_OUTSIDE_TOL_MM).sum()), float(out.max()),
-        rest_error, identical, touched, len(cubes), genus, bad_edges, failures,
+        rest_error, identical, touched, kept, genus, bad_edges, failures,
     )  # fmt: skip
 
 

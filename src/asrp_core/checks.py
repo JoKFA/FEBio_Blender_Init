@@ -6,11 +6,13 @@ from dataclasses import asdict
 
 import numpy as np
 
-from asrp_core import embed, febio, run, simulate, tetmesh
+from asrp_core import embed, febio, plausibility, run, simulate, tetmesh
 from asrp_core.revision_store import RevisionError
 
 POSITIONS = febio.NODE_DATA_FILE
 CHECKS = "checks.json"
+VOLUME_WARNING = "volume_ratio_out_of_range"
+VOLUME_EXAMPLE_LIMIT = 100
 _FLOAT = r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
 STEP = re.compile(r"\*Step\s*=\s*([0-9]+)")
 TIME = re.compile(r"\*Time\s*=\s*(" + _FLOAT + ")")
@@ -76,10 +78,16 @@ def positions(path, node_ids, fps, frames):
     return values, dict(record_steps=steps, record_times=times, raw_times=raw_times, node_count=len(node_ids))
 
 
+def volume_severity(ratio):
+    """Distance from rest as a factor, treating reciprocal ratios equally."""
+    return ratio if ratio >= 1 else 1.0 / ratio
+
+
 def _volume_warnings(model, node_frames, object_id):
     mesh = model.mesh
     original = tetmesh.signed_volumes(mesh.nodes, mesh.tets)
-    warnings = []
+    low, high = plausibility.VOLUME_RATIO_MIN, plausibility.VOLUME_RATIO_MAX
+    count, examples, worst, worst_key = 0, [], None, None
     for frame, nodes in enumerate(node_frames):
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             ratio = tetmesh.signed_volumes(nodes, mesh.tets) / original
@@ -90,10 +98,25 @@ def _volume_warnings(model, node_frames, object_id):
             raise RevisionError("invalid", "Non-positive or non-finite deformed volume",
                                 f"{CHECKS}#/objects/{object_id}/elements/{element}",
                                 actual=dict(frame=frame, ratio=value if math.isfinite(value) else str(value)))
-        for element in np.flatnonzero((ratio < 0.5) | (ratio > 2.0)):
-            warnings.append(dict(code="volume_ratio_out_of_range", object_id=object_id, element=int(element),
-                                 frame=frame, actual=float(ratio[element]), expected=[0.5, 2.0]))
-    return warnings
+        outside = np.flatnonzero((ratio < low) | (ratio > high))
+        count += len(outside)
+        examples.extend(dict(object_id=object_id, element=int(i), frame=frame, ratio=float(ratio[i]))
+                        for i in outside[:VOLUME_EXAMPLE_LIMIT - len(examples)])
+        if len(outside):
+            for element in (int(ratio.argmin()), int(ratio.argmax())):
+                value = float(ratio[element])
+                if low <= value <= high:
+                    continue
+                key = (volume_severity(value), frame, -element)
+                if worst_key is None or key > worst_key:
+                    worst_key = key
+                    worst = dict(object_id=object_id, element=element, frame=frame, ratio=value)
+    if worst is None:
+        return []
+    # Keep the original diagnostic fields as aliases for the worst sample.
+    return [dict(code=VOLUME_WARNING, count=count, worst=worst, examples=examples,
+                 object_id=object_id, element=worst["element"], frame=worst["frame"],
+                 actual=worst["ratio"], expected=[low, high])]
 
 
 def evaluate(snapshot, model, raw, report):
@@ -101,7 +124,10 @@ def evaluate(snapshot, model, raw, report):
     surface = next(s for s in snapshot.record["result_seed"]["surfaces"] if s["object_id"] == tissue)
     rest = snapshot.rests[surface["surface_id"]]
     model.display, model.faces = np.array(rest["vertices_mm"]), rest["faces"]
-    accepted = raw / model.k
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        accepted = raw / model.k
+    if not np.isfinite(accepted).all():
+        raise RevisionError("invalid", "Positions must stay finite after dividing by the physics length scale", POSITIONS)
     node_frames = np.concatenate([model.mesh.nodes[None], accepted[:, :len(model.mesh.nodes)]])
     warnings = _volume_warnings(model, node_frames, tissue)
     physics = np.stack([embed.apply(snapshot.embedding, nodes) for nodes in node_frames])

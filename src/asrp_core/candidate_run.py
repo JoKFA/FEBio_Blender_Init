@@ -52,9 +52,10 @@ def _fail(folder, report, exc):
     else:
         error = RevisionError("invalid", f"{exception_type}: {exc}", checks.CHECKS)
 
-    for name in (run.PLOT_NAME, run.CANCEL_FILE):
-        with suppress(OSError):
-            (folder / name).unlink(missing_ok=True)
+    with suppress(OSError):
+        run.unlink_with_retry(folder / run.PLOT_NAME)
+    with suppress(OSError):
+        (folder / run.CANCEL_FILE).unlink(missing_ok=True)
 
     failure_path = folder / checks.CHECKS
     try:
@@ -98,11 +99,12 @@ def _run_solver(folder, model, exe, timeout, threads):
             if failure:
                 raise RevisionError("solver_failed", failure.message, "--timeout")
         except BaseException:
-            if proc is not None and proc.poll() is None:
-                febio.kill_tree(proc)
+            if proc is not None:
+                febio.kill_tree(proc)  # also waits for the process before plot cleanup
             raise
     end = checks.solve_log(folder, proc.returncode, model.fps, model.frames)
-    return dict(final_converged_seconds=end, wall_seconds=time.perf_counter() - started, exit_code=proc.returncode)
+    return dict(final_converged_seconds=end, wall_seconds=time.perf_counter() - started,
+                exit_code=proc.returncode, normal_termination=True)
 
 
 def _start(build_dir, motion_path, runs, proposed_name, exe, args):
@@ -181,7 +183,7 @@ def _publish(folder, snapshot, physics, final, execution, report, payloads, form
             raise RevisionError("io", "FEBio wrote an empty plot file", run.PLOT_NAME)
         formats[run.PLOT_NAME] = "febio-xplt"
     else:
-        (folder / run.PLOT_NAME).unlink(missing_ok=True)
+        run.unlink_with_retry(folder / run.PLOT_NAME)
     payloads[results_candidate.RUN] = store.canonical(execution)
     payloads[checks.CHECKS] = store.canonical(report)
     manifest = results_candidate.derive(folder, payloads, formats, snapshot)
