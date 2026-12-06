@@ -149,6 +149,10 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
         if len(formats) != len(value["evidence"]):
             raise RevisionError("invalid", "Duplicate evidence path", f"{name}#/evidence")
         actual = results_candidate.derive(root, files, formats)
+        status = value["status"]
+        if isinstance(status, dict) and canonical(status.get("warnings")) != canonical(actual["status"]["warnings"]):
+            raise RevisionError("invalid", "The manifest warnings differ from the verified checks",
+                                results_candidate.CHECKS + "#/warnings")
     elif kind == "legacy_run":
         from asrp_core import legacy_results
 

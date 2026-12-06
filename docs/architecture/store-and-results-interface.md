@@ -138,7 +138,7 @@ run COMPLETE: 46 frames; plausibility PASSED (1 not run: c: the trajectory does 
 asrp build REVISION --store STORE --profile legacy-v1 --out BUILD [--expect-store-id UUID]
 ~~~
 
-从 `asrp-scene/2` 版本封存计算网格、材料、原序静止面、显示绑定、粘连支撑与 N/mm、驱动和 FEBio 编号。库只读。输出目录须位于库外且尚未存在。成功时 stdout 一行 JSON，含 `build_id`、`manifest`（`build.json`）、`revision`、`store_id`、`warnings`。同版本与配置得到同一建造身份。建造目录采用内部格式，格式更新后可从原版本重建。
+从 `asrp-scene/2` 版本封存计算网格、材料、原序静止面、显示绑定、粘连支撑与 N/mm、驱动和 FEBio 编号。库只读。输出目录须位于库外且尚未存在。成功时 stdout 一行 JSON，含 `build_id`、`manifest`（`build.json`）、`revision`、`store_id`、`warnings`。同版本与配置在同一机器和运行环境（含 NumPy）下可复现建造身份，跨机器复现尚未验证。建造目录采用内部格式，格式更新后可从原版本重建。
 
 `--profile` 也可传 JSON 文件。内置 `legacy-v1` 使用场景首选四面体网格。显式配置可选择网格文件或生成规则格子。缺引用、摘要不符、节点或索引无效均会拒绝建造。配置要求唇缝时，细网格还须保留参考面的开口。
 

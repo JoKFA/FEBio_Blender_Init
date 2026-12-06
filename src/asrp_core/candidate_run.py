@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -34,6 +35,51 @@ def _json(folder, name, value):
 
 def _progress(item):
     print(f"progress   frame {min(item.done, item.total)} / {item.total}", flush=True)
+
+
+def _required_marker(folder):
+    _json(folder, results.REQUIRED_NAME, {"format": results.REQUIRED_FORMAT})
+
+
+def _fail(folder, report, exc):
+    exception_type = type(exc).__name__
+    if isinstance(exc, KeyboardInterrupt):
+        error = RevisionError("cancelled", "Cancelled by the user")
+    elif isinstance(exc, RevisionError):
+        error = exc
+    elif isinstance(exc, OSError):
+        error = RevisionError("io", f"{exception_type}: {exc}", exc.filename)
+    else:
+        error = RevisionError("invalid", f"{exception_type}: {exc}", checks.CHECKS)
+
+    for name in (run.PLOT_NAME, run.CANCEL_FILE):
+        with suppress(OSError):
+            (folder / name).unlink(missing_ok=True)
+
+    failure_path = folder / checks.CHECKS
+    try:
+        if not (folder / results.REQUIRED_NAME).exists():
+            _required_marker(folder)
+        details = {key: str(value) if isinstance(value, Path) else value for key, value in error.details.items()}
+        details["exception_type"] = exception_type
+        failure = dict(report, publish=False, failure=details)
+        try:
+            raw = store.canonical(failure)
+        except (ValueError, TypeError):
+            raw = store.canonical({key: failure[key] for key in
+                                   ("format", "build_id", "attempt_uuid", "publish", "failure")})
+        with tempfile.TemporaryDirectory(prefix=".diagnostic-", dir=folder, ignore_cleanup_errors=True) as pending:
+            diagnostic = Path(pending) / checks.CHECKS
+            diagnostic.write_bytes(raw)
+            os.replace(diagnostic, failure_path)
+    except Exception as diagnostic_error:
+        error.details["message"] += f" (Could not save diagnostics: {type(diagnostic_error).__name__}: {diagnostic_error})"
+    else:
+        print(f"report     {failure_path}", flush=True)
+    error_exit(error)
+    cancelled = error.details["code"] == "cancelled"
+    print(f"run {'CANCELLED' if cancelled else 'FAILED'}: no results written", flush=True)
+    return 2 if cancelled else 1
 
 
 def _run_solver(folder, model, exe, timeout, threads):
@@ -68,13 +114,13 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
     except (ValueError, OverflowError, FloatingPointError) as exc:
         raise RevisionError("invalid", str(exc), str(motion_path) + "#/drivers") from exc
     executable_hash = store.sha256(exe.read_bytes())
-    folder = run.new_run_dir(runs, proposed_name)
-    _json(folder, results.REQUIRED_NAME, {"format": results.REQUIRED_FORMAT})
-    print(f"run folder {folder}", flush=True)
     identity = str(uuid4())
     build_id = snapshot.record["build_id"]
     report = dict(format="asrp-cold-start-checks/1", build_id=build_id, attempt_uuid=identity, publish=False)
+    folder = run.new_run_dir(runs, proposed_name)
     try:
+        _required_marker(folder)
+        print(f"run folder {folder}", flush=True)
         payloads = {results_candidate.BUILD_DIR + name: data for name, data in snapshot.files.items()}
         formats = {results_candidate.BUILD_DIR + ref["path"]: ref["format"] for ref in snapshot.record["files"]}
         formats[results_candidate.BUILD_DIR + build.NAME] = build.FORMAT
@@ -107,33 +153,11 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
                          env=febio.thread_env(args.threads), timeout_seconds=args.timeout,
                          febio_args=febio.command(run.FEB_NAME, run.LOG_NAME, run.PLOT_NAME, exe)[1:])
         _publish(folder, snapshot, physics, final, execution, report, payloads, formats)
-    except (RevisionError, OSError, ValueError, ArithmeticError, KeyboardInterrupt) as exc:
-        (folder / run.PLOT_NAME).unlink(missing_ok=True)
-        (folder / run.CANCEL_FILE).unlink(missing_ok=True)
-        if isinstance(exc, KeyboardInterrupt):
-            exc = RevisionError("cancelled", "Cancelled by the user")
-        elif isinstance(exc, OSError):
-            exc = RevisionError("io", str(exc), exc.filename)
-        elif not isinstance(exc, RevisionError):
-            exc = RevisionError("invalid", str(exc), checks.CHECKS)
-        report.update(publish=False, failure=exc.details)
-        failure_path = folder / checks.CHECKS
-        with tempfile.TemporaryDirectory(prefix=".diagnostic-", dir=folder) as pending:
-            diagnostic = Path(pending) / checks.CHECKS
-            try:
-                details = {k: str(v) if isinstance(v, Path) else v for k, v in exc.details.items()}
-                diagnostic.write_bytes(store.canonical({**report, "failure": details}))
-            except ValueError:
-                diagnostic.write_bytes(store.canonical(dict(format=report["format"], build_id=build_id,
-                                                             attempt_uuid=identity, publish=False, failure=details)))
-            os.replace(diagnostic, failure_path)
-        print(f"report     {failure_path}", flush=True)
-        error_exit(exc)
-        cancelled = exc.details["code"] == "cancelled"
-        print(f"run {'CANCELLED' if cancelled else 'FAILED'}: no results written", flush=True)
-        return 2 if cancelled else 1
+    except (Exception, KeyboardInterrupt) as exc:
+        return _fail(folder, report, exc)
 
-    (folder / run.CANCEL_FILE).unlink(missing_ok=True)
+    with suppress(OSError):
+        (folder / run.CANCEL_FILE).unlink(missing_ok=True)
     if report["warnings"]:
         print("WARNING  deformed volume ratio is outside [0.5, 2.0]", flush=True)
     print(f"report     {folder / checks.CHECKS}", flush=True)
@@ -168,7 +192,7 @@ def _publish(folder, snapshot, physics, final, execution, report, payloads, form
     results._check_file_references(folder, manifest, results.RESULTS_NAME, legacy=False)
     if (folder / run.CANCEL_FILE).exists():
         raise RevisionError("cancelled", "Cancelled by the user")
-    with tempfile.TemporaryDirectory(prefix=".publish-", dir=folder) as pending:
+    with tempfile.TemporaryDirectory(prefix=".publish-", dir=folder, ignore_cleanup_errors=True) as pending:
         path = Path(pending) / results.RESULTS_NAME
         store.write_new(path, store.canonical(manifest))
         if not store.install_new(path, folder / results.RESULTS_NAME):

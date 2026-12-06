@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from asrp_core import build, playback, results, trajectory
+from asrp_core import build, plausibility, playback, results, trajectory
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.revision_store import RevisionError
@@ -23,6 +23,8 @@ RESERVED = {
 }
 AT = "results.json#"
 LAYERS = ("physics", "final")
+VOLUME_WARNING = "volume_ratio_out_of_range"
+VOLUME_EXAMPLE_LIMIT = 100
 
 
 def _timeline(frames, fps):
@@ -113,6 +115,73 @@ def _object(data, name):
     return value
 
 
+def _volume_summary(report, object_id, frames, elements):
+    """Reapply the publish rule to the archived checks and summarize the volume exceptions."""
+    checks_at = CHECKS + "#/checks"
+    entries = report.get("checks")
+    v2.require(isinstance(entries, dict), checks_at, "Missing plausibility checks")
+    for name in ("b", "b2", "c"):
+        item = entries.get(name)
+        v2.require(isinstance(item, dict) and "passed" in item
+                   and (item["passed"] is True or item["passed"] is None),
+                   f"{checks_at}/{name}", "A required plausibility check failed or is missing")
+
+    at = checks_at + "/d"
+    volume = entries.get("d")
+    v2.require(isinstance(volume, dict) and type(volume.get("passed")) is bool,
+               at, "Missing volume plausibility verdict")
+    numbers = volume.get("numbers")
+    v2.require(isinstance(numbers, dict), at, "Missing volume plausibility evidence")
+    low, high = plausibility.VOLUME_RATIO_MIN, plausibility.VOLUME_RATIO_MAX
+    minimum, maximum = numbers.get("min_volume_ratio"), numbers.get("max_volume_ratio")
+    count, inverted = numbers.get("out_of_bound_tets"), numbers.get("inverted_tets")
+    v2.require(v2.number(minimum) and v2.number(maximum) and 0 < minimum <= maximum
+               and v2.count(inverted) and inverted == 0,
+               at, "Published volume ratios must be finite and positive")
+    v2.require(numbers.get("volume_ratio_bound") == [low, high]
+               and v2.count(count) and (count == 0) == (low <= minimum <= maximum <= high)
+               and volume["passed"] is (count == 0),
+               at, "Volume verdict does not match the recorded ratios")
+    v2.require(report.get("plausibility_passed") is (count == 0), CHECKS + "#/plausibility_passed",
+               "The overall verdict does not match the plausibility checks")
+    warnings = report.get("warnings")
+    warnings_at = CHECKS + "#/warnings"
+    v2.require(isinstance(warnings, list) and len(warnings) == count, warnings_at,
+               "Volume warnings do not match the number of out-of-range ratios")
+    if count == 0:
+        return []
+
+    examples, worst, worst_key = [], None, None
+    previous = (-1, -1)
+    smallest, largest = float("inf"), 0
+    for i, warning in enumerate(warnings):
+        location = f"{warnings_at}/{i}"
+        v2.require(isinstance(warning, dict) and warning.get("code") == VOLUME_WARNING
+                   and warning.get("object_id") == object_id and warning.get("expected") == [low, high],
+                   location, "Only volume ratio warnings are allowed")
+        element, frame, ratio = warning.get("element"), warning.get("frame"), warning.get("actual")
+        v2.require(v2.count(element) and element < elements and v2.count(frame) and frame < frames
+                   and v2.number(ratio) and minimum <= ratio <= maximum and (ratio < low or ratio > high)
+                   and (frame, element) > previous,
+                   location, "Invalid or out-of-order volume warning")
+        previous = (frame, element)
+        smallest, largest = min(smallest, ratio), max(largest, ratio)
+        sample = dict(object_id=object_id, element=element, frame=frame, ratio=ratio)
+        if i < VOLUME_EXAMPLE_LIMIT:
+            examples.append(sample)
+        # The bounds are reciprocal. Ties pick the latest frame and then the first element.
+        severity = ratio if ratio > high else 1.0 / ratio
+        key = (severity, frame, -element)
+        if worst_key is None or key > worst_key:
+            worst, worst_key = sample, key
+    v2.require((minimum >= low or smallest == minimum) and (maximum <= high or largest == maximum),
+               warnings_at, "Volume warnings do not include the recorded extreme ratios")
+    # The original diagnostic fields point to the worst sample for existing readers.
+    return [dict(code=VOLUME_WARNING, count=count, worst=worst, examples=examples,
+                 object_id=object_id, element=worst["element"], frame=worst["frame"],
+                 actual=worst["ratio"], expected=[low, high])]
+
+
 def derive(root, data, formats, snapshot=None):
     """Verify contents and derive every public manifest field from the same bytes."""
     def need(name, fmt):
@@ -154,9 +223,8 @@ def _derive(root, data, need, snapshot):
     v2.require(execution["status"] == "complete" and check["publish"] is True and
                check["build_id"] == record["build_id"] and check["attempt_uuid"] == execution["attempt_uuid"],
                AT + "/status")
-    v2.require(check["plausibility_passed"] is (not check["warnings"]) and isinstance(check["warnings"], list)
-               and all(check["checks"][name]["passed"] in (True, None) for name in ("b", "b2", "c"))
-               and len(check["records"]["record_times"]) == frames - 1, AT + "/status")
+    warnings = _volume_summary(check, record["mesh"]["object_id"], frames, len(snapshot.mesh.tets))
+    v2.require(len(check["records"]["record_times"]) == frames - 1, CHECKS + "#/records")
     if execution["keep_xplt"]:
         evidence.append(need("model.xplt", "febio-xplt"))
     surfaces, streams, tracks = [], [], []
@@ -197,4 +265,4 @@ def _derive(root, data, need, snapshot):
                 coordinates=results.COORDINATES, producer=dict(adapter=None, writer=WRITER, software=execution["software"]),
                 evidence=sorted(evidence, key=lambda item: item["path"]), surfaces=surfaces, streams=streams,
                 timeline=timeline, rigid_tracks=tracks, status=dict(execution="complete", verification_scope="sealed_build",
-                warnings=check["warnings"], plausibility_passed=check["plausibility_passed"]))
+                warnings=warnings, plausibility_passed=check["plausibility_passed"]))

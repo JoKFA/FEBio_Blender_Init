@@ -396,10 +396,17 @@ def load(root, *, sealed=None):
         v2.require(len(data) == ref["bytes"], name, "Member length differs from its descriptor")
         payloads[name], by_path[name] = data, ref
     if sealed is None:
-        actual = {p.relative_to(root).as_posix() for p in root.rglob("*")
-                  if not p.is_dir() or p.is_symlink() or p.is_junction()}
-        v2.require(actual == set(payloads), AT + "/files", "Unexpected members in build closure",
-                   actual=sorted(actual - set(payloads)))
+        browser_files = {"thumbs.db", "desktop.ini", ".ds_store"}
+        extra = []
+        for path in root.rglob("*"):
+            name = path.relative_to(root).as_posix()
+            if name in payloads:
+                continue
+            if path.is_symlink() or path.is_junction():
+                extra.append(name)
+            elif not path.is_dir() and path.name.casefold() not in browser_files:
+                extra.append(name)
+        v2.require(not extra, AT + "/files", "Unexpected members in build closure", actual=sorted(extra))
     try:
         return _decode(record, payloads, by_path)
     except (ValueError, IndexError, TypeError, KeyError, AttributeError, OverflowError) as exc:
