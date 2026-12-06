@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import hashlib
 import json
 import math
@@ -27,7 +28,6 @@ SCENE_NAME = "scene.json"
 STORE_FORMAT = "asrp-store/1"
 STORE_NAME = "store.json"
 HEX64 = re.compile(r"[a-f0-9]{64}")
-SHORT_NAME = re.compile(r"~[0-9]")
 SHARING_VIOLATION = 32
 INSTALL_ATTEMPTS = 6
 INSTALL_RETRY_DELAY = 0.05
@@ -44,13 +44,13 @@ class RevisionError(Exception):
 
 def logical_path(name: str, reserved: frozenset[str] = frozenset()) -> str:
     """The one rule for a relative file name taken from a record (a scene reference or a name in a results record):
-    forward-slash form, no empty, dot or dot-dot segment, no Windows device or short name, and a first segment that
+    forward-slash form, no empty, dot or dot-dot segment, no Windows device, and a first segment that
     is not one of `reserved` (lower-case names, compared case-insensitively). `ntpath.isreserved` also refuses a
     segment with a control or forbidden character or a trailing dot or space, but it reads `C:` or `C:x` as a drive
     and passes them, so a colon (drive letter, data stream) is refused here."""
     path = name.replace("\\", "/")
     parts = path.split("/")
-    if (":" in path or any(part in ("", ".", "..") or ntpath.isreserved(part) or SHORT_NAME.search(part)
+    if (":" in path or any(part in ("", ".", "..") or ntpath.isreserved(part)
                            for part in parts)
             or parts[0].casefold() in reserved):
         raise RevisionError("invalid", "Unsafe or reserved relative file path", name)
@@ -200,7 +200,13 @@ def _store_path(root: Path, name: str) -> Path:
 
 
 def _read(root: Path, name: str) -> bytes:
-    return read_regular(root, _store_path(root, name))
+    path = _store_path(root, name)
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise RevisionError("invalid", "Expected a regular file", path)
+        return path.read_bytes()
+    except FileNotFoundError as exc:
+        raise RevisionError("missing", "File is missing", path) from exc
 
 
 def _read_canonical(data: bytes, at) -> dict:
@@ -302,27 +308,53 @@ def install_new(source: Path, target: Path) -> bool:
             return True
 
 
-def _store_for_import(root: Path, expected: str | None) -> str:
+def _store_for_import(root: Path, expected: str | None, *, initialize: bool):
     try:
         return open_store(root, expected)
     except RevisionError as exc:
         if exc.details["code"] != "missing" or expected is not None:
             raise
-    root.mkdir(parents=True, exist_ok=True)
-    if any(path.name != ".stage" or not path.is_dir() for path in root.iterdir()):
-        # The directory listing may include files installed by a concurrent initializer.
+    for path in root.iterdir():
+        if path.name == ".stage" and _store_path(root, path.name).is_dir():
+            continue
+        if path.name == ".writer.lock" and _store_path(root, path.name).is_file():
+            continue
+        # Another writer may have initialized the store during the directory scan.
         try:
             return open_store(root)
         except RevisionError as exc:
             if exc.details["code"] != "missing":
                 raise
             raise RevisionError("invalid", "Non-empty folder has no scene store identity", root) from exc
+    if not initialize:
+        return None
     with _staging(root) as stage:
         data = canonical(dict(format=STORE_FORMAT, store_id=str(uuid4())))
         candidate = stage / STORE_NAME
         write_new(candidate, data)
-        install_new(candidate, root / STORE_NAME)
+        candidate.rename(root / STORE_NAME)
         return open_store(root)
+
+
+@contextmanager
+def _scene_writer(root: Path):
+    import msvcrt
+
+    lock = _store_path(root, ".writer.lock")
+    if lock.exists() and not lock.is_file():
+        raise RevisionError("invalid", "Expected a regular lock file", lock)
+    with lock.open("a+b") as stream:
+        stream.seek(0)
+        try:
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            code = "store_busy" if exc.errno == errno.EACCES else "io"
+            raise RevisionError(code, str(exc), lock) from exc
+        yield
+
+
+def _install_scene(staged: Path, target: Path) -> None:
+    staged.rename(target)
 
 
 def _manifest_bytes(root: Path, revision: str) -> bytes:
@@ -356,24 +388,24 @@ def _read_blob(root: Path, descriptor: dict) -> bytes:
     return data
 
 
-def read_revision(root: Path, revision: str) -> V1Revision:
+def read_manifest(root: Path, revision: str) -> dict:
+    return _read_canonical(_manifest_bytes(root, revision), root / "scenes" / revision / SCENE_NAME)
+
+
+def read_revision(root: Path, revision: str, *, manifest: dict | None = None) -> V1Revision:
     """Verify an existing manifest against its declaration, entities and complete blob closure."""
-    from asrp_core.v1_revision import FORMAT, read_frozen_v1
+    from asrp_core.v1_revision import FORMAT, SCENE_FORMAT, read_frozen_v1
 
     at = root / "scenes" / revision / SCENE_NAME
-    raw = _manifest_bytes(root, revision)
-    manifest = _read_canonical(raw, at)
+    if manifest is None:
+        manifest = read_manifest(root, revision)
+    if manifest.get("format_version") == "asrp-scene/2":
+        raise RevisionError("unsupported_format", "This command requires a v1 revision",
+                            "scene.json#/format_version", SCENE_FORMAT, "asrp-scene/2")
     if (set(manifest) != {"format", "scene", "files", "entities"} or manifest["format"] != FORMAT
             or not isinstance(manifest["files"], list) or not isinstance(manifest["entities"], list)):
         raise RevisionError("invalid", "Invalid v1 revision manifest", at)
     return read_frozen_v1(manifest, lambda descriptor: _read_blob(root, descriptor), at)
-
-
-def _verify_published(root: Path, revision: str, manifest: bytes, blobs: dict[str, bytes]) -> None:
-    verify_bytes(_manifest_bytes(root, revision), manifest, root / "scenes" / revision / SCENE_NAME)
-    for digest, data in blobs.items():
-        name = f"blobs/{digest}"
-        verify_bytes(_read(root, name), data, root / name)
 
 
 class TestBarrier:
@@ -412,51 +444,58 @@ class TestBarrier:
 def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: str | None = None,
             parent_revision: str | None = None, note: str | None = None, source_hint: str | None = None) -> dict:
     """Install a frozen closure, then its manifest, then one event for this invocation."""
-    store_id = _store_for_import(root, expected_store_id) if action == "import_v1" else open_store(root, expected_store_id)
+    if action == "edit" or expected_store_id is not None:
+        open_store(root, expected_store_id)
+    root.mkdir(parents=True, exist_ok=True)
+    _store_for_import(root, expected_store_id, initialize=False)
+    with _scene_writer(root):
+        store_id = _store_for_import(root, expected_store_id, initialize=True)
+        return _publish(root, frozen, action, parent_revision, note, source_hint, store_id)
+
+
+def _publish(root, frozen, action, parent_revision, note, source_hint, store_id):
     manifest = canonical(frozen.manifest)
     revision = sha256(manifest)
     blobs = dict(frozen.blobs())
     barrier = TestBarrier()
     for name in ("blobs", "scenes", "history"):
         _mkdir(root, name)
-    target = root / "scenes" / revision
-    if os.path.lexists(target):
-        _verify_published(root, revision, manifest, blobs)
+    target = _store_path(root, f"scenes/{revision}")
 
     event_id = str(uuid4())
     event = dict(event_id=event_id, action=action, parent_revision=parent_revision, revision=revision,
                  time_utc=datetime.now(UTC).isoformat().replace("+00:00", "Z"), actor=None, note=note,
-                 source_hint=source_hint if action == "import_v1" else None,
+                 source_hint=source_hint,
                  source_json_sha256=frozen.manifest["scene"]["sha256"] if action == "import_v1" else None,
                  warnings=frozen.warnings)
     with _staging(root) as stage:
+        event_file = stage / "event.json"
+        write_new(event_file, canonical(event))
+        destination_event = _store_path(root, f"history/{event_id}.json")
+        if os.path.lexists(destination_event):
+            raise RevisionError("conflict", "History event ID already exists", destination_event)
         for digest, data in blobs.items():
             name = f"blobs/{digest}"
-            destination = root / name
-            installed = False
-            if not os.path.lexists(destination):
-                candidate = stage / digest
-                write_new(candidate, data, halfway=barrier.callback("blob_partial", candidate, sha256=digest))
-                installed = install_new(candidate, destination)
-            verify_bytes(_read(root, name), data, destination)
-            if installed:
-                barrier.reach("blob_installed", destination, sha256=digest)
+            destination = _store_path(root, name)
+            if os.path.lexists(destination):
+                verify_bytes(_read(root, name), data, destination)
+                continue
+            candidate = stage / digest
+            write_new(candidate, data, halfway=barrier.callback("blob_partial", candidate, sha256=digest))
+            candidate.rename(destination)
+            barrier.reach("blob_installed", destination, sha256=digest)
 
         candidate = stage / "revision"
         candidate.mkdir()
         staged_manifest = candidate / SCENE_NAME
         write_new(staged_manifest, manifest,
                halfway=barrier.callback("manifest_partial", staged_manifest, revision=revision))
-        install_new(candidate, target)
-        _verify_published(root, revision, manifest, blobs)
+        if os.path.lexists(target):
+            verify_bytes(_manifest_bytes(root, revision), manifest, target / SCENE_NAME)
+        else:
+            _install_scene(candidate, target)
         barrier.reach("revision_installed", target, revision=revision)
 
-        candidate = stage / "event.json"
-        event_data = canonical(event)
-        write_new(candidate, event_data)
-        name = f"history/{event_id}.json"
-        destination = root / name
-        if not install_new(candidate, destination):
-            raise RevisionError("conflict", "History event ID already exists", destination)
-        barrier.reach("event_installed", destination, revision=revision, event_id=event_id)
+        event_file.rename(destination_event)
+        barrier.reach("event_installed", destination_event, revision=revision, event_id=event_id)
     return dict(store_id=store_id, revision=revision, event_id=event_id, warnings=frozen.warnings)

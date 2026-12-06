@@ -6,7 +6,7 @@
 
 ## 1. 适用范围
 
-下列命令与例子用于 T-44 已有的版本库、视图、编辑、结果、回放、作业和原型引用。v1 专用读取由 [T-55](../tasks/T-55.md) 在仍用的工具改读新格式后退役。新场景及会话分别见 [场景与数据](scene-and-data.md) 和 [会话与结果](sessions-and-results.md)。首次交付的外部契约由 [ADR-62](../decisions/ADR-62.md) 管理。
+场景库接受 v1 归档与 `asrp-scene/2`。v2 提供静态包导入、旧场景迁移、摘要视图与边溯源。v1 专用读取由 [T-55](../tasks/T-55.md) 退役。场景及会话分别见 [场景与数据](scene-and-data.md) 和 [会话与结果](sessions-and-results.md)。首次交付的外部契约由 [ADR-62](../decisions/ADR-62.md) 管理。
 
 ## 2. 命令行接口与示例
 
@@ -30,6 +30,7 @@
 - `usage`：缺少源路径或 `--store`，或参数非法（退出 `2`）。
 - `missing`：源目录、`scene.json`、依赖文件缺失，或带 `--expect-store-id` 时目标库不存在。
 - `store_mismatch`：`--expect-store-id` 与库内 `store.json` 的 `store_id` 不符。
+- `store_busy`：已有场景发布占用 `STORE/.writer.lock`。
 - `unsupported_format`：源声明的 `format_version` 不是 `asrp-scene/1`，或四面体网格格式版本不受支持。
 - `digest_mismatch`：依赖文件与声明中的 SHA-256 不符，或库中已有同路径文件字节不符。
 - `invalid`：非法 JSON、路径越界或不安全、非空目标目录无库标识、实体或 v1 校验失败，或已有目标版本损坏。
@@ -54,7 +55,7 @@
 - `missing`：场景库、版本清单或任一引用 blob 缺失。
 - `store_mismatch`：`--expect-store-id` 与库的 `store_id` 不符。
 - `digest_mismatch`：清单、blob 或四面体网格内容摘要与记录不符。
-- `unsupported_format`：归档场景声明格式不是 `asrp-scene/1`。
+- `unsupported_format`：归档场景声明格式既不是 `asrp-scene/1` 也不是 `asrp-scene/2`（v2 摘要见 2.8）。
 - `invalid`：版本号非法、非规范 JSON、版本目录含多余文件、实体表/闭包与声明不符，或 OBJ/四面体几何与引用非法。
 - `io`：读取文件系统错误。
 
@@ -87,7 +88,11 @@
 - `conflict`：历史事件 ID 冲突。
 - `io`：读写或安装文件时发生文件系统错误。
 
+`asrp-scene/2` 支持对物体、粘连和驱动批量执行 `rename`。ID、`source_to_id` 和 blob 保持原值。重复提交相同名称得到同一版本及新事件。v2 数值编辑报 `invalid`，位置为 `patch.ops[i].op`。场景发布占锁时，编辑返回 `store_busy`。
+
 ### 2.4 `asrp run`（带场景库与作业登记）
+
+传入 v2 库版本时返回 `unsupported_format`，位置为 `scene.json#/format_version`。
 
 核验库与版本后将不可变闭包复制到私有目录执行冷启动求解；成功收尾时原子发布 `results.json`，带 `--job` 时同时写入 `jobs/<job_id>.json` 与 `job-binding.json`。原有的文件模式 `asrp run <scene.json> <trajectory.json>`（成功时同样发布 `results.json`）与 `--feb` 保持兼容。
 
@@ -190,7 +195,49 @@ run COMPLETE: 46 frames; plausibility PASSED (1 not run: c: the trajectory does 
 - `invalid`：`--document`/`--binding` 非 UUIDv4、`--owner-file` 非已解析绝对路径（或 `-`）、库标识损坏，或 `jobs` 非目录/发生重定向。
 - `io`：读取场景库或作业目录发生文件系统错误。
 
+### 2.8 v2 导入、迁移、查询
+
+```text
+asrp import-bundle BUNDLE --store STORE [--expect-store-id U]
+asrp scene migrate-v1 SOURCE --store STORE [--expect-store-id U]
+asrp scene inspect R --store STORE [--expect-store-id U] [--edge ID --bundle DIR]
+```
+
+`BUNDLE` 是含 `seal.json` 的静态导出目录。`SOURCE` 是含 `scene.json` 及其依赖的 v1 目录，例如 `import-asset` 生成的两种嘴唇场景。导入返回 `revision`、`store_id`、`event_id`、`warnings`，历史事件的 `source_hint` 记下来源目录的绝对路径。每次导入分配新 ID，可共享字节相同的 blob。
+
+v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
+
+权重表未列的行取表的 `default`。一行都没列的空表 `status` 为 `empty_sparse`，同样按 `default` 整面填充入库并给出 blob，`handling` 为 `["filled_default","empty_sparse"]`（v1 迁移前面另有 `legacy_exact`）。静态包的 `default` 是导出器读到的属性默认值（`tools/ziva_machine_export.py` 的 `weight_maps`），演示包的 23 张空表都是 `1.0`，即整面参与；v1 只列非零行，迁移用 `0.0`，空表即无参与行。`not_exported`、`unreadable` 没有 blob。
+
+读取已发布的 v2 版本只核完整性（[ADR-56](../decisions/ADR-56.md)）：清单字节与 `R`、结构、引用、来源键、blob 摘要，以及视图要显示的阻断原因。参数取值范围只在生成新版本（导入、迁移、编辑）时检查，所以以后收紧的范围不会让旧版本读不出；对这样的旧版本做 `scene edit` 会在该参数处报 `invalid`。
+
+常见拒绝见 2.1–2.3。v2 内容错误通过 `相对路径#/JSON指针` 指出字段，文件系统错误给出路径。
+
+| 代码 | v2 情形与位置 |
+| --- | --- |
+| `usage` | 查边参数只给一个，或 CLI 参数错误 |
+| `store_busy` | 场景导入、迁移或编辑占用 `STORE/.writer.lock`，读取仍可进行 |
+| `missing` | 缺依赖、blob、密封条目，或边 ID 在 `scene.json#/attachments` 中不存在 |
+| `digest_mismatch` | 文件字节损坏时给出文件路径。另一个有效来源目录在 `seal.json#/files` 或 `scene.json#` 拒绝 |
+| `unsupported_format` | 格式或阶段不受支持，导出包长度单位不是 `cm`（`session_report.json#/linear_unit`），或对 v1 归档查边（`scene.json#/format`） |
+| `invalid` | 非法 JSON、不安全路径、未知可执行字段或权重域；导出包未写长度单位时指向 `session_report.json#/linear_unit`。v1 迁移的绑定网格与组织来源不符时指向 `<binding>#/mesh`，绑定数据不可用时指向对应字段（如 `#/weights`、`#/bind_pre`）。v2 清单的来源键与行内来源指针不符时指向 `scene.json#/source_to_id/<key>`（键按 JSON Pointer 转义）。缺少必要处理原因时指向对应 `handling`，权重 blob 与边的有序表面不符时指向 `scene.json#/attachments/<i>/source_weights/blob`。库位于来源内时指向 `--store` |
+
+v2 已知限制（调用方可见）：
+
+- **重导入换身份**：同一导出包再导入一次得到新 ID 和新 `R`，绑在旧版本上的结果和 `.blend` 引用不跟过去。想保留身份就在原版本上 `scene edit`，不要重导。重导还会多记一条历史事件，并从来源补回库里被删掉的同摘要 blob。
+- **v2 编辑只能改名**：v2 换材料等数值编辑随 [T-46](../tasks/T-46.md) 提供。
+- **运行和结果仍走 v1**：`asrp run`、`results` 和作业登记只接受 v1 版本，结果清单仍从 v1 运行目录生成；v2 建造的结果清单随 [T-46](../tasks/T-46.md) 提供，v1 路径由 [T-55](../tasks/T-55.md) 退役。
+- **插件还不能挂 v2**：Blender 插件只认 `asrp-scene-view/1`，读 v2 随 [T-55](../tasks/T-55.md)。
+- **写锁只管场景发布**：`.writer.lock` 只由导入、迁移、编辑占用；`run --job` 的作业登记不占锁，也不报 `store_busy`。
+- **单用户 Windows 本机**：写锁用 Windows 文件锁；库路径不再拒绝 8.3 短名，短名和长名视为同一个文件。
+- **首选四面体网格原样入库**：迁移保存 v1 的原始字节和摘要，不另查每行是否为整数索引（只收我们自己生成的网格）；建造经 `tetmesh.load` 读取。
+- **纤维只列来源**：纤维不参与求解；材料连线认不出的纤维标 `missing_body`，不报错。
+
 ## 3. 文件格式与示例
+
+v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连、纤维和驱动以 `source_to_id` 保存来源键到 UUID 的映射。采用的参考面和权重分别通过 `asrp-rest-mesh/1` 与 `asrp-weights/1` SHA-256 引用。见 [v2 场景清单](examples/t45/scene-v2.json)、[它的摘要视图](examples/t45/scene-view-2.json) 和 [边溯源响应](examples/t45/edge-provenance.json)。
+
+`asrp-weights/1` 包含 `weights`（按表面顶点顺序）、`legacy_order`（v1 原行序或 `null`）和 `reference_sha256`（所属有序表面的指纹）。读取权重时校验该指纹。指纹、权重和行序都相同的 blob 可以共享。
 
 - **库标识 `store.json`（`asrp-store/1`）**：完整示例见 [store.json](examples/t44/store.json)；字段定义见 `src/asrp_core/revision_store.py`。
 - **场景版本清单 `scenes/<R>/scene.json`（`asrp-v1-revision/1`）**：完整示例见 [revision-scene.json](examples/t44/revision-scene.json)；字段定义见 `src/asrp_core/v1_revision.py`。
@@ -253,7 +300,7 @@ run COMPLETE: 46 frames; plausibility PASSED (1 not run: c: the trajectory does 
 - 场景库中已发布的 `store.json`、`blobs/`、`scenes/<R>/` 与 `history/` 永不覆写，也不随关闭文件、另存为或后续编辑自动删除。
 - 每次读取版本、视图、结果清单或导出回放都会按字节核对每个引用文件的长度与 SHA-256，单字节损坏即拒绝，绝不静默改用其他文件。
 - `scene edit` 在整批补丁全部合法前不落盘任何文件；任一操作非法都会整批拒绝，不产历史事件也不改宿主引用。
-- 同一规范化清单始终得到同一版本哈希并共享已有 blob，历史事件各自独立保存；未改数值的仅改名编辑保持原 `scene.json` 字节不变。
+- 同一规范化清单始终得到同一版本哈希并共享已有 blob，历史事件各自独立保存；v1 版本未改数值的仅改名编辑保持原 `scene.json` 字节不变（v2 的显示名在清单内，改名会得到新版本）。
 - 请求不可用的结果层直接以 `layer_unavailable` 拒绝，绝不用 `physics` 冒充缺失的 `final`。
 - 带 `results-required.json` 标记的新运行在正式 `results.json` 发布前不会被当作旧运行放行读取；失败或取消的运行绝不发布 `results.json`。
 - 历史运行读取证明封存文件彼此及写者约定自洽（不防整目录重算重封）；`asrp-playback/1` 独立包只在自己的预览网格上播放，绝不附着到场景组织网格。

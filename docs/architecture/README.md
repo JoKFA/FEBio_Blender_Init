@@ -97,7 +97,7 @@
 | 任务卡 | 新增命令 |
 |---|---|
 | [T-44](../tasks/T-44.md) | `asrp scene import-v1 <文件夹或 scene.json> --store <dir>` · `asrp scene inspect <rev> --store <dir>` · `asrp scene edit <rev> --store <dir> --patch <file>` · `asrp run <rev> <trajectory.json> --store <dir>` · `asrp results inspect <results.json 或旧运行文件夹>` · `asrp results export-playback <results.json 或旧运行文件夹> --object <id> --surface <id> --layer <name> --out <dir>` · `asrp jobs list --store <dir> …`（前三条和最后一条的由来见卡片“设计补充”） |
-| [T-45](../tasks/T-45.md) | `asrp import-bundle <bundle> --store <dir>` · 场景边查询接受版本、边 ID（`--edge <id>`）与导出包路径 |
+| [T-45](../tasks/T-45.md) | `asrp import-bundle <bundle> --store <dir>` · `asrp scene migrate-v1 <folder> --store <dir>` · `asrp scene inspect <rev> --store <dir> [--edge <id> --bundle <source>]` · v2 的 `scene edit` 支持改名 |
 | [T-46](../tasks/T-46.md) | `asrp build <rev> --store <dir> --profile <profile> --out <dir>` · `asrp run` 可选 `--keep-xplt` · 临时对比选项 `asrp run <scene> <motion> --candidate-build`（T-55 切换时移除） |
 | [T-47](../tasks/T-47.md) | `asrp session create <rev> --store <dir> --profile <profile> --out <dir>` · `asrp session advance <session> --parent <state> --segment <file>` · 续算档清理命令 |
 | [T-49](../tasks/T-49.md)–[T-51](../tasks/T-51.md) | `asrp results read <results.json> --object <id> --surface <id> --layer <name> --frame <n> --out <file.npy>` · `asrp build inspect <build-record> --edge <id>` |

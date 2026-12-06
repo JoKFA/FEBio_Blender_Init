@@ -237,10 +237,15 @@ def assemble_v1(declaration: bytes, read_files: Callable[[list[str]], dict[str, 
 def freeze_v1(declaration: bytes, read_files: Callable[[list[str]], dict[str, bytes]], at,
               *, display_names: dict[str, str] | None = None) -> V1Revision:
     """A new revision: `assemble_v1`, then today's v1 scene check on a private copy, whose warnings it keeps."""
+    revision = assemble_v1(declaration, read_files, at, display_names=display_names)
+    check_eligibility(revision, at)
+    return revision
+
+
+def check_eligibility(revision: V1Revision, at) -> None:
     from asrp_core import scene
 
-    revision = assemble_v1(declaration, read_files, at, display_names=display_names)
-    tree = strict_json(declaration, at)
+    tree = strict_json(revision.declaration, at)
     with TemporaryDirectory(prefix="asrp-v1-", ignore_cleanup_errors=True) as private:
         root = Path(private)
         try:
@@ -251,7 +256,6 @@ def freeze_v1(declaration: bytes, read_files: Callable[[list[str]], dict[str, by
             message = "\n".join(checked.errors).replace(str(root) + os.sep, "")
             raise RevisionError("invalid", message, at)
     revision.warnings = sorted([*_unknown_fields(tree, SCHEMA), *checked.warnings])
-    return revision
 
 
 def _check_blob_label(descriptor, purpose: str, at) -> None:
@@ -297,7 +301,7 @@ def read_frozen_v1(manifest: dict, read_blob: Callable[[dict], bytes], at) -> V1
     return V1Revision(declaration, files, manifest, [])
 
 
-def read_source(path: Path) -> tuple[Path, V1Revision]:
+def read_source(path: Path, *, check=True) -> tuple[Path, V1Revision]:
     source = path / SCENE_NAME if path.is_dir() else path
     root = source.parent.resolve()
     declaration = resolved_under(root, source.name)
@@ -309,4 +313,5 @@ def read_source(path: Path) -> tuple[Path, V1Revision]:
                 raise RevisionError("invalid", "A dependency aliases the scene declaration", name)
         return {name: read_regular(root, target) for name, target in targets.items()}
 
-    return root / source.name, freeze_v1(read_regular(root, declaration), read_files, root / source.name)
+    assemble = freeze_v1 if check else assemble_v1
+    return root / source.name, assemble(read_regular(root, declaration), read_files, root / source.name)
