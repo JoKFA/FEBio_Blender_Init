@@ -20,6 +20,7 @@ def card_errors(text: str) -> list[str]:
     if status and status[1].startswith(("✅", "已完成")):
         return []
 
+    text = text.split("\n## 收卡记录", 1)[0]  # the close record is checked by tools/close_card.py, not counted here
     errors = []
     if not status or not status[1].strip("| "):
         errors.append("缺状态")
@@ -81,3 +82,6 @@ def test_the_check_can_fail():
     assert card_errors(good + "长" * LIMIT)[0].endswith("超过 2500")
     assert card_length("[样本](" + "x" * LIMIT + ")") == 0
     assert card_errors("| **状态** | ✅ 已完成（存档） |\n完成后冻结\n") == []
+    record = "\n## 收卡记录\n- **审查处置**：\n  - 推迟（T-47）：流程冻结期间记入待改清单" + "长" * LIMIT + "\n"
+    assert card_errors(good + record) == []
+    assert card_errors(good + "冻结\n" + record) == ["出现冻结承诺"]

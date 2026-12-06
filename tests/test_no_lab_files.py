@@ -49,6 +49,14 @@ def test_the_local_ai_development_files_are_never_tracked():
     assert guard.violations({"README.md": "gg", "docs/09-roadmap-and-tasks.md": "hh"}, set()) == []
 
 
+def test_only_the_three_derived_data_folders_are_tracked():
+    """ADR-19 keeps data/lab_export, data/preview and data/tetmesh; any other path under data/ is reported."""
+    found = guard.violations({"data/lab_export/aa.json": "a", "data/preview/run.json": "b", "data/tetmesh/lips.json": "c",
+                              "data/briefing/x.json": "d", "data/new_dump/y.npy": "e", "data/z.json": "f",
+                              "database/readme.md": "g"}, set())
+    assert [line.split(":")[0] for line in found] == ["data/briefing/x.json", "data/new_dump/y.npy", "data/z.json"]
+
+
 def test_a_drive_root_is_not_a_marker():
     assert guard.machine_markers(Path("Q:/asrp"), home=Path("C:/Users/someone")) == ["c:/users/someone/"]
 

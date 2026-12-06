@@ -20,7 +20,7 @@
    - 2026-11-24 地基补充：迁入独立模块 `checks`，按对象和段用途声明适用性，非中性起步不签“已沉稳”（[ADR-49](ADR-49.md)、[ADR-50](ADR-50.md)）。
 4. **检查 (c) 范围按模型估计**：预期下垂（几何毫米）= ρ·|g|·k·L² ÷ (2E)（ρ 和 E 是软组织的密度和杨氏模量，|g| 是场景重力的长度，k 是物理尺度），L 为“无粘连自由显示顶点”到“最近被抓住（权重 > 0）显示顶点”的最大静止直线距离（几何毫米）。
    - 通过标准：估计值 ÷ 10 ≤ 实测平均下垂 ≤ 估计值 × 10；无粘连或无自由顶点仍“没运行”；去掉固定范围 `SAG_RANGE_MM`，报告写入估计值、L 与范围。
-5. **运行报告不把单组织耗时与全脸预算并排**：去掉 `SPEED_BUDGET_S_PER_FRAME`、`budget_s_per_frame`、`budget_note` 和命令行“budget 2.5”，耗时照报（全脸暂定预算见 [02](../02-requirements.md) `N-07` 和 `Q12`）。
+5. **运行报告不把单组织耗时与全脸预算并排**：去掉 `SPEED_BUDGET_S_PER_FRAME`、`budget_s_per_frame`、`budget_note` 和命令行“budget 2.5”，耗时照报（全脸预算见 [02](../02-requirements.md) `N-07` 和 `Q12`）。
    - 2026-11-13/24 状态：Ziva 只留嘴唇速度已实测（[E-15](../archive/explanations/E-15.md)）；[T-34](../archive/tasks/T-34.md)（✅ 2026-11-13）已把速度表放进对比报告，未放进运行报告。
      - 详见 `tools/ziva_comparison.py` 的 `speed` 及 [T-34](../archive/tasks/T-34.md) 卡（做法第 6 步和输出一节）。
 6. **派生驱动源取整个刚体运动的一部分**（经 [ADR-41](ADR-41.md) 增加 `relative_to`）：

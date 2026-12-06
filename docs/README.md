@@ -22,7 +22,7 @@
 | **做物理建模或查 FEBio 坑** | [05 Ziva 到 FEBio 对应](05-ziva-to-febio.md) + [05 FEBio 踩坑清单](05-febio-pits.md) + [03 资产说明](03-asset.md) |
 | **做验证、写检查或代码审查** | [08 开发规范](08-engineering-standards.md) + [07 验证与验收](07-validation.md) + 对应单张任务卡 |
 | **看风险、拍板项、下次上机要取什么** | [11 风险与待决问题](11-risks-and-questions.md) + [12 导出清单](12-lab-export-checklist.md) |
-| **实验室成员** | [01](01-overview.md) → [15 原型机](15-prototype.md)（[English](15-prototype.en.md)） → [12 导出清单](12-lab-export-checklist.md)（“给实验室的一页”是可直接回复的 3 个问题） |
+| **实验室成员** | [01](01-overview.md) → [15 原型机](15-prototype.md)（[English](15-prototype.en.md)） → [12 导出清单](12-lab-export-checklist.md)（“给实验室的一页”是可直接回复的 2 个问题） |
 | **读文档时遇到“为什么这样定”** | 查 [13 设计解释](13-explanations.md) 目录，只点开对应的 `explanations/E-xx.md` |
 
 ---
@@ -45,7 +45,7 @@
 | [09-roadmap-and-tasks.md](09-roadmap-and-tasks.md) + `tasks/` | 地基主线及停点、地基之上的演进方向，以及活跃任务卡索引 |
 | [10-decisions.md](10-decisions.md) + `decisions/` | 现行决策索引，含 51 份现行 ADR；另有 11 份旧 ADR 在 `archive/decisions/` |
 | [11-risks-and-questions.md](11-risks-and-questions.md) | 负责人待拍板项、地基 13 项不定项总表、实验室待答/待取清单、活跃风险与假设台账 |
-| [12-lab-export-checklist.md](12-lab-export-checklist.md) | 下次上 Ziva 机器要取的清单（`D12–D22`）与发给实验室的 3 个问题 |
+| [12-lab-export-checklist.md](12-lab-export-checklist.md) | 下次上 Ziva 机器要取的清单（`D12–D22`）与发给实验室的 2 个问题 |
 | [13-explanations.md](13-explanations.md) + `explanations/` | 长期有效的设计解释（`E-11/13/20/22/24/25`）、T-34 逐帧基线（`E-19`）及归档解释索引 |
 | [glossary.md](glossary.md) | 全项目统一术语表（含 15 个地基核心术语与旧分法说明） |
 | [templates/](templates/) | 任务卡和合并请求模板 |

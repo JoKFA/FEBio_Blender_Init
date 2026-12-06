@@ -145,6 +145,7 @@
 |---|---|---|---|
 | Ziva 求解设置（实测） | 每帧 `1` 子步、牛顿最多 `5` 次、30 fps、`BackwardEuler`、`Direct`、刚度阻尼 `0.001`、质量阻尼 `0`、碰撞关 | 源码注释写“全质量子步 2”，以场景实测为准；整张脸 AA 子步 2 对 1 差 `0.165 mm`（沉降）/ `0.075 mm`（运动） | [03](03-asset.md) §5 · [E-11](explanations/E-11.md) |
 | Ziva 求解速度（实验室 16 核机） | 整张脸平均每步 **`1.47–1.60 s`**（单步有 `>3 s`）；只留嘴唇每步 **`0.0095 s`** | 纯求解日志；含写文件导出为整张脸 `2.55 s/帧`、只留嘴唇 `1.03 s/帧`（不混用）；Ziva 实际线程数未量 | [02](02-requirements.md) N-07 · [E-15](archive/explanations/E-15.md) |
+| 全脸速度达标线（目标，非实测） | **不慢于 Ziva 整张脸**，按约 `1.5 s` 每步；速度优化限时 1 周 | 物理以优化前的 T-54 结果和 T-43 封存嘴唇基线为裁判，改物理的提速单独出对比报告 | [02](02-requirements.md) N-07 |
 | Ziva 实际求解的规模（估算） | 41 块组织按各自 `tetSize` 估约 **`2,143` 点 / `4,452` 四面体**；两层皮肤 **`63,047`** 个顶点 | 软组织约 `0.2–0.3 s/步`（推算）；合成皮肤实测下界及适用条件见来源 | [E-22](explanations/E-22.md) |
 | AA 第 36 帧对 Ziva 整张脸（物理层） | **粗格子：平均 `1.88` / 最大 `5.12 mm`**；**细网格：平均 `2.21` / 最大 `7.64 mm`** | 全部 `10,240` 嘴唇顶点；物理尺度未对齐前只报差别不解释原因（[15](15-prototype.md) 为绑定源） | [15](15-prototype.md) · [E-19](13-explanations.md) · [E-20](explanations/E-20.md) |
 | Ziva 整张脸 vs Ziva 只留嘴唇 | 第 36 帧平均 `1.98` / 最大 `7.98 mm`（第 14 帧平均 `1.51` / 最大 `5.09 mm`） | 关掉其余 42 个物体的整体影响（边界条件不同，不代表求解器差异） | [07](07-validation.md) §4 · [E-15](archive/explanations/E-15.md) |
@@ -174,4 +175,4 @@
 | 产品、测试、文档与派生数据 | ✅ **提交私有仓库**（`JoKFA/FEBio_Blender_Init`） | `src/`、`blender_addon/`、`tests/`、`tools/`、`docs/`、`data/lab_export/`、`data/preview/`、`data/tetmesh/`（`data/briefing/` 已在 `T-38` 移出，[ADR-19](decisions/ADR-19.md)） |
 | 哈希文件检出保护 | ✅ **`.gitattributes` `-text`** | `data/` 与 `tests/fixtures/` 按字节检出，防 `core.autocrlf` 破坏哈希（[08](08-engineering-standards.md) §8） |
 | 实验室原始材料与保密件 | ❌ **绝不提交，不外发** | `assets/`（`.mb`/`.ma`）、`runs/`、`.pkl`/`.abc`/`.f32`/`.zbuilder`/`.mll`/`.lic`、实验室论文与录像、实验室控制器源码（只读不拷，[ADR-28](decisions/ADR-28.md)）、FEBio 安装包 |
-| 本机配置与过程文件 | ❌ **绝不提交** | `.local/`、`ziva_trip_pointer.json`、`AGENTS.md`、`CLAUDE.md`、`.claude/`（由 `tools/check_no_lab_files.py` 拦）；`spikes/` 与已移出的一次性文件（由 `tests/test_one_off_files_gone.py` 拦）；带日期工作计划（靠规矩，没有检查） |
+| 本机配置与过程文件 | ❌ **绝不提交** | `.local/`、`ziva_trip_pointer.json`、`AGENTS.md`、`CLAUDE.md`、`.claude/`（由 `tools/check_no_lab_files.py` 拦）；`spike/`、`spikes/` 与已移出的一次性文件（由 `tests/test_one_off_files_gone.py` 拦）；带日期工作计划（靠规矩，没有检查） |

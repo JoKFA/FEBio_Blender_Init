@@ -18,11 +18,11 @@ T-xx 任务名（链接到 docs/09-roadmap-and-tasks.md 里的任务卡）
 
 - [ ] 任务卡的每条验收标准都有证据
 - [ ] 通过真正的入口（命令行或 Blender 按钮）跑过，用的是真实形状的数据
-- [ ] 自动检查全部通过（`.claude/verify.json`）
+- [ ] 一张卡收尾：最终提交上 `uv run python tools/verify.py --level release` 退出码 0，`uv run python tools/close_card.py T-xx` 通过；小合并请求：`merge` 级退出码 0
 - [ ] 新行为有测试；如果代码写错了，会失败的是：___
 - [ ] 核心程序没有 import bpy，插件里没有计算代码
 - [ ] 单位只在导入时换算，变量名或注释写明了单位
-- [ ] 受影响的文档已更新（见 docs/08-engineering-standards.md 第 9 节）
+- [ ] 受影响的文档已更新（见 docs/08-engineering-standards.md 第 7 节）
 - [ ] 没有提交实验室原始场景文件（`.mb`）、论文、运行结果、密钥
 
 ## 留给审查者的问题
