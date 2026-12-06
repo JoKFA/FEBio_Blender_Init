@@ -83,14 +83,14 @@ uv run asrp check runs/lab_scene/scene.json
 uv run python tools/verify.py
 ```
 
-With no argument this is the merge level, the definition of done before a merge request. Every level starts with `ruff check` and the check that no lab or vendor file is tracked by git (`tools/check_no_lab_files.py`). Each level has a time limit (docs/08 section 5):
+With no argument this is the merge level, the check before a small merge request between task cards. A task card is merged once, when it is closed, and its check is `--level release` on the final commit (no separate merge-level run). Every level starts with `ruff check` and the check that no lab or vendor file is tracked by git (`tools/check_no_lab_files.py`). Each level has a time limit (docs/08 section 5):
 
 | Level | Runs | Limit | When |
 |---|---|---|---|
 | `--level docs` | the tests about the documents and the gate itself | 30 s | only documents changed |
 | `--level fast` | the everyday tests: no solver, no Blender | 1 min | after every change |
-| `merge` (no argument) | `fast`, then the heavy tests that guard what the branch changed, then the Blender smoke if the add-on or the playback bridge changed | 5 min | before a merge request |
-| `--level release` | `fast` with every heavy test (real lip runs, the sealed baselines, the lab facts), `asrp doctor`, and the Blender smoke: Blender's own validation of the add-on manifest, the add-on round trip (`tools/check_blender_addon.py`) and the playback check (`tools/check_playback.py`: S1 through real FEBio, loaded with the add-on, Blender's evaluated mesh compared with the FEBio log frame by frame) | 30 min | when a task card is closed; before anything goes to the lab |
+| `merge` (no argument) | `fast`, then the heavy tests that guard what the branch changed, then the Blender smoke if the add-on or the playback bridge changed | 5 min | before a small merge request between cards |
+| `--level release` | `fast` with every heavy test (real lip runs, the sealed baselines, the lab facts), `asrp doctor`, and the Blender smoke: Blender's own validation of the add-on manifest, the add-on round trip (`tools/check_blender_addon.py`) and the playback check (`tools/check_playback.py`: S1 through real FEBio, loaded with the add-on, Blender's evaluated mesh compared with the FEBio log frame by frame) | 30 min | when a task card is closed (its merge check); before anything goes to the lab |
 | `--level panel` | the checks of the prototype panel (`tools/check_panel.py` and the tests bound to it) | none | by hand, when the prototype panel itself is changed |
 
 `--level auto` picks `docs` or `fast` from what the branch changed against `main` (`uv run python tools/verify.py --level auto`; each machine's own settings, not part of the repo, can call it after every change). Which tests are heavy and which paths each guards is listed in `tests/tiers.py`. Blender is located like `asrp doctor` does (`ASRP_BLENDER`, PATH, default install).
