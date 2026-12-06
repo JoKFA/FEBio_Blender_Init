@@ -2,14 +2,16 @@
 
     uv run python tools/verify.py                   # merge: before a small merge request between cards
     uv run python tools/verify.py --level auto      # docs or fast, picked from the changed files (the editor's hook)
-    uv run python tools/verify.py --level release   # a card's merge check, once on its final commit; before the lab
+    uv run python tools/verify.py --level release   # a card's merge check, last, after acceptance; before the lab
 
 - docs: the lint check (`ruff check .`; it does not enforce line length and nothing is reformatted), the check that
   no lab or vendor file is tracked by git (`tools/check_no_lab_files.py`), and the tests about the documents and
   about this gate.
 - fast: the two checks and the everyday test suite. The heavy tests (a real lip solve, Blender, anything of several
   seconds; listed in tests/tiers.py with the paths each guards) are skipped there with one line that says so.
-- merge: fast, then the heavy tests that guard what this branch changed, then, when the change touches the add-on
+- merge: fast, then the heavy tests that guard what this branch changed (every heavy test when a changed file under
+  src/asrp_core/ is guarded by none, so a module missing from tests/tiers.py cannot hide), then, when the change
+  touches the add-on
   or the playback bridge, the Blender smoke: Blender's own validation of the add-on manifest, the add-on round trip
   and the FEBio -> Blender playback check. The Blender scripts load the add-on from source, which skips packaging,
   so only the manifest step would notice an add-on that cannot be built.
@@ -50,6 +52,7 @@ HEAVY = tiers.HEAVY
 PANEL = tiers.PANEL
 PANEL_SCRIPTS = tiers.PANEL_SCRIPTS
 BRIDGE = tiers.BRIDGE
+CORE = "src/asrp_core/"  # a change here that no heavy test guards brings in every heavy test
 PYTEST = [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]  # -rs: say why a test was skipped
 
 
@@ -123,9 +126,17 @@ def pick_level(files: list[str] | None) -> str:
     return "fast"
 
 
+def unguarded(files: list[str] | None) -> list[str]:
+    """Changed core files that no heavy test guards: tests/tiers.py missed a module."""
+    guards = tuple(path for guarded in HEAVY.values() for path in guarded)
+    return [f for f in files or [] if f.startswith(CORE) and not f.startswith(guards)]
+
+
 def heavy_for(files: list[str] | None) -> list[str]:
     """The heavy tests a change brings into the merge level: those whose own file changed or that guard a changed
-    path. Without a list of changes, all of them."""
+    path. Without a list of changes, or with a changed core file that nothing guards, all of them."""
+    if unguarded(files):
+        files = None
     picked = []
     for key, guarded in HEAVY.items():
         file = key.split("::")[0]
@@ -189,6 +200,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"verify level: {level}", flush=True)
     if level in ("merge", "release"):  # a card closes with release
         report_added_lines()
+    if level == "merge" and unguarded(files):
+        print(f"No heavy test guards {', '.join(unguarded(files))}: running every heavy test; "
+              "add it to tests/tiers.py", flush=True)
     steps = plan(level, files)
     if any(cmd[0] == "blender" for _, cmd, _ in steps):
         blender = locate("ASRP_BLENDER", ["blender"], BLENDER_CANDIDATES)

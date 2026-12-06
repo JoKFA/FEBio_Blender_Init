@@ -332,6 +332,16 @@ def test_heavy_for(files, expected, example_tiers):
     assert verify.heavy_for(files) == expected
 
 
+def test_a_core_file_no_heavy_test_guards_brings_in_every_heavy_test(example_tiers, monkeypatch):
+    # A card's merge check runs only the guarded heavy tests, so a module tests/tiers.py forgot must not hide there.
+    monkeypatch.setattr(verify, "HEAVY", {**verify.HEAVY, TICKET: (GUARD, "src/asrp_core/build.py")})
+    assert verify.unguarded(["src/asrp_core/build.py", "docs/README.md"]) == []
+    assert verify.heavy_for(["src/asrp_core/build.py"]) == [TICKET]
+    assert verify.unguarded(["src/asrp_core/new_module.py", "src/other.py"]) == ["src/asrp_core/new_module.py"]
+    assert verify.heavy_for(["src/asrp_core/new_module.py"]) == [TICKET, FUNCTION, GATE]
+    assert verify.heavy_for(["tools/new_tool.py"]) == []  # only the core is held to this
+
+
 @pytest.mark.parametrize(("files", "expected"), [
     ([ADDON_CHANGE], True),
     (["src/playback/nested/example.py"], True),

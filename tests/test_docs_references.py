@@ -390,7 +390,8 @@ def test_the_translation_check_can_fail():
 
 
 STANDARDS = DOCS / "08-engineering-standards.md"
-STANDARDS_LIMIT = 9_000  # characters (main had 8,319 on 2026-12-06); a new rule replaces or merges an old one (docs/08, top)
+STANDARDS_LIMIT = 9_500  # characters; 9,000 until the plain-words rewrite of the card flow (2026-12-06), which the owner
+# asked not to squeeze into the old limit. A new rule still replaces or merges an old one (docs/08, top)
 
 
 def over_limit(text: str, limit: int = STANDARDS_LIMIT) -> int:
