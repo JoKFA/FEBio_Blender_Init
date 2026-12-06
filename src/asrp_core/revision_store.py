@@ -14,6 +14,7 @@ import shutil
 import stat
 import sys
 import time
+import unicodedata
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -26,7 +27,10 @@ if TYPE_CHECKING:
 
 SCENE_NAME = "scene.json"
 STORE_FORMAT = "asrp-store/1"
+V1_REVISION_FORMAT = "asrp-v1-revision/1"
 STORE_NAME = "store.json"
+LABEL_MAX = 120
+LABEL_FORBIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp"})
 HEX64 = re.compile(r"[a-f0-9]{64}")
 SHARING_VIOLATION = 32
 INSTALL_ATTEMPTS = 6
@@ -190,6 +194,11 @@ def is_uuid4(value) -> bool:
     except ValueError:
         return False
     return parsed.version == 4 and str(parsed) == value
+
+
+def valid_display_name(label) -> bool:
+    return (isinstance(label, str) and bool(label.strip()) and len(label) <= LABEL_MAX
+            and not any(unicodedata.category(c) in LABEL_FORBIDDEN for c in label))
 
 
 def _store_path(root: Path, name: str) -> Path:

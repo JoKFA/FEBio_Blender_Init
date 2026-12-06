@@ -132,24 +132,44 @@ def read_results_manifest(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
 
 def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
     """Verify the published bytes, then derive the manifest again from the same evidence bytes."""
-    from asrp_core import legacy_results
-
     read = read_results_manifest(root, name)
     value = read.manifest
+    subject = value["subject"]
+    kind = subject.get("kind") if isinstance(subject, dict) else None
+    if not isinstance(kind, str):
+        raise RevisionError("invalid", "Expected a subject kind", f"{name}#/subject/kind")
     marked = os.path.lexists(root / REQUIRED_NAME)
     if marked:
         check_required_marker(root)
-    files = _check_file_references(root, value, name)
-    actual = legacy_results.read_run_folder(root, allow_binding=marked, sealed_files=files).manifest
+    if kind == "candidate_cold_start":
+        from asrp_core import results_candidate
+
+        files = _check_file_references(root, value, name, legacy=False)
+        formats = {ref["path"]: ref["format"] for ref in value["evidence"]}
+        if len(formats) != len(value["evidence"]):
+            raise RevisionError("invalid", "Duplicate evidence path", f"{name}#/evidence")
+        actual = results_candidate.derive(root, files, formats)
+        status = value["status"]
+        if isinstance(status, dict) and canonical(status.get("warnings")) != canonical(actual["status"]["warnings"]):
+            raise RevisionError("invalid", "The manifest warnings differ from the verified checks",
+                                results_candidate.CHECKS + "#/warnings")
+    elif kind == "legacy_run":
+        from asrp_core import legacy_results
+
+        files = _check_file_references(root, value, name)
+        actual = legacy_results.read_run_folder(root, allow_binding=marked, sealed_files=files).manifest
+    else:
+        raise RevisionError("unsupported_format", "Unknown results subject", f"{name}#/subject/kind", actual=kind)
     for key, expected in actual.items():
         if canonical(value[key]) != canonical(expected):
             raise RevisionError("invalid", "The results field differs from the verified run", f"{name}#/{key}")
     return read
 
 
-def _check_file_references(root: Path, manifest: dict, name: str) -> dict[str, bytes]:
+def _check_file_references(root: Path, manifest: dict, name: str, *, legacy=True) -> dict[str, bytes]:
     """Check each File against disk. Shared references reuse the bytes supplied to the run reader."""
-    from asrp_core.legacy_results import check_display_format, display_header_first
+    if legacy:
+        from asrp_core.legacy_results import check_display_format, display_header_first
 
     by_path: dict[str, list[dict]] = {}
     for section, fields in (("evidence", ()), ("surfaces", ("rest",)), ("streams", ("header", "array"))):
@@ -167,7 +187,7 @@ def _check_file_references(root: Path, manifest: dict, name: str) -> dict[str, b
                 path = _file_path(ref, location, name)
                 by_path.setdefault(path, []).append(ref)
     files: dict[str, bytes] = {}
-    for path in sorted(by_path, key=display_header_first):
+    for path in sorted(by_path, key=display_header_first if legacy else None):
         data = read_member(root, path)
         digest = sha256(data)
         for ref in by_path[path]:
@@ -177,7 +197,8 @@ def _check_file_references(root: Path, manifest: dict, name: str) -> dict[str, b
             if ref["bytes"] != len(data):
                 raise RevisionError("invalid", "The file length differs from its results reference",
                                     path, ref["bytes"], len(data))
-        check_display_format(path, data)
+        if legacy:
+            check_display_format(path, data)
         files[path] = data
     return files
 

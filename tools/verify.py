@@ -43,7 +43,8 @@ DOC_TESTS = ["tests/test_docs_references.py", "tests/test_task_cards.py",
              "tests/test_verify_gate.py", "tests/test_no_lab_files.py",
              "tests/test_prototype_page.py",  # the results page is a document too
              "tests/test_one_off_files_gone.py", "tests/test_line_endings.py",
-             "tests/test_interface_examples.py"]  # interface pages are documents callers copy from
+             "tests/test_interface_examples.py",  # interface pages are documents callers copy from
+             "tests/test_import_direction.py"]  # a card status change can make an allowed v1 import stale
 LEVELS = ("docs", "fast", "merge", "release", "panel")
 ALIASES = {"core": "fast", "full": "release"}  # the names these levels had before
 BUDGET_S = {"docs": 30, "fast": 60, "merge": 300, "release": 1800}

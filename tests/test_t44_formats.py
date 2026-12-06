@@ -332,21 +332,14 @@ def test_scene_patch_format(bound_source):
                 revision, parent=parent)
 
     before = set(store.rglob("*.json"))
+    # The overlapping field cases also check the entire store in test_c02_scene_edit.
     bad_patches = [
         (patch | {"format": "asrp-scene-patch/2"}, "unsupported_format"),
-        ({k: v for k, v in patch.items() if k != "format"}, "invalid"),
-        (patch | {"extra": True}, "invalid"),
-        (patch | {"ops": rename}, "invalid"),
         ({k: v for k, v in patch.items() if k != "ops"}, "invalid"),
-        (patch | {"note": 1}, "invalid"),
         (patch | {"ops": [rename | {"extra": 1}]}, "invalid"),
-        (patch | {"ops": [rename | {"display_name": 1}]}, "invalid"),
-        (patch | {"ops": [dict(op="rename", id="bone.jaw")]}, "invalid"),
-        (patch | {"ops": [material | {"extra": 1}]}, "invalid"),
         (patch | {"ops": [material | {"field": 1}]}, "invalid"),
         (patch | {"ops": [dict(op="set_material", id=TISSUE, value=0.03)]}, "invalid"),
         (patch | {"ops": [damping | {"extra": 1}]}, "invalid"),
-        (patch | {"ops": [damping | {"value": True}]}, "invalid"),
         (patch | {"ops": [damping | {"value": 10**400}]}, "invalid"),
         (patch | {"ops": [dict(op="set_mass_damping")]}, "invalid"),
     ]

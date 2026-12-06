@@ -27,6 +27,20 @@ T45 = (*SCENE_CLI, "src/asrp_core/scene_v2.py", "src/asrp_core/ziva_bundle.py", 
        "src/asrp_core/scene.py", "src/asrp_core/skinning.py", "src/asrp_core/tetmesh.py", "src/asrp_core/asset/",
        "tests/t45_bundle.py", "tests/c02_support.py")
 RESULTS_CLI = (*CLI, *STORE, "src/asrp_core/results", "src/asrp_core/scene_view.py")
+# The T-46 modules (build, candidate run, FEBio writer, checks, results) and the helpers that build their inputs.
+T46 = (*T45, *RESULTS_CLI, "src/asrp_core/build", "src/asrp_core/profiles/", "src/asrp_core/candidate_run",
+       "src/asrp_core/backends/", "src/asrp_core/checks", "src/asrp_core/scene_edit.py",
+       "src/asrp_core/export_playback.py", "src/asrp_core/playback.py", "src/asrp_core/trajectory.py",
+       "src/asrp_core/embed.py", "src/asrp_core/plausibility.py", "src/asrp_core/febio.py",
+       "src/asrp_core/legacy_v1.py", "src/asrp_core/solver_settings.py",
+       "src/asrp_core/run.py", "src/asrp_core/generate.py", "tests/t46_scene.py", "tests/t46_standin.py")
+REAL_SKINNING = (*ASSET, "src/asrp_core/skinning.py", "src/asrp_core/scene.py", "src/asrp_core/tetmesh.py",
+                 "tests/landmark_layer_check.py", "tools/local_paths.py")
+REAL_FINAL_SHAPE = (*ASSET, "src/asrp_core/final_shape.py", "src/asrp_core/skinning.py", "src/asrp_core/scene.py",
+                    "src/asrp_core/tetmesh.py", "tools/local_paths.py")
+REAL_LIP_ATTACHMENTS = ("data/lab_export/", "data/asset_inventory.json", "src/asrp_core/asset/coords.py",
+                        "tools/lip_attachments.py", "tools/asset_report.py")
+LAB_MOTIONS = ("src/asrp_core/motions.py", "src/asrp_core/trajectory.py", "data/lab_export/trajectories/")
 
 HEAVY = {
     # Real solver runs.
@@ -40,6 +54,8 @@ HEAVY = {
     # The one test of test_head.py that runs FEBio; the rest of that file stays in the everyday run.
     "tests/test_head.py::test_a_moving_skull_with_hard_tissue_passes_b_and_b2_and_a_wrong_expected_transform_fails_b":
         SOLVE,
+    "tests/test_smooth_motion.py::test_real_febio_follows_a_plate_moved_by_the_smooth_curve":
+        (*SOLVE, "tests/cube_scene.py", "tests/test_generate.py"),
     # The saved lip mesh and the lab's files, which change rarely.
     "tests/test_tetmesh.py": ("src/asrp_core/tetmesh.py", "data/tetmesh/", "tools/build_tetmesh.py"),  # 43 s
     "tests/test_tetmesh_lattice.py": ("src/asrp_core/tetmesh.py", "src/asrp_core/asset/", "data/tetmesh/"),  # 8 s
@@ -53,6 +69,32 @@ HEAVY = {
                                          "src/asrp_core/asset/"),             # 8 s
     "tests/test_compare_command.py": (*COMPARE, *SOLVE, "src/asrp_core/asset/"),  # 30 s
     "tests/test_t42_compare.py": (*COMPARE, *SOLVE),                          # 16 s
+    "tests/test_skinning.py::test_the_converted_matrices_put_the_rest_lips_back_within_a_thousandth_of_a_millimetre":
+        REAL_SKINNING,
+    "tests/test_skinning.py::test_the_fast_formula_equals_the_general_matrix_skinning_when_landmarks_move": REAL_SKINNING,
+    "tests/test_skinning.py::test_our_result_matches_the_labs_own_formula_on_the_labs_own_files": REAL_SKINNING,
+    "tests/test_skinning.py::test_the_comparison_can_fail_lab_weights_shifted_by_one_landmark_miss_the_threshold":
+        REAL_SKINNING,
+    "tests/test_skinning.py::test_the_real_geometry_matrix_takes_the_lips_back_to_their_local_space_and_out_again":
+        REAL_SKINNING,
+    "tests/test_final_shape.py::test_real_asset_equals_the_kernel_with_a_settled_like_base": REAL_FINAL_SHAPE,
+    "tests/test_final_shape.py::test_real_asset_at_rest_gives_the_base": REAL_FINAL_SHAPE,
+    "tests/test_final_shape.py::test_the_bind_pose_model_equals_the_labs_formula_on_the_labs_files": REAL_FINAL_SHAPE,
+    "tests/test_final_shape.py::test_the_jaw_input_does_not_change_the_real_result": REAL_FINAL_SHAPE,
+    "tests/test_lip_attachments.py::test_exported_sets_have_the_card_counts_and_do_not_overlap": REAL_LIP_ATTACHMENTS,
+    "tests/test_lip_attachments.py::test_upper_lip_is_on_the_skull_and_lower_lip_on_the_jaw": REAL_LIP_ATTACHMENTS,
+    "tests/test_lip_attachments.py::test_upper_and_lower_groups_are_apart_in_height": REAL_LIP_ATTACHMENTS,
+    "tests/test_lip_attachments.py::test_export_matches_the_inventory_it_was_made_from": REAL_LIP_ATTACHMENTS,
+    "tests/test_motions.py::test_the_committed_head_shake_is_listed_as_ours_without_landmarks": LAB_MOTIONS,
+    "tests/test_motions.py::test_the_three_committed_motions_have_their_titles_in_the_prototype_order": LAB_MOTIONS,
+    "tests/test_motions.py::test_the_committed_test_motions_are_what_their_tools_write_for_a_freshly_imported_scene":
+        (*ASSET, "src/asrp_core/scene.py", "src/asrp_core/trajectory.py", "tools/head_shake_motion.py",
+         "tools/placeholder_jaw_motion.py"),
+    "tests/test_compare.py::test_ziva_against_itself_is_zero_and_shifted_by_one_millimetre_is_one":
+        ("src/asrp_core/compare.py", "src/asrp_core/asset/coords.py", "data/lab_export/", "tools/local_paths.py"),
+    "tests/test_ziva_comparison_report.py::test_the_report_in_the_repository_is_what_the_tool_writes_today":
+        (*ASSET, *SOLVE, *COMPARE, "tools/ziva_comparison.py", "tools/head_shake_motion.py", "tools/local_paths.py",
+         "data/preview/ziva_comparison.json"),
     "tests/test_render_prototype.py": ("tools/render_prototype.py",),         # 3 s, starts Blender
     # What is kept of the ticket tests of card T-44: the contract of each command, not its corner cases.
     "tests/test_c02_import.py": SCENE_CLI,
@@ -78,6 +120,17 @@ HEAVY = {
     # It drives `asrp results inspect`, `results export-playback` and `scene inspect`, so it guards them too.
     "tests/test_c02_attach.py": (*RESULTS_CLI, "blender_addon/", "src/asrp_core/export_playback.py",
                                  "src/asrp_core/playback.py"),
+    # T-46 on the real lips, the three sealed T-43 baselines, the real FEBio and a headless Blender, and the official
+    # FEBio dy01 example (NOT VERIFIED without the sealed baselines, FEBio or Blender).
+    "tests/test_t46_real.py": (*T46, *SOLVE, "src/asrp_core/scene_migration.py", "tools/baseline.py",
+                               "tools/check_playback.py", "tests/t46_official.py", "tests/t46_blender_playback.py",
+                               "blender_addon/"),
+    # T-46 command contracts on a synthetic stand-in solver; the end-to-end milestone stays in fast.
+    "tests/test_t46_contract.py": T46,
+    # ADR-63 point 2: build, candidate run, results inspect and export through the CLI with the v1 modules unimportable.
+    "tests/test_t46_without_v1.py": (*T46, "tests/test_import_direction.py"),
+    # ADR-63 point 3: the build record per object ID, one tissue under legacy-v1, the run reading it.
+    "tests/test_t46_build_objects.py": T46,
 }
 
 # Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and

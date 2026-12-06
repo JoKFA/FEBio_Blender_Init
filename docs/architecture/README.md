@@ -70,7 +70,7 @@
 | CLI 与插件 | CLI 暴露全部动作并承接地基验收；插件只调 CLI、读场景视图与结果清单 | 地基保留 Blender 结果薄加载供目检，回放核对参考面、原始行号、静止坐标与连接。新面板代码延至地基与性能优化后，纸面设计并行 | [T-55](../tasks/T-55.md)、[ADR-61](../decisions/ADR-61.md) |
 
 **与当前原型代码的过渡差异**（实现切点）：
-- 现行 `generate.py` 的 `build()` 把单组织模型、单段运动、FEBio 编号与 XML 绑死，且按本段有无驱动决定骨头固定或可动；第一刀由 [T-46](../tasks/T-46.md)/[T-47](../tasks/T-47.md) 切开。
+- 现行 `generate.py` 的 `build()` 把单组织模型、单段运动、FEBio 编号与 XML 绑死，且按本段有无驱动决定骨头固定或可动；[T-46](../tasks/T-46.md) 的候选入口从 v2 封存建造读取静态模型，并按声明预分配可驱动骨通道。[T-47](../tasks/T-47.md) 将用建造记录接入会话。
 - 现行 `asrp-scene/1` 用 `name` 当引用键且静默放过未知字段；新 `asrp-scene/2` 按稳定 ID 引用并由场景校验拒收未知可执行字段。
 - 现行 `trajectory.py` 自动补第 0–14 帧沉降且只读嘴唇 900 个平移数与下颌（忽略眼周/额肌 2,700 个数，实验室 84 份运动中有 12 份只动眼或额头）；`motion` 模块按声明通道完整解析。
 - 现行 `final_shape.py` 顶层导入 `scene` 绑死 Python 3.13 且仅出嘴唇；[T-52](../tasks/T-52.md) 抽离为独立 3.9 包 `asrp_query`。
@@ -98,7 +98,7 @@
 |---|---|
 | [T-44](../tasks/T-44.md) | `asrp scene import-v1 <文件夹或 scene.json> --store <dir>` · `asrp scene inspect <rev> --store <dir>` · `asrp scene edit <rev> --store <dir> --patch <file>` · `asrp run <rev> <trajectory.json> --store <dir>` · `asrp results inspect <results.json 或旧运行文件夹>` · `asrp results export-playback <results.json 或旧运行文件夹> --object <id> --surface <id> --layer <name> --out <dir>` · `asrp jobs list --store <dir> …`（前三条和最后一条的由来见卡片“设计补充”） |
 | [T-45](../tasks/T-45.md) | `asrp import-bundle <bundle> --store <dir>` · `asrp scene migrate-v1 <folder> --store <dir>` · `asrp scene inspect <rev> --store <dir> [--edge <id> --bundle <source>]` · v2 的 `scene edit` 支持改名 |
-| [T-46](../tasks/T-46.md) | `asrp build <rev> --store <dir> --profile <profile> --out <dir>` · `asrp run` 可选 `--keep-xplt` · 临时对比选项 `asrp run <scene> <motion> --candidate-build`（T-55 切换时移除） |
+| [T-46](../tasks/T-46.md) | `asrp build <rev> --store <dir> --profile <profile> --out <dir>` · `asrp run` 可选 `--keep-xplt` · 临时对比选项 `asrp run <build> <motion> --candidate-build`（首参是建造目录，T-55 切换时移除） |
 | [T-47](../tasks/T-47.md) | `asrp session create <rev> --store <dir> --profile <profile> --out <dir>` · `asrp session advance <session> --parent <state> --segment <file>` · 续算档清理命令 |
 | [T-49](../tasks/T-49.md)–[T-51](../tasks/T-51.md) | `asrp results read <results.json> --object <id> --surface <id> --layer <name> --frame <n> --out <file.npy>` · `asrp build inspect <build-record> --edge <id>` |
 | [T-52](../tasks/T-52.md) | `asrp query export <rev> --store <dir> --out <dir>`（产出 `query.json` 静态数据，训练热循环直接进程内调 `asrp_query`） |

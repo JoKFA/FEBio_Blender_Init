@@ -277,6 +277,43 @@ def _levels(stiffness: dict, tolerance: float = SPRING_LEVEL_TOLERANCE) -> tuple
     return levels.tolist(), {nd: int(w) for nd, w in zip(nodes, which)}, error
 
 
+def attachment_groups(attachments, mesh, e, level_tolerance=SPRING_LEVEL_TOLERANCE):
+    """Map attachment support, resolve hard priority and bin the surviving spring stiffnesses."""
+    groups, hard = [], {}
+    for a in attachments:
+        w = np.array([[i, x] for i, x in a.weights if x > 0], dtype=float).reshape(-1, 2)
+        verts, weights = w[:, 0].astype(int), w[:, 1]
+        g = Group(a.name, a.kind, a.target, verts, weights, np.unique(e.nodes[verts]),
+                  int((e.bary[verts] < 0).sum()), float(e.distance_mm[verts].max()))
+        if a.kind == "hard":
+            for n in g.nodes.tolist():
+                other = hard.get(n)
+                if other is not None and other[0] != a.target:
+                    raise GenerateError(
+                        f"tet node {n} is held hard by {other[1]!r} (to {other[0]!r}) and by {a.name!r} (to {a.target!r}): "
+                        "one node cannot join two rigid bodies (docs/05 section 3 rule 4)")
+                hard.setdefault(n, (a.target, a.name))
+        else:
+            g.base_stiffness = float(a.stiffness.value)
+            share = np.zeros(len(mesh.nodes))
+            np.add.at(share, e.nodes[verts], weights[:, None] * embed.spread(e.bary[verts]))
+            g.stiffness = {int(n): g.base_stiffness * float(share[n]) for n in g.nodes}
+        groups.append(g)
+    spring_groups = [g for g in groups if g.kind == "spring"]
+    for g in spring_groups:
+        held = [n for n in g.stiffness if n in hard]
+        g.conflicts = len(held)
+        for n in held:
+            del g.stiffness[n]
+    for g in spring_groups:
+        others = set().union(*[set(o.stiffness) for o in spring_groups if o is not g])
+        g.shared = len(set(g.stiffness) & others)
+        if g.stiffness:
+            g.levels, g.level_of, g.max_level_error = _levels(g.stiffness, level_tolerance)
+
+    return groups, hard
+
+
 def build(scene_path, trajectory_path, *, delta: float | None = None,
           level_tolerance: float = SPRING_LEVEL_TOLERANCE) -> Model:
     """Read and check the scene and the trajectory, map the attachments and write the .feb text.
@@ -352,37 +389,7 @@ def build(scene_path, trajectory_path, *, delta: float | None = None,
             f"median tet edge ({limit:.3f} mm): the display mesh and the tet mesh do not fit together (docs/05 "
             "section 3 rule 5). Regenerate the tet mesh from this surface")
 
-    groups, hard = [], {}
-    for a in s.attachments:
-        w = np.array([[i, x] for i, x in a.weights if x > 0], dtype=float).reshape(-1, 2)
-        verts, weights = w[:, 0].astype(int), w[:, 1]
-        g = Group(a.name, a.kind, a.target, verts, weights, np.unique(e.nodes[verts]),
-                  int((e.bary[verts] < 0).sum()), float(e.distance_mm[verts].max()))
-        if a.kind == "hard":
-            for n in g.nodes.tolist():
-                other = hard.get(n)
-                if other is not None and other[0] != a.target:
-                    raise GenerateError(
-                        f"tet node {n} is held hard by {other[1]!r} (to {other[0]!r}) and by {a.name!r} (to {a.target!r}): "
-                        "one node cannot join two rigid bodies (docs/05 section 3 rule 4)")
-                hard.setdefault(n, (a.target, a.name))
-        else:
-            g.base_stiffness = float(a.stiffness.value)
-            share = np.zeros(len(mesh.nodes))
-            np.add.at(share, e.nodes[verts], weights[:, None] * embed.spread(e.bary[verts]))
-            g.stiffness = {int(n): g.base_stiffness * float(share[n]) for n in g.nodes}
-        groups.append(g)
-    spring_groups = [g for g in groups if g.kind == "spring"]
-    for g in spring_groups:
-        held = [n for n in g.stiffness if n in hard]
-        g.conflicts = len(held)
-        for n in held:
-            del g.stiffness[n]
-    for g in spring_groups:
-        others = set().union(*[set(o.stiffness) for o in spring_groups if o is not g])
-        g.shared = len(set(g.stiffness) & others)
-        if g.stiffness:
-            g.levels, g.level_of, g.max_level_error = _levels(g.stiffness, level_tolerance)
+    groups, hard = attachment_groups(s.attachments, mesh, e, level_tolerance)
 
     model = Model(s, scene_path, traj, k, fps, substeps, traj.frames, mesh, display, faces, e, h,
                   SPRING_OFFSET_EDGES * h * k if delta is None else float(delta), bodies, groups,
@@ -402,10 +409,15 @@ def build(scene_path, trajectory_path, *, delta: float | None = None,
     return model
 
 
-def _feb(m: Model) -> str:
+def solid_nodes(nodes, scale):
+    return [f'      <node id="{i + 1}">{_vec(p * scale)}</node>' for i, p in enumerate(nodes)]
+
+
+def allocate_nodes(m: Model):
+    """Assign bulk, stub and anchor rows in the prototype writer order."""
     n = len(m.mesh.nodes)
     k = m.k
-    node_lines = [f'      <node id="{i + 1}">{_vec(p * k)}</node>' for i, p in enumerate(m.mesh.nodes)]
+    node_lines = solid_nodes(m.mesh.nodes, k)
     next_id = n + 1
     stub_size = m.median_edge_mm * k
     bodies = list(m.bodies.values())
@@ -429,15 +441,81 @@ def _feb(m: Model) -> str:
     m.springs = springs
     m.node_count = next_id - 1
 
-    mat = m.scene.soft_tissues[0].material.params
-    materials = [f"""    <material id="1" name="tissue" type="neo-Hookean">
-      <density>{_num(mat["density_t_per_mm3"].value)}</density>
-      <E>{_num(mat["E_mpa"].value)}</E>
-      <v>{_num(mat["nu"].value)}</v>
-    </material>"""]
-    elements = ['    <Elements type="tet4" name="tissue">\n' + "\n".join(
-        f'      <elem id="{i + 1}">{",".join(str(int(c) + 1) for c in t)}</elem>' for i, t in enumerate(m.mesh.tets)
-    ) + "\n    </Elements>"]
+    return node_lines, bodies, springs, anchors_of
+
+
+def solid_material(name, material):
+    return f"""    <material id="1" name="{_x(name)}" type="neo-Hookean">
+      <density>{_num(material["density_t_per_mm3"])}</density>
+      <E>{_num(material["E_mpa"])}</E>
+      <v>{_num(material["nu"])}</v>
+    </material>"""
+
+
+def solid_elements(name, tets):
+    rows = "\n".join(f'      <elem id="{i + 1}">{",".join(str(int(c) + 1) for c in tet)}</elem>'
+                     for i, tet in enumerate(tets))
+    return f'    <Elements type="tet4" name="{_x(name)}">\n{rows}\n    </Elements>'
+
+
+def load_controller(identity, name, points, interpolation="LINEAR", extension=""):
+    rows = "\n".join(f"        <pt>{_num(t)},{_num(v)}</pt>" for t, v in points)
+    return (f'    <load_controller id="{identity}" name="{name}" type="loadcurve">\n'
+            f"      <interpolate>{interpolation}</interpolate>\n{extension}      <points>\n"
+            f"{rows}\n      </points>\n    </load_controller>")
+
+
+def dynamic_control(steps, dt, *, plot, output, retries, opt_iter, dtmin, solver_settings,
+                    dtmax_controller=None, plot_range=None):
+    """Write a dynamic solid Control block, with the caller's time and solver settings."""
+    controller = "" if dtmax_controller is None else f' lc="{dtmax_controller}"'
+    plot_span = "" if plot_range is None else f"    <plot_range>{plot_range}</plot_range>\n"
+    settings = "\n".join(f"      {line}" for line in solver_settings)
+    return f"""  <Control>
+    <analysis>DYNAMIC</analysis>
+    <time_steps>{steps}</time_steps>
+    <step_size>{_num(dt)}</step_size>
+{plot_span}    <plot_level>{plot}</plot_level>
+    <output_level>{output}</output_level>
+    <time_stepper type="default">
+      <max_retries>{retries}</max_retries>
+      <opt_iter>{opt_iter}</opt_iter>
+      <dtmin>{_num(dtmin)}</dtmin>
+      <dtmax{controller}>{_num(dt)}</dtmax>
+    </time_stepper>
+    <solver type="solid">
+{settings}
+    </solver>
+  </Control>"""
+
+
+def body_load(kind, parameters, *, name=None):
+    label = "" if name is None else f' name="{_x(name)}"'
+    rows = "\n".join(f"      {parameter}" for parameter in parameters)
+    return f'    <body_load{label} type="{kind}">\n{rows}\n    </body_load>'
+
+
+def load_section(*loads):
+    entries = "\n".join(loads)
+    return f"  <Loads>\n{entries}\n  </Loads>"
+
+
+def node_output():
+    return f"""  <Output>
+    <logfile>
+      <node_data data="x;y;z" name="{febio.NODE_DATA_NAME}" delim="," file="{febio.NODE_DATA_FILE}"/>
+    </logfile>
+  </Output>"""
+
+
+def _feb(m: Model, *, material=None, samples=None, control=None) -> str:
+    k = m.k
+    node_lines, bodies, springs, anchors_of = allocate_nodes(m)
+
+    if material is None:
+        material = {key: param.value for key, param in m.scene.soft_tissues[0].material.params.items()}
+    materials = [solid_material("tissue", material)]
+    elements = [solid_elements("tissue", m.mesh.tets)]
     domains = ['    <SolidDomain name="tissue" mat="tissue"/>']
     eid = len(m.mesh.tets) + 1
     for b in bodies:
@@ -471,6 +549,8 @@ def _feb(m: Model) -> str:
                             f"      <E>{_num(stiffness)}</E>\n    </discrete_material>")
             discrete.append(f'    <discrete dmat="{dmat}" discrete_set="{name}"/>')
 
+    control = control or dict(max_retries=MAX_RETRIES, opt_iter=OPT_ITER, dtmin_fraction=DTMIN_FRACTION,
+                              smooth_samples_per_substep=SMOOTH_SAMPLES_PER_SUBSTEP)
     dt_frame = 1.0 / m.fps
     dt = dt_frame / m.substeps
     times = [f * dt_frame for f in range(m.frames)]
@@ -496,48 +576,35 @@ def _feb(m: Model) -> str:
                                   ("Ru", [w[0] for w in turns], "rigid_rotation"),
                                   ("Rv", [w[1] for w in turns], "rigid_rotation"),
                                   ("Rw", [w[2] for w in turns], "rigid_rotation")]:
-            curves.append(smooth_samples(times, values, m.substeps * SMOOTH_SAMPLES_PER_SUBSTEP) if m.smooth_motion
+            curves.append(smooth_samples(times, values, m.substeps * control["smooth_samples_per_substep"]) if m.smooth_motion
                           else list(zip(times, values)))
             rigid.append(f'    <rigid_bc name="{_x(b.name)}_{dof}" type="{kind}">\n      <rb>{rb}</rb>\n'
                          f'      <dof>{dof}</dof>\n      <value lc="{len(curves)}">1.0</value>\n    </rigid_bc>')
 
+            if samples is not None:
+                samples.append(dict(body=b.name, dof=dof, controller_id=len(curves),
+                                    unit="febio_length" if kind == "rigid_displacement" else "rad",
+                                    points=[[float(t), float(v)] for t, v in curves[-1]],
+                                    frame_values=[float(v) for v in values]))
     load_lines = []
-    for i, pts in enumerate(curves):
-        if pts is None:
-            load_lines.append('    <load_controller id="2" name="must_points" type="loadcurve">\n'
-                              "      <interpolate>STEP</interpolate>\n      <points>\n"
-                              + "\n".join(f"        <pt>{_num(t)},{_num(dt)}</pt>" for t in times)
-                              + "\n      </points>\n    </load_controller>")
-            continue
-        load_lines.append(f'    <load_controller id="{i + 1}" name="lc{i + 1}" type="loadcurve">\n'
-                          "      <interpolate>LINEAR</interpolate>\n      <points>\n"
-                          + "\n".join(f"        <pt>{_num(t)},{_num(v)}</pt>" for t, v in pts)
-                          + "\n      </points>\n    </load_controller>")
-    gravity = "\n".join(f'      <{axis} lc="1">{_num(FEBIO_GRAVITY_SIGN * g)}</{axis}>' for axis, g in zip("xyz", m.gravity))
-    if m.mass_damping:  # nothing is written for 0, so a scene without damping gives the .feb it always gave
-        gravity += ('\n    </body_load>\n    <body_load name="damping" type="mass damping">\n'
-                    f"      <C>{_num(m.mass_damping)}</C>")
+    for i, points in enumerate(curves, 1):
+        if points is None:
+            load_lines.append(load_controller(i, "must_points", [(t, dt) for t in times], "STEP"))
+        else:
+            load_lines.append(load_controller(i, f"lc{i}", points))
+    control_xml = dynamic_control(
+        (m.frames - 1) * m.substeps, dt, plot="PLOT_MUST_POINTS", output="OUTPUT_MUST_POINTS",
+        retries=control["max_retries"], opt_iter=control["opt_iter"], dtmin=dt * control["dtmin_fraction"],
+        dtmax_controller=2, solver_settings=('<qn_method type="BFGS"/>', f"<rhoi>{_num(m.rhoi)}</rhoi>"))
+    gravity = [f'<{axis} lc="1">{_num(FEBIO_GRAVITY_SIGN * g)}</{axis}>' for axis, g in zip("xyz", m.gravity)]
+    loads = [body_load("const", gravity, name="gravity")]
+    if m.mass_damping:  # A zero damping rate keeps the same .feb as before damping was supported.
+        loads.append(body_load("mass damping", [f"<C>{_num(m.mass_damping)}</C>"], name="damping"))
     return f"""<?xml version="1.0" encoding="ISO-8859-1"?>
 <!-- written by asrp_core.generate (T-06a): coordinates are geometric mm x k = {_num(k)} (ADR-36) -->
 <febio_spec version="4.0">
   <Module type="solid"/>
-  <Control>
-    <analysis>DYNAMIC</analysis>
-    <time_steps>{(m.frames - 1) * m.substeps}</time_steps>
-    <step_size>{_num(dt)}</step_size>
-    <plot_level>PLOT_MUST_POINTS</plot_level>
-    <output_level>OUTPUT_MUST_POINTS</output_level>
-    <time_stepper type="default">
-      <max_retries>{MAX_RETRIES}</max_retries>
-      <opt_iter>{OPT_ITER}</opt_iter>
-      <dtmin>{_num(dt * DTMIN_FRACTION)}</dtmin>
-      <dtmax lc="2">{_num(dt)}</dtmax>
-    </time_stepper>
-    <solver type="solid">
-      <qn_method type="BFGS"/>
-      <rhoi>{_num(m.rhoi)}</rhoi>
-    </solver>
-  </Control>
+{control_xml}
   <Material>
 {chr(10).join(materials)}
   </Material>
@@ -561,19 +628,11 @@ def _feb(m: Model) -> str:
   <Discrete>
 {chr(10).join(discrete)}
   </Discrete>
-  <Loads>
-    <body_load name="gravity" type="const">
-{gravity}
-    </body_load>
-  </Loads>
+{load_section(*loads)}
   <LoadData>
 {chr(10).join(load_lines)}
   </LoadData>
-  <Output>
-    <logfile>
-      <node_data data="x;y;z" name="{febio.NODE_DATA_NAME}" delim="," file="{febio.NODE_DATA_FILE}"/>
-    </logfile>
-  </Output>
+{node_output()}
 </febio_spec>
 """
 

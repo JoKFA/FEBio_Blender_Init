@@ -13,11 +13,12 @@ bytes, so every expected child R below rests on independent bytes, not on what t
 Where expected values come from: bytes built in this file with json/hashlib/struct from inputs these tests write
 themselves, by the rules the spec writes down (the generated declaration is
 `(json.dumps(tree, indent=2, ensure_ascii=False, allow_nan=False) + "\\n").encode("utf-8")`, section 3), plus the
-helpers of tests/c02_support.py (canonical bytes C, the manifest, the store check), which import nothing of
-asrp_core. Never the product's own output.
+independent checks in tests/c02_support.py (canonical bytes C, the manifest, the store check).
+Never the product's own output.
 """
 
 import json
+import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -35,6 +36,7 @@ from c02_support import (
     canonical,
     check_store,
     cli,
+    cli_in_process,
     copy_s1,
     error,
     import_v1,
@@ -219,12 +221,12 @@ def patch_bytes(ops=None, note=None, raw: bytes | None = None, **root) -> bytes:
     return json.dumps(doc, ensure_ascii=False).encode("utf-8")
 
 
-def edit(store: Path, revision: str, tmp: Path, *more, **kw) -> subprocess.CompletedProcess:
+def edit(store: Path, revision: str, tmp: Path, *more, run=cli, **kw) -> subprocess.CompletedProcess:
     """`asrp scene edit R --store S --patch <file>`, the patch written to a fresh file under tmp."""
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / f"patch-{len(list(tmp.glob('patch-*')))}.json"
     path.write_bytes(patch_bytes(**kw))
-    return cli("scene", "edit", revision, "--store", store, "--patch", path, *more)
+    return run("scene", "edit", revision, "--store", store, "--patch", path, *more)
 
 
 def inspect(store: Path, revision: str, *more) -> subprocess.CompletedProcess:
@@ -289,22 +291,33 @@ def s1(tmp_path):
     return store, out
 
 
-@pytest.fixture(params=[False, True], ids=["hard+spring", "all-spring"])
-def rich(request, tmp_path):
-    src = write_rich(tmp_path / "src", all_spring=request.param)
-    store = tmp_path / "store"
+@pytest.fixture(scope="module", params=[False, True], ids=["hard+spring", "all-spring"])
+def rich_seed(request, tmp_path_factory):
+    base = tmp_path_factory.mktemp("rich_seed")
+    src = write_rich(base / "src", all_spring=request.param)
+    store = base / "store"
     out = setup_import(src, store, RICH_INVENTORY)
     return src, store, out
 
 
+@pytest.fixture
+def rich(rich_seed, tmp_path):
+    src, seed, out = rich_seed
+    return src, shutil.copytree(seed, tmp_path / "store"), out.copy()
+
+
+@pytest.fixture
+def refusal_store(tmp_path, refusal_seed):
+    seed, out = refusal_seed
+    return shutil.copytree(seed, tmp_path / "store"), out.copy()
+
+
 @pytest.fixture(scope="module")
-def refusal_store(tmp_path_factory):
-    """One store for the refusal cases (each compares the store before and after itself)."""
-    base = tmp_path_factory.mktemp("refuse")
+def refusal_seed(tmp_path_factory):
+    base = tmp_path_factory.mktemp("refusal_seed")
     src = write_rich(base / "src")
     store = base / "store"
-    out = setup_import(src, store, RICH_INVENTORY)
-    return store, out
+    return store, setup_import(src, store, RICH_INVENTORY)
 
 
 # --- guards: these tests' own helpers and inputs (they pass on any code) -------------------------------------------
@@ -509,9 +522,9 @@ REFUSALS = {
     "unknown root key": ({"ops": [GOOD], "author": "x"}, INVALID),
     "empty ops": ({"ops": []}, INVALID),
     "ops not a list": ({"ops": GOOD}, INVALID),
-    "no format": ({"raw": json.dumps({"ops": [GOOD]}).encode()}, INVALID | {"unsupported_format"}),
+    "no format": ({"raw": json.dumps({"ops": [GOOD]}).encode()}, INVALID),
     "other format": ({"raw": json.dumps({"format": "asrp-scene-patch/2", "ops": [GOOD]}).encode()},
-                     INVALID | {"unsupported_format"}),
+                     {"unsupported_format"}),
     "note not text": ({"ops": [GOOD], "note": 5}, INVALID),
     "same field twice": ({"ops": [_op(), _op(value=0.04)]}, INVALID),
     "damping twice": ({"ops": [GOOD, {"op": "set_mass_damping", "value": 0.2}]}, INVALID),
@@ -570,7 +583,7 @@ def test_one_bad_operation_refuses_the_whole_batch(tmp_path, refusal_store, case
     store, imp = refusal_store
     kw, codes = REFUSALS[case]
     before = snapshot(store)
-    err = error(edit(store, imp["revision"], tmp_path / "p", **kw))
+    err = error(edit(store, imp["revision"], tmp_path / "p", run=cli_in_process, **kw))
     assert err["code"] in codes, err
     assert snapshot(store) == before, "a refused batch changed the store (a revision, a blob or an event)"
 
@@ -581,8 +594,8 @@ def test_an_unknown_parent_a_wrong_store_id_and_a_missing_patch_are_refused(tmp_
     good = {"ops": [GOOD]}
     assert error(edit(store, "0" * 64, tmp_path / "p", **good))["code"] == "missing"
     other = "11111111-1111-4111-8111-111111111111"  # a UUIDv4 that is not this store's
-    assert error(edit(store, imp["revision"], tmp_path / "p", "--expect-store-id", other, **good))["code"] == \
-        "store_mismatch"
+    wrong_store = edit(store, imp["revision"], tmp_path / "p", "--expect-store-id", other, run=cli_in_process, **good)
+    assert error(wrong_store)["code"] == "store_mismatch"
     assert error(cli("scene", "edit", imp["revision"], "--store", store), exit_code=2)["code"] == "usage"
     assert snapshot(store) == before
     # with the right store id it goes through

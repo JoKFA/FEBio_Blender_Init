@@ -1,6 +1,6 @@
 """Shared, independent helpers for the C02 tests (T-44 tickets 001 and 002): the scene store on disk.
 
-Nothing here imports asrp_core. Every expected byte string is computed with the standard library from the
+The independent checks here use only the standard library. Every expected byte string is computed from the
 fixture's own bytes, by the same rules the spec writes down (spec section 1: the canonical encoding C, the
 manifest `asrp-v1-revision/1`, the entity rows; section 2: the event; section 8: the independent judge and the
 constants pinned on tests/fixtures/s1). The product's output is only ever compared against these.
@@ -9,6 +9,7 @@ Used by tests/test_c02_import.py and tests/test_c02_publish_kill.py.
 """
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 S1 = REPO / "tests" / "fixtures" / "s1"
@@ -172,6 +174,36 @@ def argv(*args) -> list[str]:
 def cli(*args, extra_env: dict | None = None, cwd: Path = REPO, timeout: float = 600) -> subprocess.CompletedProcess:
     return subprocess.run(argv(*args), cwd=cwd, env=env(extra_env), capture_output=True, text=True,
                           encoding="utf-8", timeout=timeout)
+
+
+def cli_in_process(*args, cwd: Path = REPO, stdin: bytes = b"") -> subprocess.CompletedProcess:
+    """Run a CLI contract without a child process, keeping the CLI's binary stream interface."""
+    from asrp_core import cli as core_cli
+
+    command = argv(*args)
+    arguments = command[4:]
+    old_cwd = Path.cwd()
+    with (
+        io.TextIOWrapper(io.BytesIO(stdin), encoding="utf-8", newline="\n") as input_stream,
+        io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n") as stdout,
+        io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n") as stderr,
+        patch.multiple(sys, argv=[core_cli.__file__, *arguments], stdin=input_stream, stdout=stdout, stderr=stderr),
+        patch.dict(os.environ, env(), clear=True),
+    ):
+        try:
+            os.chdir(cwd)
+            code = core_cli.main(arguments)
+        except SystemExit as exc:
+            code = exc.code
+            if code is not None and not isinstance(code, int):
+                print(code, file=stderr)
+                code = 1
+        finally:
+            os.chdir(old_cwd)
+        stdout.flush()
+        stderr.flush()
+        return subprocess.CompletedProcess(command, code or 0, stdout.buffer.getvalue().decode("utf-8"),
+                                           stderr.buffer.getvalue().decode("utf-8"))
 
 
 def import_v1(source: Path, store: Path, *more, cwd: Path = REPO, timeout: float = 600) -> subprocess.CompletedProcess:
