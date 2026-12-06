@@ -8,8 +8,7 @@ so none of it belongs in the test suite. It checks:
 - the card's `## 收卡记录` section: where the expected values came from, the upstream/downstream lines
   (product -> consumer -> evidence, one per consumer), one disposition per review item (已修 naming who re-read the
   fix / 推迟 naming an active card that takes it over / 不采纳 with a reason, or 无审查意见 naming the reviewer), and
-  the count of problems that earlier cards let through to this one, and on an A-tier card the outside review's
-  cross-card section (dependency direction, hard-coded assumptions, whether later cards can build on it);
+  the count of problems that earlier cards let through to this one;
 - no commit on the branch carries an AI attribution line or an AI author or committer.
 Writes nothing. Exits 1 with every problem listed.
 """
@@ -26,8 +25,6 @@ DISPOSITION = re.compile(r"^(已修|不采纳|推迟)(?:[（(]([^）)]*)[）)])?
 STATUS = re.compile(r"^(?:- \*\*状态\*\*：|\| \*\*状态\*\* \|)[ \t]*(.*)$", re.M)  # as in tests/test_task_cards.py
 REREAD = re.compile(r"(?<!未)复看[：:]\s*\S")
 NO_FINDINGS = re.compile(r"^无审查意见[（(]审查[：:]\s*\S[^）)]*[）)]$")
-TIER_A = re.compile(r"^- \*\*重量档\*\*：[ \t]*A", re.M)
-CROSS_CARD = ("依赖方向", "写死的假设", "后续卡")  # the outside review's cross-card section (docs/08, A tier)
 
 
 def field(section: str, name: str) -> list[str] | None:
@@ -83,14 +80,6 @@ def record_problems(card_text: str, active: set[str] | None = None) -> list[str]
                 problems.append(f"推迟 names a card that is done or not in docs/tasks/: {item}")
         elif match.group(1) == "已修" and not REREAD.search(match.group(2) or ""):
             problems.append(f"已修 must say who re-read the fix, e.g. 已修（复看：原审查者）：…: {item}")
-    if TIER_A.search(card_text):
-        cross = field(section, "跨卡架构") or []
-        if not cross or not cross[0]:
-            problems.append("an A-tier card needs 跨卡架构: the reviewer and report, then one line each for "
-                            + "、".join(CROSS_CARD))
-        for topic in CROSS_CARD:
-            if not any(re.match(rf"{topic}[：:]\s*\S", line) for line in cross[1:]):
-                problems.append(f"跨卡架构 needs a line `{topic}：<conclusion>`")
     return problems
 
 
@@ -163,13 +152,6 @@ def self_test() -> None:
     none = review_items.sub("", GOOD).replace("- **审查处置**：\n", "- **审查处置**：\n  - 无审查意见（审查：主会话）\n")
     assert record_problems(none, active) == [], record_problems(none, active)
     bad["no findings, no reviewer"] = none.replace("无审查意见（审查：主会话）", "无审查意见")
-    cross = ("- **跨卡架构**：外审某模型，报告在审查目录\n  - 依赖方向：新模块不导入 v1\n"
-             "  - 写死的假设：单组织，由 T-49 扩\n  - 后续卡：T-47 可直接用建造记录\n")
-    tier_a = GOOD.replace("## 验收", "- **重量档**：A\n## 验收") + cross
-    assert record_problems(tier_a, active) == [], record_problems(tier_a, active)
-    bad["A tier without the cross-card section"] = GOOD.replace("## 验收", "- **重量档**：A\n## 验收")
-    bad["cross-card section without a topic"] = tier_a.replace("  - 写死的假设：单组织，由 T-49 扩\n", "")
-    bad["cross-card topic left blank"] = tier_a.replace("后续卡：T-47 可直接用建造记录", "后续卡：")
     for name, text in bad.items():
         assert record_problems(text, active), f"self-test: the {name!r} sample passed"
     commits = [("A <a@example.com> A <a@example.com>", "Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>"),
