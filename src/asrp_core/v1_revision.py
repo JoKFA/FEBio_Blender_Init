@@ -9,7 +9,11 @@ from tempfile import TemporaryDirectory
 from asrp_core import revision_store, tetmesh
 from asrp_core.revision_store import (
     LABEL_FORBIDDEN as LABEL_FORBIDDEN,
+)
+from asrp_core.revision_store import (
     LABEL_MAX as LABEL_MAX,
+)
+from asrp_core.revision_store import (
     SCENE_NAME,
     RevisionError,
     read_regular,
@@ -17,6 +21,8 @@ from asrp_core.revision_store import (
     same_path,
     sha256,
     strict_json,
+)
+from asrp_core.revision_store import (
     valid_display_name as valid_display_name,
 )
 

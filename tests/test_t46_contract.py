@@ -482,6 +482,19 @@ def published(world):
     return {"clean": t.run_folder(clean), "ratio": t.run_folder(ratio)}
 
 
+def test_a_sealed_build_and_its_result_read_without_the_numbering_algorithm(world, published, monkeypatch):
+    from asrp_core import build, legacy_v1, results
+
+    def unavailable(*args, **kwargs):
+        raise AssertionError("Reading published evidence must not allocate FEBio IDs")
+
+    monkeypatch.setattr(legacy_v1, "numbering", unavailable)
+    snapshot = build.load(world["build"])
+    assert snapshot.record["build_id"] == world["built"]["build_id"]
+    manifest = results.inspect(published["clean"]).manifest
+    assert manifest["subject"]["build_id"] == world["built"]["build_id"]
+
+
 def doctored(world, published, kind: str, mutate, name: str) -> Path:
     copy = world["tmp"] / f"doctored_{name}" / published[kind].name
     shutil.copytree(published[kind], copy)

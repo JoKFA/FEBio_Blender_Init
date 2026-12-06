@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from asrp_core import embed
+from asrp_core.scene_v2 import migrated_source_name
 
 SPRING_LEVEL_TOLERANCE = 0.02  # each node's binned stiffness is within 2 % of its own value (T-06a review)
 MAX_SPRING_LEVELS = 5000  # a stop for the search for the level count; one FEBio material per level is cheap
@@ -112,9 +113,16 @@ def attachment_groups(attachments, mesh, e, level_tolerance=SPRING_LEVEL_TOLERAN
     return groups, hard
 
 
-def numbering(node_count, element_count, body_rows, groups, hard):
-    """Seal the single-tissue, rigid-stub and three-axis spring IDs in FEBio order."""
-    next_node, next_material, next_controller, next_discrete = node_count + 1, 2, 3, 1
+def febio_names(rows, table):
+    """Use original v1 labels for solver-facing names even after a scene rename."""
+    return {row["id"]: migrated_source_name(table, row) for row in rows}
+
+
+def numbering(object_id, node_count, element_count, body_rows, groups, hard, *, start_id):
+    """Allocate the legacy profile's tissue, rigid-stub and spring IDs in FEBio order."""
+    tissue = dict(object_id=object_id, nodes=[start_id, start_id + node_count - 1],
+                  elements=[start_id, start_id + element_count - 1], material=1, domain="tissue")
+    next_node, next_material, next_controller, next_discrete = tissue["nodes"][1] + 1, 2, 3, 1
     bodies, anchors, edges = [], {}, []
     for body in body_rows:
         name = body["name"]
@@ -124,10 +132,11 @@ def numbering(node_count, element_count, body_rows, groups, hard):
             continue
         dofs = body["dofs"]
         controllers = dict(zip(dofs, range(next_controller, next_controller + len(dofs)), strict=True))
-        held = [node + 1 for node, target in sorted(hard.items()) if target == name]
+        held = [node + start_id for node, target in sorted(hard.items()) if target == name]
         anchors[name] = []
         bodies.append(dict(object_id=body["object_id"], name=name, material=next_material,
-                           element=element_count + next_material - 1, stub=list(range(next_node, next_node + 4)),
+                           element=tissue["elements"][1] + next_material - 1,
+                           stub=list(range(next_node, next_node + 4)),
                            controllers=controllers, boundary=[f"{name}_{dof}" for dof in (dofs or ["fixed"])],
                            nodesets={f"hard_{name}": held} if held else {}, domain=f"rb_{name}", anchors=anchors[name]))
         next_node += 4
@@ -139,7 +148,7 @@ def numbering(node_count, element_count, body_rows, groups, hard):
         for node in sorted(group.stiffness):
             pairs = levels[group.level_of[node]]["pairs"]
             for axis in range(3):
-                pairs.append([node + 1, next_node, axis])
+                pairs.append([node + start_id, next_node, axis])
                 anchors[group.target].append(next_node)
                 next_node += 1
         edges.append(dict(name=group.name, levels=levels))
@@ -147,14 +156,6 @@ def numbering(node_count, element_count, body_rows, groups, hard):
     for body in bodies:
         if body["anchors"]:
             body["nodesets"][f"anchors_{body['name']}"] = body["anchors"]
-    return dict(tissue_nodes=[1, node_count], tissue_elements=[1, element_count], node_count=next_node - 1,
-                display_node_ids=list(range(1, next_node)), body_rows=bodies, edges=edges,
-                tissue_material=1, tissue_domain="tissue", gravity_controller=1, must_points_controller=2)
-
-
-def anchor_positions(nodes, scale, offset, edges):
-    """Recover each anchor's FEBio rest coordinates from the sealed bulk ID, axis and offset."""
-    axes = np.eye(3)
-    positions = {anchor: nodes[bulk - 1] * scale + axes[axis] * offset
-                 for edge in edges for level in edge["levels"] for bulk, anchor, axis in level["pairs"]}
-    return dict(sorted(positions.items()))
+    return dict(tissues=[tissue], node_count=next_node - start_id,
+                display_node_ids=list(range(start_id, next_node)), body_rows=bodies, edges=edges,
+                gravity_controller=1, must_points_controller=2)

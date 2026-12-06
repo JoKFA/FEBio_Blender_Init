@@ -20,6 +20,7 @@ import numpy as np
 from asrp_core import revision_store, tetmesh
 from asrp_core.revision_store import RevisionError, sha256, strict_json
 from asrp_core.solver_settings import RHOI
+
 if TYPE_CHECKING:
     from asrp_core.v1_revision import V1Revision
 

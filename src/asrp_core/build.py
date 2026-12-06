@@ -9,7 +9,16 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from asrp_core import build_mesh, embed, legacy_v1, results, skinning, solver_settings, tetmesh
+from asrp_core import (
+    build_mesh,
+    build_numbering,
+    embed,
+    legacy_v1,
+    results,
+    skinning,
+    solver_settings,
+    tetmesh,
+)
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.revision_store import RevisionError
@@ -69,16 +78,11 @@ def _values(fields):
     return {key: param["value"] for key, param in fields.items()}
 
 
-def _labels(manifest, table):
-    return {row["id"]: v2._source_key(table, row, False).rsplit("/", 1)[-1] for row in manifest[table]}
-
-
-def _body_tables(manifest, targets):
-    labels = _labels(manifest, "drivers")
+def _body_tables(manifest, targets, object_names, stub_size_febio):
     drivers = {}
     for row in manifest["drivers"]:
         blend, hinge = row["blend"], row["hinge"]
-        drivers[row["id"]] = dict(id=row["id"], name=labels[row["id"]], hinge=_values(hinge) if hinge else None,
+        drivers[row["id"]] = dict(id=row["id"], channel=row["channel"], hinge=_values(hinge) if hinge else None,
                                   blend=dict(of=blend["of"], relative_to=blend["relative_to"],
                                              factor=blend["factor"]["value"]) if blend else None,
                                   absent_means_rest=row["absent_means_rest"]["value"])
@@ -86,7 +90,6 @@ def _body_tables(manifest, targets):
         blend = d["blend"]
         if blend and any(drivers[key]["blend"] for key in (blend["of"], blend["relative_to"]) if key is not None):
             v2.invalid(f"scene.json#/drivers/{i}/blend", "A blend needs direct drivers", actual=d["id"])
-    labels = _labels(manifest, "objects")
     bodies = {}
     for i, row in enumerate(manifest["objects"]):
         if row["role"] not in ("bone", "anchor"):
@@ -99,17 +102,17 @@ def _body_tables(manifest, targets):
         driver = drivers.get(driver_id)
         source = drivers[driver["blend"]["of"]] if driver and driver["blend"] else driver
         pivot = source["hinge"]["pivot_mm"] if source and source["hinge"] else [0., 0., 0.]
-        bodies[identity] = dict(object_id=identity, surface_id=row["surface_id"], name=labels[identity],
+        bodies[identity] = dict(object_id=identity, surface_id=row["surface_id"], name=object_names[identity],
                                 driver_id=driver_id, motion="prescribed" if prescribed else "fixed",
-                                pivot_mm=pivot, solver=identity in targets, dofs=list(DOFS) if prescribed else [])
+                                pivot_mm=pivot, solver=identity in targets, dofs=list(DOFS) if prescribed else [],
+                                stub_size_febio=stub_size_febio if identity in targets else None)
     return list(drivers.values()), [bodies[key] for key in targets] + [
         body for key, body in bodies.items() if key not in targets]
 
 
-def _edge_inputs(manifest, objects, surface, blobs):
+def _edge_inputs(manifest, objects, surface, blobs, object_names):
     edges, inputs = [], []
-    labels = _labels(manifest, "objects")
-    edge_labels = _labels(manifest, "attachments")
+    edge_labels = legacy_v1.febio_names(manifest["attachments"], "attachments")
     for index, row in enumerate(manifest["attachments"]):
         at = f"scene.json#/attachments/{index}"
         fields = _values(row["fields"])
@@ -141,7 +144,7 @@ def _edge_inputs(manifest, objects, surface, blobs):
                    at + "/fields/stiffness_n_per_mm/value", actual=identity)
         name = edge_labels[identity]
         v2.require(re.fullmatch(r"[A-Za-z0-9_.-]+", name), at, "Expected an ASCII edge name", actual=identity)
-        inputs.append(legacy_v1.Attachment(name, kind, labels[target], order, stiffness))
+        inputs.append(legacy_v1.Attachment(name, kind, object_names[target], order, stiffness))
         edges.append(dict(id=identity, source_surface_id=surface["id"], target_object_id=target, order=order,
                           stiffness_n_per_mm=stiffness, kind=kind))
     return edges, inputs
@@ -191,8 +194,10 @@ def _parameters(manifest, tissue):
         smooth_samples_per_substep=solver_settings.SMOOTH_SAMPLES_PER_SUBSTEP)
 
 
-def _seal_surfaces(root, manifest, payloads, blobs, tissue, e):
+def _seal_surfaces(root, manifest, payloads, blobs, embeddings):
     out = []
+    binding = manifest["display_binding"]
+    v2.require(binding is None or binding["surface_id"] in embeddings, "scene.json#/display_binding")
     for row in manifest["surfaces"]:
         raw = blobs[row["mesh"]["sha256"]]
         v2.read_surface(root, row, raw)
@@ -201,14 +206,12 @@ def _seal_surfaces(root, manifest, payloads, blobs, tissue, e):
         info = dict(surface_id=row["id"], object_id=row["object_id"], reference_sha256=row["reference_sha256"],
                     vertex_count=row["vertex_count"], face_count=row["face_count"], rest=rest,
                     order_scope="archived_reference", embedding=None, display_binding=None)
-        if row["id"] == tissue["surface_id"]:
+        if (e := embeddings.get(row["id"])) is not None:
             info["embedding"] = dict(algorithm="asrp-tet-embedding/1",
                                      **{key: array_file(payloads, f"{base}/{key}.npy", dtype, getattr(e, key))
                                         for key, dtype in (("tet", "<i8"), ("nodes", "<i8"), ("bary", "<f8"),
                                                            ("distance_mm", "<f8"))})
-            binding = manifest["display_binding"]
-            if binding is not None:
-                v2.require(binding["surface_id"] == row["id"], "scene.json#/display_binding")
+            if binding is not None and binding["surface_id"] == row["id"]:
                 data = blobs[binding["blob"]["sha256"]]
                 skin = _read_skin(data, "scene.json#/display_binding", row["vertex_count"])
                 positions = np.asarray(binding["rest_positions_mm"]["value"])
@@ -241,11 +244,14 @@ def _result_seed(scene, surfaces):
 def _make(root, revision, store_id, manifest, profile_argument):
     objects = {row["id"]: row for row in manifest["objects"]}
     tissues = [(i, row) for i, row in enumerate(objects.values()) if row["role"] == "tissue"]
-    if len(tissues) != 1 or manifest["origin"]["kind"] != "scene_v1":
+    if not tissues or manifest["origin"]["kind"] != "scene_v1":
         unsupported("scene.json#/objects", "legacy-v1 requires one migrated tissue")
+    if len(tissues) > 1:
+        index, second = tissues[1]
+        unsupported(f"scene.json#/objects/{index}", "legacy-v1 requires one migrated tissue", second["id"])
     index, tissue = tissues[0]
     at = f"scene.json#/objects/{index}/preferred_tet"
-    profile_bytes, profile_path, default, overrides = build_mesh.profile(profile_argument, {tissue["id"]})
+    profile_bytes, profile_path, default, overrides, start_id = build_mesh.profile(profile_argument, {tissue["id"]})
     rule = overrides.get(tissue["id"], default)
     blobs = _blob_closure(root, manifest, tissue, rule, at)
     v2.validate(manifest)
@@ -260,25 +266,29 @@ def _make(root, revision, store_id, manifest, profile_argument):
                f"scene.json#/surfaces/{manifest['surfaces'].index(surface)}/mesh",
                "Display vertex is too far from the tet mesh", actual=dict(object_id=tissue["id"], row=worst))
     k, material, solver = _parameters(manifest, tissue)
-    v2.require(all(re.fullmatch(r"[A-Za-z0-9_.-]+", name) for name in _labels(manifest, "objects").values()),
+    object_names = legacy_v1.febio_names(manifest["objects"], "objects")
+    v2.require(all(re.fullmatch(r"[A-Za-z0-9_.-]+", name) for name in object_names.values()),
                "scene.json#/objects", "Object names passed to FEBio must be ASCII labels")
-    edges, inputs = _edge_inputs(manifest, objects, surface, blobs)
-    drivers, bodies = _body_tables(manifest, dict.fromkeys(edge["target_object_id"] for edge in edges))
+    edges, inputs = _edge_inputs(manifest, objects, surface, blobs, object_names)
+    targets = dict.fromkeys(edge["target_object_id"] for edge in edges)
+    drivers, bodies = _body_tables(manifest, targets, object_names, h * k)
     try:
         groups, ownership = legacy_v1.attachment_groups(inputs, mesh, e)
     except legacy_v1.AttachmentError as exc:
         raise RevisionError("invalid", str(exc), "scene.json#/attachments") from exc
     hard = {n: target for n, (target, _) in ownership.items()}
     delta = legacy_v1.SPRING_OFFSET_EDGES * h * k
-    numbering = legacy_v1.numbering(len(mesh.nodes), len(mesh.tets), bodies, groups, hard)
+    numbering = legacy_v1.numbering(tissue["id"], len(mesh.nodes), len(mesh.tets), bodies, groups, hard,
+                                    start_id=start_id)
     payloads = {}
     detail.update(nodes=array_file(payloads, "mesh/nodes.npy", "<f8", mesh.nodes),
                   tets=array_file(payloads, "mesh/tets.npy", "<i8", mesh.tets),
                   median_edge_mm=h, spring_offset_febio=delta)
-    surfaces = _seal_surfaces(root, manifest, payloads, blobs, tissue, e)
+    surfaces = _seal_surfaces(root, manifest, payloads, blobs, {surface["id"]: e})
     attachments = _seal_edges(payloads, edges, groups, hard, display, e, numbering, delta)
     profile_ref = member(payloads, "profile.json", build_mesh.FORMAT, profile_bytes)
-    effective = dict(implementation=build_mesh.LEGACY, meshes={tissue["id"]: dict(rule=rule, kind=detail["kind"],
+    effective = dict(implementation=build_mesh.LEGACY, start_id=start_id,
+                     meshes={tissue["id"]: dict(rule=rule, kind=detail["kind"],
                      content_sha256=detail["content_sha256"], lattice=detail["lattice"], separation=seam)},
                      embed_distance_edges=legacy_v1.MAX_DISTANCE_EDGES, spring_offset_edges=legacy_v1.SPRING_OFFSET_EDGES,
                      spring_level_tolerance=legacy_v1.SPRING_LEVEL_TOLERANCE)
@@ -290,7 +300,7 @@ def _make(root, revision, store_id, manifest, profile_argument):
                   profile=dict(name=build_mesh.LEGACY, source="bundled" if profile_path is None else "file",
                                source_sha256=profile_ref["sha256"], source_file=profile_ref, effective=effective,
                                effective_sha256=store.sha256(store.canonical(effective))),
-                  mesh=detail, surfaces=surfaces, attachments=attachments, materials=[material], bodies=bodies,
+                  meshes=[detail], surfaces=surfaces, attachments=attachments, materials=[material], bodies=bodies,
                   drivers=drivers, numbering=numbering, backend=dict(writer_version=WRITER, xml_version="4.0",
                                                    numeric="float-repr", length_conversion="geometric_mm_times_scale"),
                   solver_defaults=solver, result_seed=seed)
@@ -311,13 +321,13 @@ def _make(root, revision, store_id, manifest, profile_argument):
 class Snapshot:
     record: dict
     files: dict[str, bytes]
-    mesh: tetmesh.TetMesh
-    embedding: embed.Embedding
+    meshes: dict[str, tetmesh.TetMesh]
+    embeddings: dict[str, dict[str, embed.Embedding]]
     rests: dict
     groups: list[legacy_v1.Group]
-    hard: dict[int, str]
+    hard: dict[tuple[str, int], str]
     anchor_positions_febio: dict[int, np.ndarray]
-    skin: skinning.Skin | None
+    skins: dict[str, dict[str, skinning.Skin]]
 
 
 def load(root, *, sealed=None):
@@ -396,19 +406,26 @@ def _decode(record, payloads, refs):
     store.verify_digest(store.canonical(profile["effective"]), profile["effective_sha256"],
                         AT + "/profile/effective_sha256")
     store.verify_digest(get(profile["source_file"]), profile["source_sha256"], AT + "/profile/source_sha256")
-    info = record["mesh"]
-    mesh = tetmesh.TetMesh(array(info["nodes"], "<f8", (3,)), array(info["tets"], "<i8", (4,)))
-    real_digest = tetmesh.content_sha256(mesh.nodes, mesh.tets)
-    if info["content_sha256"] != real_digest:
-        raise RevisionError("digest_mismatch", "Tet array digest differs", AT + "/mesh/content_sha256",
-                            info["content_sha256"], real_digest)
-    build_mesh.validate_mesh(mesh, AT + "/mesh", dict(object_id=info["object_id"]))
-    chosen = profile["effective"]["meshes"].get(info["object_id"])
-    v2.require(isinstance(chosen, dict) and all(chosen[key] == info[key] for key in
-               ("kind", "content_sha256", "lattice")), AT + "/profile/effective")
+    meshes, mesh_records = {}, {}
+    for i, info in enumerate(record["meshes"]):
+        at = AT + v2.pointer("meshes", i)
+        oid = info["object_id"]
+        v2.require(store.is_uuid4(oid) and oid not in meshes, at + "/object_id")
+        mesh = tetmesh.TetMesh(array(info["nodes"], "<f8", (3,)), array(info["tets"], "<i8", (4,)))
+        real_digest = tetmesh.content_sha256(mesh.nodes, mesh.tets)
+        if info["content_sha256"] != real_digest:
+            raise RevisionError("digest_mismatch", "Tet array digest differs", at + "/content_sha256",
+                                info["content_sha256"], real_digest)
+        build_mesh.validate_mesh(mesh, at, dict(object_id=oid))
+        chosen = profile["effective"]["meshes"].get(oid)
+        v2.require(isinstance(chosen, dict) and all(chosen[key] == info[key] for key in
+                   ("kind", "content_sha256", "lattice")), AT + "/profile/effective")
+        v2.require(v2._positive(info["median_edge_mm"]) and v2._positive(info["spring_offset_febio"]), at)
+        meshes[oid], mesh_records[oid] = mesh, info
+    v2.require(meshes and set(meshes) == set(profile["effective"]["meshes"]), AT + "/profile/effective")
     materials = record["materials"]
-    v2.require(len(materials) == 1 and materials[0]["object_id"] == info["object_id"] and all(
-        v2.VALUE_CHECKS[key](materials[0][key]) for key in MATERIAL), AT + "/materials")
+    v2.require(len(materials) == len(meshes) and {m["object_id"] for m in materials} == set(meshes)
+               and all(v2.VALUE_CHECKS[key](m[key]) for m in materials for key in MATERIAL), AT + "/materials")
     solver = record["solver_defaults"]
     values = solver["values"]
     required = {"fps", "substeps_per_frame", "gravity_mm_per_s2", "damping", "numerical_damping_rhoi",
@@ -418,7 +435,7 @@ def _decode(record, payloads, refs):
                for field in ("max_retries", "opt_iter", "smooth_samples_per_substep")), AT + "/solver_defaults")
     for field, value in values.items():
         v2.require(v2.VALUE_CHECKS[field](value), AT + v2.pointer("solver_defaults", "values", field))
-    rests, skin, embedding, selected = {}, None, None, []
+    rests, skins, embeddings, selected, surface_objects = {}, {}, {}, [], {}
     body_ids = {row["object_id"] for row in record["bodies"]}
     for i, surface in enumerate(record["surfaces"]):
         identity, oid = surface["surface_id"], surface["object_id"]
@@ -434,26 +451,29 @@ def _decode(record, payloads, refs):
         if digest != surface["reference_sha256"]:
             raise RevisionError("digest_mismatch", "Rest surface fingerprint differs", surface["rest"]["path"],
                                 surface["reference_sha256"], digest)
-        rests[identity] = rest
-        if oid in body_ids or oid == info["object_id"]:
+        rests[identity], surface_objects[identity] = rest, oid
+        if oid in body_ids or oid in meshes:
             selected.append(surface)
-        if surface["embedding"] is not None:
-            v2.require(embedding is None and oid == info["object_id"], at + "/embedding")
-            e, count = surface["embedding"], len(vertices)
+        e, count = surface["embedding"], len(vertices)
+        if e is not None:
+            v2.require(oid in meshes, at + "/embedding")
+            mesh = meshes[oid]
             embedding = embed.Embedding(array(e["tet"], "<i8", (), count), array(e["nodes"], "<i8", (4,), count),
-                                        array(e["bary"], "<f8", (4,), count),
-                                        array(e["distance_mm"], "<f8", (), count))
+                                        array(e["bary"], "<f8", (4,), count), array(e["distance_mm"], "<f8", (), count))
             v2.require(np.all((embedding.tet >= 0) & (embedding.tet < len(mesh.tets))) and
-                       np.array_equal(mesh.tets[embedding.tet], embedding.nodes)
-                       and np.all(embedding.distance_mm >= 0)
+                       np.array_equal(mesh.tets[embedding.tet], embedding.nodes) and np.all(embedding.distance_mm >= 0)
                        and np.allclose(embedding.bary.sum(axis=1), 1.0, rtol=0, atol=1e-9), at + "/embedding")
-            if surface["display_binding"]:
-                ref = surface["display_binding"]
-                skin = _read_skin(get(ref), ref["path"], count)
-    v2.require(embedding is not None and record["result_seed"] == _result_seed(scene, selected), AT + "/result_seed")
+            embeddings.setdefault(oid, {})[identity] = embedding
+        if ref := surface["display_binding"]:
+            v2.require(e is not None, at + "/display_binding")
+            skins.setdefault(oid, {})[identity] = _read_skin(get(ref), ref["path"], count)
+    v2.require(set(embeddings) == set(meshes) and record["result_seed"] == _result_seed(scene, selected),
+               AT + "/result_seed")
     bodies, drivers = record["bodies"], record["drivers"]
     driver_ids = {d["id"] for d in drivers}
-    v2.require(len(driver_ids) == len(drivers) and len({d["name"] for d in drivers}) == len(drivers), AT + "/drivers")
+    channels = [d["channel"] for d in drivers]
+    v2.require(len(driver_ids) == len(drivers) and all(v2.valid_channel(channel) for channel in channels)
+               and len(set(channels)) == len(drivers), AT + "/drivers")
     direct = {d["id"] for d in drivers if d["blend"] is None}
     for i, d in enumerate(drivers):
         blend = d["blend"]
@@ -464,17 +484,21 @@ def _decode(record, payloads, refs):
     v2.require(len(body_ids) == len(bodies) and len({b["name"] for b in bodies}) == len(bodies), AT + "/bodies")
     for i, b in enumerate(bodies):
         v2.require(v2._vec3(b["pivot_mm"]) and re.fullmatch(r"[A-Za-z0-9_.-]+", b["name"]) and
+                   (v2._positive(b["stub_size_febio"]) if b["solver"] else b["stub_size_febio"] is None) and
                    ((b["motion"] == "prescribed" and b["driver_id"] in driver_ids and b["dofs"] == list(DOFS))
                     or (b["motion"] == "fixed" and b["driver_id"] is None and not b["dofs"])),
                    AT + v2.pointer("bodies", i))
-    groups, hard, identities = [], {}, set()
+    groups, attachment_rows, hard, identities = [], [], {}, set()
     body_names = {b["object_id"]: b["name"] for b in bodies if b["solver"]}
     for i, entry in enumerate(record["attachments"]):
         at = AT + v2.pointer("attachments", i)
         row = store.strict_json(get(entry["record"]), entry["record"]["path"])
         data = row["group"]
+        surface_id = row["source_surface_id"]
+        oid = surface_objects.get(surface_id)
+        embedding = embeddings.get(oid, {}).get(surface_id)
         v2.require(row["id"] == entry["id"] and store.is_uuid4(row["id"]) and row["id"] not in identities
-                   and row["source_surface_id"] in rests and row["kind"] in ("hard", "spring")
+                   and embedding is not None and row["kind"] in ("hard", "spring")
                    and body_names.get(row["target_object_id"]) == data["target"], at)
         identities.add(row["id"])
         verts, nodes = np.array(data["vertices"], dtype=int), np.array(data["nodes"], dtype=int)
@@ -483,7 +507,8 @@ def _decode(record, payloads, refs):
                    at + "/record")
         if row["kind"] == "hard":
             for n in nodes.tolist():
-                v2.require(hard.setdefault(n, data["target"]) == data["target"], at)
+                v2.require(hard.setdefault((oid, n), data["target"]) == data["target"], at)
+        v2.require(row["hard_held"] == (nodes.tolist() if row["kind"] == "hard" else []), at)
         group = legacy_v1.Group(data["name"], row["kind"], data["target"], verts, np.array(data["weights"]), nodes,
                                data["clipped"], data["max_distance_mm"], row["stiffness_n_per_mm"],
                                conflicts=data["conflicts"], shared=data["shared"], levels=data["levels"],
@@ -493,13 +518,16 @@ def _decode(record, payloads, refs):
             v2.require(n in nodes and v2._positive(value) and v2.count(level) and level < len(group.levels), at)
             group.stiffness[n], group.level_of[n] = value, level
         groups.append(group)
+        attachment_rows.append(row)
     v2.require(used == set(refs), AT + "/files", "Unused members in build closure")
-    v2.require(v2._positive(info["median_edge_mm"]) and v2._positive(info["spring_offset_febio"]), AT + "/mesh")
-    numbering = record["numbering"]
-    v2.require(numbering == legacy_v1.numbering(len(mesh.nodes), len(mesh.tets), bodies, groups, hard),
-               AT + "/numbering", "Numbering differs from the sealed static model")
-    anchors = legacy_v1.anchor_positions(mesh.nodes, k, info["spring_offset_febio"], numbering["edges"])
-    return Snapshot(record, payloads, mesh, embedding, rests, groups, hard, anchors, skin)
+    for row, group in zip(attachment_rows, groups, strict=True):
+        oid = surface_objects[row["source_surface_id"]]
+        suppressed = [int(n) for n in group.nodes if (oid, int(n)) in hard] if group.kind == "spring" else []
+        v2.require(row["hard_suppressed"] == suppressed and not set(suppressed).intersection(group.stiffness),
+                   AT + "/attachments")
+    anchors = build_numbering.read(record["numbering"], meshes, mesh_records, bodies, attachment_rows, groups,
+                                   surface_objects, profile["effective"]["start_id"], k)
+    return Snapshot(record, payloads, meshes, embeddings, rests, groups, hard, anchors, skins)
 
 
 def create(root, revision, profile_argument, out, expected_store_id=None):

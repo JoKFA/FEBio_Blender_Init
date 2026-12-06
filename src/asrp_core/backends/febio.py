@@ -28,7 +28,7 @@ def decode_motion(raw, path, record, skin):
     v2.require(v2._positive(fps) and fps == values["fps"], at + "/fps", "Motion FPS differs from build")
     v2.require(v2.count(count) and count >= 2, at + "/frames", "A cold start needs at least two frames")
     v2.require(isinstance(channels, dict), at + "/drivers")
-    direct = {d["name"]: d["id"] for d in record["drivers"] if not d["blend"]}
+    direct = {d["channel"] for d in record["drivers"] if not d["blend"]}
     for name, matrices in channels.items():
         loc = at + v2.pointer("drivers", name)
         v2.require(name in direct, loc, "Unknown or non-independent driver", actual=name)
@@ -68,8 +68,8 @@ def decode_motion(raw, path, record, skin):
 
 def _body_motion(record, motion):
     rest = [IDENTITY] * motion.frames
-    tracks = {d["id"]: motion.drivers.get(d["name"], rest) for d in record["drivers"] if not d["blend"]}
-    present = {d["id"] for d in record["drivers"] if d["name"] in motion.drivers}
+    tracks = {d["id"]: motion.drivers.get(d["channel"], rest) for d in record["drivers"] if not d["blend"]}
+    present = {d["id"] for d in record["drivers"] if d["channel"] in motion.drivers}
     for d in record["drivers"]:
         blend = d["blend"]
         if blend is None:
@@ -164,21 +164,21 @@ def smooth_samples(times, values, per_frame: int) -> list[tuple[float, float]]:
     return pts
 
 
-def solid_nodes(nodes, scale):
-    return [f'      <node id="{i + 1}">{_vec(p * scale)}</node>' for i, p in enumerate(nodes)]
+def solid_nodes(nodes, scale, *, start_id=1):
+    return [f'      <node id="{i}">{_vec(p * scale)}</node>' for i, p in enumerate(nodes, start_id)]
 
 
-def solid_material(name, material):
-    return f"""    <material id="1" name="{_x(name)}" type="neo-Hookean">
+def solid_material(name, material, *, identity=1):
+    return f"""    <material id="{identity}" name="{_x(name)}" type="neo-Hookean">
       <density>{_num(material["density_t_per_mm3"])}</density>
       <E>{_num(material["E_mpa"])}</E>
       <v>{_num(material["nu"])}</v>
     </material>"""
 
 
-def solid_elements(name, tets):
-    rows = "\n".join(f'      <elem id="{i + 1}">{",".join(str(int(c) + 1) for c in tet)}</elem>'
-                     for i, tet in enumerate(tets))
+def solid_elements(name, tets, *, start_id=1, first_node=1):
+    rows = "\n".join(f'      <elem id="{i}">{",".join(str(int(c) + first_node) for c in tet)}</elem>'
+                     for i, tet in enumerate(tets, start_id))
     return f'    <Elements type="tet4" name="{_x(name)}">\n{rows}\n    </Elements>'
 
 
@@ -239,12 +239,14 @@ def node_output(node_ids, node_count):
 
 def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
     rigid, curves = [], []
-    for body, row in zip(bodies, body_rows, strict=True):
+    for body in bodies:
         if not body["solver"]:
             continue
-        name, domain = _x(body["name"]), _x(row["domain"])
+        row = body_rows[body["object_id"]]
+        domain = _x(row["domain"])
         if body["motion"] == "fixed":
-            rigid.append(f'    <rigid_bc name="{name}_fixed" type="rigid_fixed">\n      <rb>{domain}</rb>\n'
+            name = _x(row["boundary"][0])
+            rigid.append(f'    <rigid_bc name="{name}" type="rigid_fixed">\n      <rb>{domain}</rb>\n'
                          + "\n".join(f"      <{d}_dof>1</{d}_dof>" for d in ("Rx", "Ry", "Rz", "Ru", "Rv", "Rw"))
                          + "\n    </rigid_bc>")
             continue
@@ -254,7 +256,7 @@ def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
             rotation, translation = _matrix(transform)
             moves.append((rotation @ pivot + translation - pivot) * k)
             turns.append(rotation_vector(rotation))
-        for i, dof in enumerate(body["dofs"]):
+        for i, (dof, boundary) in enumerate(zip(body["dofs"], row["boundary"], strict=True)):
             if i < 3:
                 values = [p[i] for p in moves]
                 kind, unit = "rigid_displacement", "febio_length"
@@ -267,13 +269,13 @@ def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
                                points=[[float(t), float(v)] for t, v in points],
                                frame_values=[float(v) for v in values], object_id=body["object_id"],
                                driver_id=body["driver_id"], mode="smooth" if samples_per_frame else "linear"))
-            rigid.append(f'    <rigid_bc name="{name}_{dof}" type="{kind}">\n      <rb>{domain}</rb>\n'
+            rigid.append(f'    <rigid_bc name="{_x(boundary)}" type="{kind}">\n      <rb>{domain}</rb>\n'
                          f'      <dof>{dof}</dof>\n      <value lc="{controller}">1.0</value>\n    </rigid_bc>')
     return rigid, curves
 
 
-def write_cold_start(record, nodes, tets, spring_levels, anchor_positions, motion, *, node_ids, start_time):
-    """Serialize a single-tissue build and motion using the sealed FEBio IDs."""
+def write_cold_start(record, meshes, spring_levels, anchor_positions, motion, *, node_ids, start_time):
+    """Serialize each solved object and the motion using the sealed FEBio IDs."""
     k = record["physics_length_scale"]
     numbering, solver = record["numbering"], record["solver_defaults"]
     values, bodies = solver["values"], record["bodies"]
@@ -283,7 +285,8 @@ def write_cold_start(record, nodes, tets, spring_levels, anchor_positions, motio
     times = [start_time + f * dt_frame for f in range(motion.frames)]
     smooth = values["motion_between_frames"] == "smooth"
     tracks = _body_motion(record, motion)
-    rigid, curves = _rigid_motion(bodies, numbering["body_rows"], tracks, k, times,
+    body_rows = {row["object_id"]: row for row in numbering["body_rows"]}
+    rigid, curves = _rigid_motion(bodies, body_rows, tracks, k, times,
                                   substeps * solver["smooth_samples_per_substep"] if smooth else 0)
     gravity_id, must_points_id = numbering["gravity_controller"], numbering["must_points_controller"]
     load_lines = [
@@ -299,16 +302,21 @@ def write_cold_start(record, nodes, tets, spring_levels, anchor_positions, motio
         if oid in curve_groups:
             tracks[oid] = _written_transform(curve_groups[oid], body, k, motion.frames)
 
-    tissue = numbering["tissue_domain"]
-    node_lines = solid_nodes(nodes, k)
-    materials = [solid_material(tissue, record["materials"][0])]
-    elements = [solid_elements(tissue, tets)]
-    domains = [f'    <SolidDomain name="{tissue}" mat="{tissue}"/>']
+    node_lines, materials, elements, domains = [], [], [], []
+    material_by_object = {row["object_id"]: row for row in record["materials"]}
+    for row in numbering["tissues"]:
+        oid, domain = row["object_id"], row["domain"]
+        mesh = meshes[oid]
+        node_lines.extend(solid_nodes(mesh.nodes, k, start_id=row["nodes"][0]))
+        materials.append(solid_material(domain, material_by_object[oid], identity=row["material"]))
+        elements.append(solid_elements(domain, mesh.tets, start_id=row["elements"][0], first_node=row["nodes"][0]))
+        domains.append(f'    <SolidDomain name="{_x(domain)}" mat="{_x(domain)}"/>')
     nodesets, ties = [], []
-    stub_size = record["mesh"]["median_edge_mm"] * k
-    for body, row in zip(bodies, numbering["body_rows"], strict=True):
+    for body in bodies:
         if not body["solver"]:
             continue
+        row = body_rows[body["object_id"]]
+        stub_size = body["stub_size_febio"]
         domain = _x(row["domain"])
         center = np.array(body["pivot_mm"]) * k
         stub = row["stub"]

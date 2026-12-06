@@ -10,7 +10,13 @@ import unicodedata
 from pathlib import Path
 
 from asrp_core import revision_store, scene_view
-from asrp_core.revision_store import LABEL_MAX, RevisionError, canonical, strict_json, valid_display_name
+from asrp_core.revision_store import (
+    LABEL_MAX,
+    RevisionError,
+    canonical,
+    strict_json,
+    valid_display_name,
+)
 
 PATCH_FORMAT = "asrp-scene-patch/1"
 OP_KEYS = {

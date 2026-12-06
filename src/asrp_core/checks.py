@@ -182,10 +182,11 @@ def _relative_to_head(groups, transforms, rest, display, free, reference):
     return {"body": body, "reference_frame": reference, **out}
 
 
-def _physics_checks(snapshot, motion, tracks, rest, node_frames, display, accepted, report):
+def _physics_checks(snapshot, tissue, motion, tracks, rest, node_frames, display, accepted, report):
     """Check bone motion, gravity sag and mesh validity. Record the physical diagnostics."""
-    checks, record, mesh = {}, snapshot.record, snapshot.mesh
-    k, delta = record["physics_length_scale"], record["mesh"]["spring_offset_febio"]
+    checks, record, mesh = {}, snapshot.record, snapshot.meshes[tissue]
+    mesh_record = next(row for row in record["meshes"] if row["object_id"] == tissue)
+    k, delta = record["physics_length_scale"], mesh_record["spring_offset_febio"]
     gravity = record["solver_defaults"]["values"]["gravity_mm_per_s2"]
     moved = np.linalg.norm(display - rest[None], axis=2)
     at = int(np.argmax(moved.max(axis=1)))
@@ -203,7 +204,7 @@ def _physics_checks(snapshot, motion, tracks, rest, node_frames, display, accept
     settled = settle is not None and settle >= 1 and _still_until(transforms, settle)
     report["settled_shape"] = {"available": settled, "frame": settle if settled else None}
     if settled:
-        material = record["materials"][0]
+        material = next(row for row in record["materials"] if row["object_id"] == tissue)
         estimate = plausibility.expected_sag(rest, free, attached, gravity, material["density_t_per_mm3"],
                                              material["E_mpa"], k)
         checks["c"] = plausibility.gravity_sag(rest, display, free, gravity, estimate,
@@ -229,19 +230,20 @@ def _physics_checks(snapshot, motion, tracks, rest, node_frames, display, accept
     return checks
 
 
-def evaluate(snapshot, motion, tracks, raw, report):
-    tissue = snapshot.record["mesh"]["object_id"]
-    surface = next(s for s in snapshot.record["result_seed"]["surfaces"] if s["object_id"] == tissue)
-    rest = snapshot.rests[surface["surface_id"]]
+def evaluate(snapshot, tissue, surface_id, motion, tracks, raw, report):
+    oid = tissue["object_id"]
+    rest = snapshot.rests[surface_id]
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         accepted = raw / snapshot.record["physics_length_scale"]
     if not np.isfinite(accepted).all():
         raise RevisionError("invalid", "Positions must stay finite after dividing by the physics length scale", POSITIONS)
-    mesh = snapshot.mesh
-    node_frames = np.concatenate([mesh.nodes[None], accepted[:, :len(mesh.nodes)]])
-    warnings = _volume_warnings(mesh, node_frames, tissue)
-    physics = np.stack([embed.apply(snapshot.embedding, nodes) for nodes in node_frames])
-    checks = _physics_checks(snapshot, motion, tracks, np.array(rest["vertices_mm"]), node_frames, physics, accepted, report)
+    mesh = snapshot.meshes[oid]
+    start = tissue["nodes"][0] - snapshot.record["numbering"]["display_node_ids"][0]
+    node_frames = np.concatenate([mesh.nodes[None], accepted[:, start:start + len(mesh.nodes)]])
+    warnings = _volume_warnings(mesh, node_frames, oid)
+    physics = np.stack([embed.apply(snapshot.embeddings[oid][surface_id], nodes) for nodes in node_frames])
+    checks = _physics_checks(snapshot, oid, motion, tracks, np.array(rest["vertices_mm"]),
+                             node_frames, physics, accepted, report)
     report["checks"] = {name: asdict(check) for name, check in checks.items()}
     for name in ("b", "b2", "c"):
         if checks[name].passed is False:

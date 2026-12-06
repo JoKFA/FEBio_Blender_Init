@@ -81,6 +81,10 @@ def project(row, keys):
     return {key: row[key] for key in keys.split()}
 
 
+def valid_channel(value):
+    return isinstance(value, str) and bool(value) and value.isascii()
+
+
 class Scene:
     def __init__(self, kind, origin_digest, coordinates):
         self.manifest = dict(format_version=FORMAT, origin=dict(kind=kind, sha256=origin_digest),
@@ -218,7 +222,7 @@ ROW_SCHEMAS = dict(
     attachments=_row(EDGE_KEYS, gradient=lambda value: type(value) is bool, fields=None,
                      source_weights=SOURCE_MAP, target_weights=SIDE_MAP, envelope_weights=SIDE_MAP, **EVIDENCE),
     fibers=_row("id display_name object_id", **EVIDENCE),
-    drivers=_row("id display_name hinge blend", absent_means_rest=PARAM),
+    drivers=_row("id display_name hinge blend", channel=valid_channel, absent_means_rest=PARAM),
 )
 FIELD_NAMES = {
     "objects": "enabled model_compression_resistance collisions tet_size_mm motion mass_t",
@@ -311,6 +315,12 @@ def _source_key(table, row, capture):
         if len(parts) > offset and (not offset or parts[0] == "geos"):
             return parts[offset].replace("~1", "/").replace("~0", "~")
     return None
+
+
+def migrated_source_name(table, row):
+    """Name of the v1 declaration that the migrated row came from, if any."""
+    key = _source_key(table, row, capture=False)
+    return None if key is None else key.partition("/")[2]
 
 
 def validate(manifest, *, admit=True):
@@ -430,8 +440,11 @@ def validate(manifest, *, admit=True):
             require((listed, filled, positive) == (0, 0, 0), path + "/listed_count")
     for i, row in enumerate(manifest["fibers"]):
         _link(row["object_id"], objects, at + pointer("fibers", i, "object_id"), nullable=True)
+    channels = set()
     for i, row in enumerate(manifest["drivers"]):
         path = at + pointer("drivers", i)
+        require(row["channel"] not in channels, path + "/channel", "Driver channel must be unique")
+        channels.add(row["channel"])
         require(not admit or _bool(row["absent_means_rest"]["value"]), path + "/absent_means_rest/value")
         if row["hinge"] is not None:
             _shape(row["hinge"], dict(pivot_mm=PARAM, axis=PARAM), path + "/hinge")
@@ -502,5 +515,5 @@ def view(manifest, store_id, revision):
                 objects=[project(row, OBJECT_KEYS) for row in manifest["objects"]],
                 materials=[dict(id=row["id"], model=row["fields"]["model"]["value"]) for row in manifest["materials"]],
                 surfaces=[project(row, SURFACE_KEYS) for row in manifest["surfaces"]], attachments=edges,
-                fibers=manifest["fibers"], drivers=[project(row, "id display_name") for row in manifest["drivers"]],
+                fibers=manifest["fibers"], drivers=[project(row, "id display_name channel") for row in manifest["drivers"]],
                 warnings=manifest["warnings"])

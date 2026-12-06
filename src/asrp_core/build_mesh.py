@@ -26,11 +26,13 @@ def profile(argument, objects):
     except FileNotFoundError as exc:
         raise RevisionError("missing", "Build profile does not exist", "--profile", actual=argument) from exc
     doc = store.strict_json(raw, PROFILE_AT)
-    v2._keys(doc, PROFILE_AT, ("format", "implementation", "mesh"))
+    v2._keys(doc, PROFILE_AT, ("format", "implementation", "mesh"), ("start_id",))
     for field, expected in (("format", FORMAT), ("implementation", LEGACY)):
         if doc[field] != expected:
             raise RevisionError("unsupported_format", "Unsupported build profile", PROFILE_AT + v2.pointer(field),
                                 expected, doc[field])
+    start_id = doc.get("start_id", 1)
+    v2.require(type(start_id) is int and start_id > 0, PROFILE_AT + "/start_id")
     mesh = doc["mesh"]
     v2._keys(mesh, PROFILE_AT + "/mesh", ("default",), ("overrides",))
     overrides = mesh.get("overrides", {})
@@ -56,7 +58,7 @@ def profile(argument, objects):
         if source == "lattice":
             v2.require(v2._positive(rule["cell_mm"]), at + "/cell_mm")
             v2.require(v2._vec3(rule["shift_mm"]), at + "/shift_mm")
-    return raw, path, mesh["default"], overrides
+    return raw, path, mesh["default"], overrides, start_id
 
 
 def validate_mesh(mesh, at, actual):

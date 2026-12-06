@@ -108,13 +108,21 @@ def _run_solver(folder, fps, frames, exe, timeout, threads, *, start_time):
 
 def _start(build_dir, motion_path, runs, proposed_name, exe, args):
     snapshot = build.load(build_dir)
+    tissues = snapshot.record["numbering"]["tissues"]
+    if len(tissues) != 1:
+        build.unsupported("build.json#/numbering/tissues/1", "legacy-v1 requires one migrated tissue",
+                          tissues[1]["object_id"])
+    (tissue,) = tissues
+    oid = tissue["object_id"]
+    (surface,) = (row for row in snapshot.record["result_seed"]["surfaces"] if row["object_id"] == oid and row["tissue"])
+    skin = snapshot.skins.get(oid, {}).get(surface["surface_id"])
     raw = results.read_member(motion_path.parent, motion_path.name)
-    motion, landmarks = writer.decode_motion(raw, motion_path, snapshot.record, snapshot.skin)
+    motion, landmarks = writer.decode_motion(raw, motion_path, snapshot.record, skin)
     start_time = 0.0
     node_ids = snapshot.record["numbering"]["display_node_ids"]
     try:
         feb_text, tracks, samples = writer.write_cold_start(
-            snapshot.record, snapshot.mesh.nodes, snapshot.mesh.tets, [g.levels for g in snapshot.groups],
+            snapshot.record, snapshot.meshes, [g.levels for g in snapshot.groups],
             snapshot.anchor_positions_febio, motion, node_ids=node_ids, start_time=start_time)
     except (ValueError, OverflowError, FloatingPointError) as exc:
         raise RevisionError("invalid", str(exc), str(motion_path) + "#/drivers") from exc
@@ -144,8 +152,9 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
         report["solver"] = _run_solver(folder, fps, frames, exe, args.timeout, args.threads, start_time=start_time)
         positions, report["records"] = checks.positions(folder / checks.POSITIONS,
                                                         node_ids, fps, frames, start_time=start_time)
-        physics, warnings, faces = checks.evaluate(snapshot, motion, tracks, positions, report)
-        final = None if landmarks is None else skinning.deform(physics, snapshot.skin.weights, landmarks)
+        physics, warnings, faces = checks.evaluate(snapshot, tissue, surface["surface_id"],
+                                                   motion, tracks, positions, report)
+        final = None if landmarks is None else skinning.deform(physics, skin.weights, landmarks)
         report.update(plausibility_passed=not warnings, warnings=warnings,
                       surface_health=checks.surface_health(faces, physics, final), publish=True)
         execution = dict(format=results_candidate.WRITER, attempt_uuid=identity, build_id=build_id,

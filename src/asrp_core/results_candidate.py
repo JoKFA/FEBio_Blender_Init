@@ -157,8 +157,8 @@ def _verified_warnings(report, snapshot, frames):
         return warnings
 
     warning = warnings[0]
-    object_id = snapshot.record["mesh"]["object_id"]
-    elements = len(snapshot.mesh.tets)
+    (object_id,) = snapshot.meshes
+    elements = len(snapshot.meshes[object_id].tets)
     v2.require(isinstance(warning, dict) and warning.get("code") == checks.VOLUME_WARNING
                and v2.count(warning.get("count")) and warning["count"] == count <= frames * elements
                and warning.get("expected") == [low, high], warnings_at, "Invalid volume warning summary")
