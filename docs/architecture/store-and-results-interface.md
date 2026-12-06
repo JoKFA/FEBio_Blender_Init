@@ -150,7 +150,7 @@ asrp run BUILD MOTION --candidate-build --runs-dir RUNS --threads 1 --keep-xplt
 
 `BUILD` 取建造输出目录，`MOTION` 为 `asrp-trajectory/1`。候选运行校验建造身份、成员和运动，然后在运行目录保存建造副本和原运动。FEBio 的工作目录和程序路径须为 ASCII。`--feb`、`--store`、`--expect-store-id`、`--job` 与此模式互斥。可指定 `--threads 1` 做单线程对照，默认请求 4 线程并按 CPU 数截顶。
 
-执行和合理性检查通过后原子发布 `results.json`。若唯一异常是有限正体积的比值超出 `[0.5, 2.0]`，发布清单并记录 `volume_ratio_out_of_range`。倒置、文本记录缺损、超时或取消会留下诊断和 `results-required.json`。候选清单引用原序 float64 数组和实际驱动样本。可以用 `results inspect` 验证，用 `export-playback` 导出可用的 `physics` 或 `final`。无 landmark 位移输入时，带绑定的组织缺少 `final` 层。骨表面公开 `physics` 和刚体变换。
+执行和合理性检查通过后原子发布 `results.json`。若唯一异常是有限正体积的比值超出 `[0.5, 2.0]`，发布清单并记录 `volume_ratio_out_of_range`。倒置、文本记录缺损、超时或取消会留下诊断和 `results-required.json`。候选清单引用原序 float64 数组和实际驱动样本（`samples.json`：平移曲线是 FEBio 坐标，单位记 `febio_length`，等于几何毫米乘顶层 `physics_length_scale`；转动为 `rad`）。可以用 `results inspect` 验证，用 `export-playback` 导出可用的 `physics` 或 `final`。无 landmark 位移输入时，带绑定的组织缺少 `final` 层。骨表面公开 `physics` 和刚体变换。
 
 #### `--keep-xplt`
 
