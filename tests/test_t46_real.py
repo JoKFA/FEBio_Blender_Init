@@ -244,12 +244,14 @@ def test_acceptance_4_fixed_against_prescribed_zero_against_a_repeat_at_one_and_
 # --- Blender ------------------------------------------------------------------------------------------------------------
 
 
-def blender_check(tmp: Path, receipt: Path, expected: np.ndarray, name: str) -> dict:
+def blender_check(tmp: Path, receipt: Path, expected: np.ndarray, name: str, rest: Path) -> dict:
+    """`rest` is the run's sealed rest mesh of the surface (build/surfaces/<surface_id>/rest.json): the receipt's own
+    vertices and faces are compared with it, so a receipt that plays the right cache on the wrong mesh fails."""
     exe = need_blender()
     spec, result, array = tmp / f"{name}_spec.json", tmp / f"{name}_result.json", tmp / f"{name}_expected.npy"
     np.save(array, expected)
-    spec.write_text(json.dumps({"receipt": str(receipt), "expected": str(array), "result": str(result), "tolerance": 1e-4}),
-                    encoding="utf-8")
+    spec.write_text(json.dumps({"receipt": str(receipt), "expected": str(array), "rest": str(rest), "result": str(result),
+                                "tolerance": 1e-4}), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
     done = subprocess.run([str(exe), "--background", "--factory-startup", "--python-exit-code", "1", "--python",
                            str(BLENDER_SCRIPT), "--", str(spec)], capture_output=True, text=True, encoding="utf-8",
@@ -261,18 +263,68 @@ def blender_check(tmp: Path, receipt: Path, expected: np.ndarray, name: str) -> 
 def test_blender_plays_both_exported_layers_of_the_lips_frame_by_frame_and_refuses_swapped_rows(cases):
     p = cases["lips-ours"]
     layers = p.layers(p.run_1)
+    rest = p.run_1 / "build" / "surfaces" / layers["physics:stream"]["surface_id"] / "rest.json"
+    assert rest.is_file()
     for layer in ("physics", "final"):
         out = p.tmp / f"pb_lips-ours_{layer}"
         if not out.exists():
             pc2_judge(p.run_1, layers, p.tmp, p.tissue, "lips-ours")
-        verdict = blender_check(p.tmp, out / "playback.json", layers[layer], f"good_{layer}")
+        verdict = blender_check(p.tmp, out / "playback.json", layers[layer], f"good_{layer}", rest)
         print(f"[blender {layer}] {verdict}")
         assert verdict["passed"] and verdict["frames"] == layers[layer].shape[0] and verdict["moved_mm"] > 1.0, verdict
+        assert verdict["faces"] > 1000 and verdict["faces_equal"] and verdict["rest_worst_mm"] < 1e-9, verdict
     swapped = layers["final"].copy()
     swapped[:, [100, 5000]] = swapped[:, [5000, 100]]
-    bad = blender_check(p.tmp, p.tmp / "pb_lips-ours_final" / "playback.json", swapped, "swapped")
+    receipt = p.tmp / "pb_lips-ours_final" / "playback.json"
+    bad = blender_check(p.tmp, receipt, swapped, "swapped", rest)
     print(f"[blender, rows 100 and 5000 swapped in the expectation] {bad}")
     assert not bad["passed"] and bad["worst_mm"] > 1e-4
+    # the rest mesh is judged too: an expectation whose vertex or face differs fails with the cache itself correct
+    sealed = json.loads(rest.read_text(encoding="utf-8"))
+    moved = {**sealed, "vertices_mm": [list(v) for v in sealed["vertices_mm"]]}
+    moved["vertices_mm"][7][0] += 0.01
+    flipped = {**sealed, "faces": [list(f) for f in sealed["faces"]]}
+    flipped["faces"][3] = flipped["faces"][3][::-1]
+    for name, doc in (("moved_vertex", moved), ("flipped_face", flipped)):
+        wrong = p.tmp / f"rest_{name}.json"
+        wrong.write_text(json.dumps(doc), encoding="utf-8")
+        verdict = blender_check(p.tmp, receipt, layers["final"], name, wrong)
+        print(f"[blender, rest mesh with a {name}] {verdict}")
+        assert not verdict["passed"] and verdict["worst_mm"] < 1e-4, verdict
+        assert (verdict["rest_worst_mm"] > 1e-3) if name == "moved_vertex" else (not verdict["faces_equal"]), verdict
+
+
+@pytest.mark.parametrize("case", ["lips-ours", "lips-ziva-soft"])
+def test_the_lip_seam_rule_is_recorded_as_required_for_ours_and_not_applicable_for_ziva_soft(tmp_path_factory, case):
+    p = Pipeline(tmp_path_factory.mktemp("seam_" + case.replace("-", "_")), case)
+    p.build()
+    record = json.loads((p.build_dir / "build.json").read_text(encoding="utf-8"))
+    (mesh,) = record["profile"]["effective"]["meshes"].values()
+    expected = {"lips-ours": "required", "lips-ziva-soft": "not_applicable"}[case]
+    print(f"[{case}] lip seam separation recorded as {mesh['separation']!r}")
+    assert mesh["separation"] == expected
+
+
+def test_acceptance_4_premise_holds_for_lips_ours_gravity_is_on_a_settled_window_exists_and_motion_follows(cases):
+    """Acceptance 4 compares 'fixed' with 'prescribed zero'. That says something about the settle only if the scene has
+    gravity, the run has a settled window (the bones were still until settle_until_frame) and the bones move after it."""
+    p = cases["lips-ours"]
+    scene = json.loads((p.inputs / "scene.json").read_text(encoding="utf-8"))
+    gravity = scene["solver"]["gravity_mm_per_s2"]["value"]
+    assert np.linalg.norm(gravity) > 0.0, gravity
+    motion = json.loads(p.motion.read_text(encoding="utf-8"))
+    settle = motion["settle_until_frame"]
+    assert settle is not None and settle >= 1
+    eye = np.eye(4).ravel()
+    moved_after = [name for name, rows in motion["drivers"].items()
+                   if any(np.abs(np.array(row) - eye).max() > 1e-6 for row in rows[settle + 1:])]
+    assert moved_after, "no driver leaves the identity after the settle frame"
+    still_before = all(np.abs(np.array(row) - eye).max() < 1e-6 for rows in motion["drivers"].values()
+                       for row in rows[:settle + 1])
+    assert still_before, "a driver moves during the gravity-only settle"
+    checks = json.loads((p.run_1 / "checks.json").read_text(encoding="utf-8"))
+    assert checks["settled_shape"]["available"] is True and checks["settled_shape"]["frame"] == settle
+    assert checks["checks"]["c"]["passed"] is True, "the gravity-sag check ran on the settled window"
 
 
 # --- the judges fail on bad cases (they need the sealed arrays, not a solver) ----------------------------------------

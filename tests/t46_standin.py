@@ -154,6 +154,8 @@ def main(argv: list[str]) -> int:
     log = Path(opts["-o"])
     spec = json.loads(Path(os.environ[SPEC_ENV]).read_text(encoding="utf-8")) if os.environ.get(SPEC_ENV) else {}
     defect = spec.get("defect")
+    if spec.get("ran_marker"):  # lets a test see that the solver was started at all
+        Path(spec["ran_marker"]).write_text("ran", encoding="utf-8")
     model = Model(feb)
     frames = model.steps
     records = []

@@ -596,3 +596,122 @@ def test_an_unexpected_exception_after_the_run_folder_exists_still_ends_with_the
     diagnostics = proc.stderr + "".join(p.read_text(encoding="utf-8", errors="replace")
                                         for p in folder.iterdir() if p.is_file() and p.suffix in (".json", ".txt"))
     assert "KeyError" in diagnostics and "boom-t46" in diagnostics, "the exception's type and message are recorded"
+
+
+# --- second review (REVIEW2_VERDICTS.md items 1, 2, 5a, 6, 8, 9) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("what", ["exit_code", "b_none", "b2_none"])
+def test_results_inspect_refuses_a_result_whose_solver_failed_or_whose_hard_and_spring_checks_were_not_run(
+        world, published, what):
+    """The fixture scene has a hard attachment and spring groups, so b and b2 must be True (None means 'not applicable',
+    which is only true for a build without them), and the solver must have exited 0."""
+
+    def doctor(checks):
+        if what == "exit_code":
+            checks["solver"]["exit_code"] = 1
+        else:
+            checks["checks"][what.split("_")[0]]["passed"] = None
+
+    folder = doctored(world, published, "clean", doctor, f"r2_{what}")
+    err = c.error(c.cli("results", "inspect", folder))
+    assert err["code"] == "invalid" and err["at"].startswith("checks.json"), err
+
+
+def test_samples_json_labels_translations_with_febio_length_and_records_the_length_scale(world, published):
+    samples = json.loads((published["clean"] / "samples.json").read_bytes())
+    assert samples["physics_length_scale"] == t.K, "k = 0.5, the fixture scene's physics_length_scale"
+    by = {(c_["body"], c_["dof"]): c_ for c_ in samples["curves"]}
+    for dof in "xyz":
+        assert by[("plate", dof)]["unit"] == "febio_length", by[("plate", dof)]["unit"]
+    for dof in ("Ru", "Rv", "Rw"):
+        assert by[("plate", dof)]["unit"] == "rad"
+    assert by[("plate", "x")]["frame_values"][-1] == pytest.approx(t.OFFSET[0] * t.K, abs=1e-12)  # 2.0 mm x 0.5, by hand
+
+
+def test_a_non_zero_default_in_an_attachment_weight_map_is_refused_by_build_as_unsupported(world, tmp_path):
+    import t45_bundle as b
+
+    def raise_default(manifest):
+        manifest["attachments"][0]["source_weights"]["default"] = 0.5
+
+    store = tmp_path / "store"
+    shutil.copytree(world["store"], store)
+    revision = b.hand_edit(store, world["rev"], raise_default)
+    err = c.error(c.cli("build", revision, "--store", store, "--profile", "legacy-v1", "--out", tmp_path / "wd"))
+    assert err["code"] == "unsupported" and "source_weights" in err["at"], err
+    assert not (tmp_path / "wd").exists()
+
+
+@pytest.mark.parametrize("what", ["duplicate_names", "overflowing_translation"])
+def test_a_bad_landmark_block_in_the_motion_is_refused_before_the_solver_starts(world, tmp_path, what):
+    """The motion names two of the scene's three landmarks (the rest stay put). Either it names one twice, or one
+    translation is the text 1e999, which a JSON reader turns into infinity without a word."""
+    doc = json.loads(world["motion"].read_text(encoding="utf-8"))
+    two = [t.LM[0], t.LM[1]]
+    translations = np.array(doc["landmarks"]["translations_mm"])[:, :2, :].tolist()
+    if what == "duplicate_names":
+        two = [t.LM[0], t.LM[0]]
+    else:
+        translations[3][1][0] = "__INF__"
+    doc["landmarks"] = {"names": two, "translations_mm": translations}
+    motion = tmp_path / f"m_lm_{what}.json"
+    motion.write_text(json.dumps(doc).replace('"__INF__"', "1e999"), encoding="utf-8")
+    marker = tmp_path / "solver_ran.txt"
+    proc = run(world, world["build"], {"ran_marker": str(marker)}, f"lm_{what}", motion=motion)
+    err = c.error(proc)
+    assert err["code"] == "invalid" and (str(motion) in err["at"] or "landmarks" in err["at"]), err
+    assert not marker.exists(), "the solver was started although the motion is bad"
+
+
+def test_the_same_two_landmarks_named_once_each_and_finite_run_fine(world, tmp_path):
+    """Control of the test above: the motion it damages is good when undamaged."""
+    doc = json.loads(world["motion"].read_text(encoding="utf-8"))
+    doc["landmarks"] = {"names": [t.LM[0], t.LM[1]],
+                        "translations_mm": np.array(doc["landmarks"]["translations_mm"])[:, :2, :].tolist()}
+    motion = tmp_path / "m_lm_ok.json"
+    motion.write_text(json.dumps(doc), encoding="utf-8")
+    assert run(world, world["build"], None, "lm_ok", motion=motion).returncode == 0
+
+
+def test_the_stand_in_marker_proves_a_good_run_does_start_the_solver(world, tmp_path):
+    """Positive control of the test above: the same marker is written by a good run."""
+    marker = tmp_path / "solver_ran.txt"
+    assert run(world, world["build"], {"ran_marker": str(marker)}, "marker_ok").returncode == 0
+    assert marker.read_text() == "ran"
+
+
+def test_a_mass_damping_edit_reaches_the_tissue_in_model_feb(world, published, tmp_path):
+    damping = 0.375  # exact in binary; the value of the patch sent below
+    store = tmp_path / "store"
+    shutil.copytree(world["store"], store)
+    out = c.ok(c.cli("scene", "edit", world["rev"], "--store", store, "--patch",
+                     patch(world, [{"op": "set_mass_damping", "value": damping}], "p_damp.json")))
+    built = t.build(out["revision"], store, tmp_path / "build")
+    assert built["build_id"] != world["built"]["build_id"]
+    proc = t.candidate_run(tmp_path / "build", world["motion"], tmp_path / "runs", world["env"], name="damp")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    text = (t.run_folder(proc) / "model.feb").read_text(encoding="iso-8859-1")
+    found = re.findall(r'<body_load name="damping" type="mass damping">\s*<C>([^<]+)</C>', text)
+    assert [float(x) for x in found] == [damping], found
+    assert "mass damping" not in (published["clean"] / "model.feb").read_text(encoding="iso-8859-1"), "control"
+
+
+def test_an_edit_that_repeats_the_stored_value_keeps_the_revision(world, tmp_path):
+    store = tmp_path / "store"
+    shutil.copytree(world["store"], store)
+    out = c.ok(c.cli("scene", "edit", world["rev"], "--store", store, "--patch",
+                     patch(world, [{"op": "set_material", "id": world["tissue"], "field": "E_mpa", "value": t.E_BASE}],
+                           "p_same.json")))
+    assert out["revision"] == world["rev"] and out["parent_revision"] == world["rev"]
+
+
+def test_checks_json_keeps_the_same_bounded_warning_summary_as_results_json(world):
+    proc = run(world, world["build"], {"move": t.growing_edges()}, "summary2")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    folder = t.run_folder(proc)
+    in_checks = json.loads((folder / "checks.json").read_bytes())["warnings"]
+    in_results = json.loads((folder / "results.json").read_bytes())["status"]["warnings"]
+    assert in_checks == in_results
+    (warning,) = [w for w in in_checks if w["code"] == "volume_ratio_out_of_range"]
+    assert warning["count"] == len(t.volume_truth(t.growing_edges())) and len(warning["examples"]) <= 100
