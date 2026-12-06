@@ -218,6 +218,7 @@ def execute(
     timeout: float = 3600,
     threads: int = febio.DEFAULT_THREADS,
     on_start: Callable[[Path], None] | None = None,
+    *, keep_xplt: bool = False,
 ) -> Result:
     """`on_start(run_dir)` is called once the run folder exists, before FEBio starts and the first progress report."""
     febio.threads_used(threads)  # refuse a bad count before a run folder exists
@@ -292,10 +293,10 @@ def execute(
             return _finish(run_dir, record, status, failure, frames, proc)
         _finish(run_dir, record, status, failure, frames, proc)
         raise
-    return _finish(run_dir, record, status, failure, frames, proc)
+    return _finish(run_dir, record, status, failure, frames, proc, keep_xplt=keep_xplt)
 
 
-def _finish(run_dir: Path, record: dict, status: str, failure, frames: int, proc) -> Result:
+def _finish(run_dir: Path, record: dict, status: str, failure, frames: int, proc, *, keep_xplt: bool = False) -> Result:
     if status != "complete":
         shutil.rmtree(run_dir / "physics", ignore_errors=True)  # a failed run shows no results, ever (04 sec. 9)
         record["outputs"] = {}
@@ -305,7 +306,8 @@ def _finish(run_dir: Path, record: dict, status: str, failure, frames: int, proc
         data_file = None  # not a plain name: it was refused when the results were read, and nothing is deleted
     for attempt in range(50):  # Windows may hold the killed FEBio's file handle for a moment
         try:
-            (run_dir / PLOT_NAME).unlink(missing_ok=True)  # derived, large, not part of the run folder (04 sec. 4)
+            if not (status == "complete" and keep_xplt):
+                (run_dir / PLOT_NAME).unlink(missing_ok=True)  # derived, large (04 sec. 4)
             if data_file == febio.NODE_DATA_FILE:  # likewise the raw node data: it is read into physics/positions.npy
                 (run_dir / data_file).unlink(missing_ok=True)  # and not kept; a file with any other name is not ours
             break

@@ -241,7 +241,7 @@ def _anchor_frames(model: generate.Model, positions: dict, logged: list[int]) ->
 
 
 def _physics_checks(model: generate.Model, node_frames: np.ndarray, display: np.ndarray, positions: dict,
-                    logged: list[int], report: dict) -> tuple[dict, int | None]:
+                    logged: list[int], report: dict, *, material_values=None) -> tuple[dict, int | None]:
     """Checks b, b2, c, d; fills the report's motion, settled_shape, return_to_settled and spring_slip.
     Returns the checks and the frame of the settled shape to write (None: not available)."""
     checks = {}
@@ -262,9 +262,10 @@ def _physics_checks(model: generate.Model, node_frames: np.ndarray, display: np.
     settled = settle is not None and settle >= 1 and _still_until(model, settle)
     report["settled_shape"] = {"available": settled, "frame": settle if settled else None}
     if settled:
-        material = model.scene.soft_tissues[0].material.params
+        if material_values is None:
+            material_values = {name: param.value for name, param in model.scene.soft_tissues[0].material.params.items()}
         estimate = plausibility.expected_sag(model.display, free, attached, model.gravity,
-                                             material["density_t_per_mm3"].value, material["E_mpa"].value, model.k)
+                                             material_values["density_t_per_mm3"], material_values["E_mpa"], model.k)
         checks["c"] = plausibility.gravity_sag(model.display, display, free, model.gravity, estimate,
                                                range(max(1, settle - SETTLE_FRAMES + 1), settle + 1))
         report["settled_shape"] |= plausibility.tissue_step(node_frames, settle)  # reported; does not change `passed`
@@ -386,7 +387,7 @@ def _outputs(settle: int | None, final: bool = False) -> list[str]:
 
 def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str | None = None,
               on_progress=None, cancel=None, timeout: float = 3600, threads: int = febio.DEFAULT_THREADS,
-              on_start=None, *, revision_inputs: tuple[str, ...] | None = None) -> SceneRun:
+              on_start=None, *, revision_inputs: tuple[str, ...] | None = None, keep_xplt: bool = False) -> SceneRun:
     """on_start(run_dir), if given, is called as soon as the run folder exists, before FEBio starts."""
     scene_path, trajectory_path = Path(scene_path), Path(trajectory_path)
     t0 = time.perf_counter()
@@ -415,7 +416,7 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
              | {"spring_offset_delta_febio_mm": model.delta}},
             _inputs(model, trajectory_path, revision_inputs), length_scale=model.k)
         result = run.execute(prepared, runs_dir, exe, name or trajectory_path.stem, on_progress, cancel, timeout, threads,
-                              on_start)
+                              on_start, keep_xplt=keep_xplt)
     run_dir = result.run_dir
     t1 = time.perf_counter()
     record = provenance.read(run_dir)
