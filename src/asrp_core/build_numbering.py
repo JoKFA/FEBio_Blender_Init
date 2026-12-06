@@ -66,7 +66,8 @@ def read(numbering, meshes, mesh_records, bodies, attachments, groups, surfaces,
         stub, anchors = row["stub"], row["anchors"]
         _check(isinstance(stub, list) and len(stub) == 4 and all(_id(n) for n in stub)
                and stub == list(range(stub[0], stub[0] + 4)))
-        _check(isinstance(anchors, list) and all(_id(n) for n in anchors) and len(anchors) % 3 == 0)
+        _check(isinstance(anchors, list) and all(_id(n) for n in anchors) and len(anchors) % 3 == 0
+               and len(set(anchors)) == len(anchors))
         stub_ids.extend(stub)
         element_ids.append(row["element"])
         materials.append(row["material"])

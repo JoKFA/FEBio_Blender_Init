@@ -495,6 +495,38 @@ def test_a_sealed_build_and_its_result_read_without_the_numbering_algorithm(worl
     assert manifest["subject"]["build_id"] == world["built"]["build_id"]
 
 
+def test_the_numbering_reader_refuses_an_anchor_id_listed_twice_in_one_body(world, monkeypatch):
+    """A follow-up review (2026-12-06) found that the reader turned each body's anchor list into a set before checking
+    it, so [9, 10, 11, 9, 10, 11] passed while the writer would put both copies into the NodeSet. The genuine table
+    and a table pointing at a missing ID are the controls."""
+    import copy
+
+    from asrp_core import build, build_numbering
+    from asrp_core.revision_store import RevisionError
+
+    calls = []
+    original = build_numbering.read
+    monkeypatch.setattr(build_numbering, "read", lambda *a: calls.append(a) or original(*a))
+    build.load(world["build"])
+    (args,) = calls
+    numbering = args[0]
+    (row,) = [r for r in numbering["body_rows"] if r["anchors"]][:1]
+    original(*args)  # the sealed table passes
+
+    def with_anchors(ids):
+        doctored = copy.deepcopy(numbering)
+        (target,) = [r for r in doctored["body_rows"] if r["object_id"] == row["object_id"]]
+        target["anchors"] = ids
+        target["nodesets"][f"anchors_{target['name']}"] = ids
+        return doctored
+
+    first = row["anchors"][:3]
+    missing = [*first[:2], numbering["node_count"] + 1]
+    for bad in (row["anchors"] + first, missing):
+        with pytest.raises(RevisionError):
+            original(with_anchors(bad), *args[1:])
+
+
 def doctored(world, published, kind: str, mutate, name: str) -> Path:
     copy = world["tmp"] / f"doctored_{name}" / published[kind].name
     shutil.copytree(published[kind], copy)
