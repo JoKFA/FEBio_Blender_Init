@@ -1,0 +1,395 @@
+% References for docs/paper/paper.md. Source list: docs/paper/outline.md section 4 (R2 to R39).
+%
+% keywords = {verified}   : authors, venue and DOI checked online on 2026-11-24 (the page used is in outline.md).
+% keywords = {unverified} : listed from memory; check volume, issue and pages before submission.
+% Pandoc ignores the keywords field when it formats the list.
+%
+% Not here on purpose: the lab's own paper (R1). It is under review; its title and authors are not written
+% anywhere until the lab agrees (outline.md section 3.1). paper.md marks where it is cited with [TODO: lab paper].
+
+% ---------------------------------------------------------------- background: Ziva (outline.md 4.1)
+
+@misc{unity2024ziva,
+  author       = {{Unity Technologies}},
+  title        = {An update about {Ziva}},
+  year         = {2024},
+  month        = apr,
+  note         = {Blog post, 2 April 2024},
+  url          = {https://unity.com/blog/news/update-about-ziva},
+  keywords     = {verified}
+}
+
+@misc{betakit2022ziva,
+  author       = {{BetaKit}},
+  title        = {{Ziva Dynamics} acquired by {Silicon Valley}'s {Unity Technologies}},
+  year         = {2022},
+  month        = jan,
+  url          = {https://betakit.com/ziva-dynamics-acquired-by-silicon-valleys-unity-technologies/},
+  note         = {News report; replace by an official source before submission},
+  keywords     = {verified}
+}
+
+@article{sin2013vega,
+  author       = {Sin, Fun Shing and Schroeder, Daniel and Barbi{\v{c}}, Jernej},
+  title        = {Vega: Non-Linear {FEM} Deformable Object Simulator},
+  journal      = {Computer Graphics Forum},
+  volume       = {32},
+  number       = {1},
+  pages        = {36--48},
+  year         = {2013},
+  keywords     = {unverified}
+}
+
+% ---------------------------------------------------------------- anatomy-based facial simulation (4.2)
+
+@inproceedings{lee1995realistic,
+  author       = {Lee, Yuencheng and Terzopoulos, Demetri and Waters, Keith},
+  title        = {Realistic Modeling for Facial Animation},
+  booktitle    = {Proceedings of SIGGRAPH 95},
+  pages        = {55--62},
+  year         = {1995},
+  keywords     = {unverified}
+}
+
+@article{sifakis2005automatic,
+  author       = {Sifakis, Eftychios and Neverov, Igor and Fedkiw, Ronald},
+  title        = {Automatic Determination of Facial Muscle Activations from Sparse Motion Capture Marker Data},
+  journal      = {ACM Transactions on Graphics},
+  volume       = {24},
+  number       = {3},
+  pages        = {417--425},
+  year         = {2005},
+  keywords     = {unverified}
+}
+
+@inproceedings{teran2005robust,
+  author       = {Teran, Joseph and Sifakis, Eftychios and Irving, Geoffrey and Fedkiw, Ronald},
+  title        = {Robust Quasistatic Finite Elements and Flesh Simulation},
+  booktitle    = {Proceedings of the 2005 ACM SIGGRAPH/Eurographics Symposium on Computer Animation},
+  pages        = {181--190},
+  year         = {2005},
+  keywords     = {unverified}
+}
+
+@inproceedings{cong2015fully,
+  author       = {Cong, Matthew and Bao, Michael and E, Jane L. and Bhat, Kiran S. and Fedkiw, Ronald},
+  title        = {Fully Automatic Generation of Anatomical Face Simulation Models},
+  booktitle    = {Proceedings of the 14th ACM SIGGRAPH/Eurographics Symposium on Computer Animation},
+  pages        = {175--183},
+  year         = {2015},
+  doi          = {10.1145/2786784.2786786},
+  keywords     = {verified}
+}
+
+@article{ichim2017phace,
+  author       = {Ichim, Alexandru-Eugen and Kadle{\v{c}}ek, Petr and Kavan, Ladislav and Pauly, Mark},
+  title        = {Phace: Physics-Based Face Modeling and Animation},
+  journal      = {ACM Transactions on Graphics},
+  volume       = {36},
+  number       = {4},
+  year         = {2017},
+  keywords     = {unverified}
+}
+
+@inproceedings{bao2019high,
+  author       = {Bao, Michael and Cong, Matthew and Grabli, St{\'e}phane and Fedkiw, Ronald},
+  title        = {High-Quality Face Capture Using Anatomical Muscles},
+  booktitle    = {Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  pages        = {10802--10811},
+  year         = {2019},
+  keywords     = {unverified}
+}
+
+@inproceedings{yang2023implicit,
+  author       = {Yang, Lingchen and Zoss, Gaspard and Chandran, Prashanth and Gotardo, Paulo and Gross, Markus and Solenthaler, Barbara and Sifakis, Eftychios and Bradley, Derek},
+  title        = {An Implicit Physical Face Model Driven by Expression and Style},
+  booktitle    = {SIGGRAPH Asia 2023 Conference Papers},
+  year         = {2023},
+  doi          = {10.1145/3610548.3618156},
+  keywords     = {verified}
+}
+
+@article{park2024near,
+  author       = {Park, Hyojoon and Grama Srinivasan, Sangeetha and Cong, Matthew and Kim, Doyub and Kim, Byungsoo and Swartz, Jonathan and Museth, Ken and Sifakis, Eftychios},
+  title        = {Near-Realtime Facial Animation by Deep {3D} Simulation Super-Resolution},
+  journal      = {ACM Transactions on Graphics},
+  volume       = {43},
+  number       = {4},
+  year         = {2024},
+  keywords     = {unverified}
+}
+
+@inproceedings{kim2020dynamic,
+  author       = {Kim, Theodore and Eberle, David},
+  title        = {Dynamic Deformables: Implementation and Production Practicalities},
+  booktitle    = {ACM SIGGRAPH 2020 Courses},
+  year         = {2020},
+  keywords     = {unverified}
+}
+
+% ---------------------------------------------------------------- FE platforms, face and mouth models (4.3)
+
+@article{maas2012febio,
+  author       = {Maas, Steve A. and Ellis, Benjamin J. and Ateshian, Gerard A. and Weiss, Jeffrey A.},
+  title        = {{FEBio}: Finite Elements for Biomechanics},
+  journal      = {Journal of Biomechanical Engineering},
+  volume       = {134},
+  number       = {1},
+  pages        = {011005},
+  year         = {2012},
+  keywords     = {unverified}
+}
+
+@article{maas2017febio,
+  author       = {Maas, Steve A. and Ateshian, Gerard A. and Weiss, Jeffrey A.},
+  title        = {{FEBio}: History and Advances},
+  journal      = {Annual Review of Biomedical Engineering},
+  volume       = {19},
+  pages        = {279--299},
+  year         = {2017},
+  doi          = {10.1146/annurev-bioeng-071516-044738},
+  keywords     = {verified}
+}
+
+@incollection{lloyd2012artisynth,
+  author       = {Lloyd, John E. and Stavness, Ian and Fels, Sidney},
+  title        = {{ArtiSynth}: A Fast Interactive Biomechanical Modeling Toolkit Combining Multibody and Finite Element Simulation},
+  booktitle    = {Soft Tissue Biomechanical Modeling for Computer Assisted Surgery},
+  editor       = {Payan, Yohan},
+  publisher    = {Springer},
+  pages        = {355--394},
+  year         = {2012},
+  keywords     = {unverified}
+}
+
+@incollection{faure2012sofa,
+  author       = {Faure, Fran{\c{c}}ois and Duriez, Christian and Delingette, Herv{\'e} and others},
+  title        = {{SOFA}: A Multi-Model Framework for Interactive Physical Simulation},
+  booktitle    = {Soft Tissue Biomechanical Modeling for Computer Assisted Surgery},
+  editor       = {Payan, Yohan},
+  publisher    = {Springer},
+  pages        = {283--321},
+  year         = {2012},
+  keywords     = {unverified}
+}
+
+@article{stavness2011coupled,
+  author       = {Stavness, Ian and Lloyd, John E. and Payan, Yohan and Fels, Sidney},
+  title        = {Coupled Hard--Soft Tissue Simulation with Contact and Constraints Applied to Jaw--Tongue--Hyoid Dynamics},
+  journal      = {International Journal for Numerical Methods in Biomedical Engineering},
+  volume       = {27},
+  number       = {3},
+  pages        = {367--390},
+  year         = {2011},
+  doi          = {10.1002/cnm.1423},
+  keywords     = {verified}
+}
+
+@article{barbarino2009development,
+  author       = {Barbarino, G. G. and Jabareen, M. and Trzewik, J. and Nkengne, A. and Stamatas, G. and Mazza, E.},
+  title        = {Development and Validation of a Three-Dimensional Finite Element Model of the Face},
+  journal      = {Journal of Biomechanical Engineering},
+  volume       = {131},
+  number       = {4},
+  year         = {2009},
+  doi          = {10.1115/1.3049857},
+  note         = {Last three authors from memory: check},
+  keywords     = {verified}
+}
+
+% ---------------------------------------------------------------- meshing and embedding (4.4)
+
+@article{si2015tetgen,
+  author       = {Si, Hang},
+  title        = {{TetGen}, a {Delaunay}-Based Quality Tetrahedral Mesh Generator},
+  journal      = {ACM Transactions on Mathematical Software},
+  volume       = {41},
+  number       = {2},
+  pages        = {11},
+  year         = {2015},
+  keywords     = {unverified}
+}
+
+@article{hu2018tetwild,
+  author       = {Hu, Yixin and Zhou, Qingnan and Gao, Xifeng and Jacobson, Alec and Zorin, Denis and Panozzo, Daniele},
+  title        = {Tetrahedral Meshing in the Wild},
+  journal      = {ACM Transactions on Graphics},
+  volume       = {37},
+  number       = {4},
+  year         = {2018},
+  keywords     = {unverified}
+}
+
+@article{hu2020ftetwild,
+  author       = {Hu, Yixin and Schneider, Teseo and Wang, Bolun and Zorin, Denis and Panozzo, Daniele},
+  title        = {Fast Tetrahedral Meshing in the Wild},
+  journal      = {ACM Transactions on Graphics},
+  volume       = {39},
+  number       = {4},
+  year         = {2020},
+  keywords     = {unverified}
+}
+
+@inproceedings{molino2003crystalline,
+  author       = {Molino, Neil and Bridson, Robert and Teran, Joseph and Fedkiw, Ronald},
+  title        = {A Crystalline, Red Green Strategy for Meshing Highly Deformable Objects with Tetrahedra},
+  booktitle    = {Proceedings of the 12th International Meshing Roundtable},
+  pages        = {103--114},
+  year         = {2003},
+  keywords     = {unverified}
+}
+
+@article{labelle2007isosurface,
+  author       = {Labelle, Fran{\c{c}}ois and Shewchuk, Jonathan Richard},
+  title        = {Isosurface Stuffing: Fast Tetrahedral Meshes with Good Dihedral Angles},
+  journal      = {ACM Transactions on Graphics},
+  volume       = {26},
+  number       = {3},
+  year         = {2007},
+  keywords     = {unverified}
+}
+
+@article{kuhn1960some,
+  author       = {Kuhn, Harold W.},
+  title        = {Some Combinatorial Lemmas in Topology},
+  journal      = {IBM Journal of Research and Development},
+  volume       = {4},
+  number       = {5},
+  pages        = {518--524},
+  year         = {1960},
+  keywords     = {unverified}
+}
+
+@article{nesme2009preserving,
+  author       = {Nesme, Matthieu and Kry, Paul G. and Je{\v{r}}{\'a}bkov{\'a}, Lenka and Faure, Fran{\c{c}}ois},
+  title        = {Preserving Topology and Elasticity for Embedded Deformable Models},
+  journal      = {ACM Transactions on Graphics},
+  volume       = {28},
+  number       = {3},
+  year         = {2009},
+  doi          = {10.1145/1531326.1531358},
+  keywords     = {verified}
+}
+
+% ---------------------------------------------------------------- skinning (4.5)
+
+@inproceedings{magnenat1988joint,
+  author       = {Magnenat-Thalmann, Nadia and Laperri{\`e}re, Richard and Thalmann, Daniel},
+  title        = {Joint-Dependent Local Deformations for Hand Animation and Object Grasping},
+  booktitle    = {Proceedings of Graphics Interface '88},
+  pages        = {26--33},
+  year         = {1988},
+  keywords     = {unverified}
+}
+
+@inproceedings{lewis2000pose,
+  author       = {Lewis, J. P. and Cordner, Matt and Fong, Nickson},
+  title        = {Pose Space Deformation: A Unified Approach to Shape Interpolation and Skeleton-Driven Deformation},
+  booktitle    = {Proceedings of SIGGRAPH 2000},
+  pages        = {165--172},
+  year         = {2000},
+  keywords     = {unverified}
+}
+
+@inproceedings{lewis2014practice,
+  author       = {Lewis, J. P. and Anjyo, Ken and Rhee, Taehyun and Zhang, Mengjie and Pighin, Fred and Deng, Zhigang},
+  title        = {Practice and Theory of Blendshape Facial Models},
+  booktitle    = {Eurographics 2014 -- State of the Art Reports},
+  year         = {2014},
+  keywords     = {unverified}
+}
+
+% ---------------------------------------------------------------- material models (4.6)
+
+@book{bonet2008nonlinear,
+  author       = {Bonet, Javier and Wood, Richard D.},
+  title        = {Nonlinear Continuum Mechanics for Finite Element Analysis},
+  edition      = {2},
+  publisher    = {Cambridge University Press},
+  year         = {2008},
+  keywords     = {unverified}
+}
+
+% ---------------------------------------------------------------- verification and reporting (4.7)
+
+@article{anderson2007verification,
+  author       = {Anderson, Andrew E. and Ellis, Benjamin J. and Weiss, Jeffrey A.},
+  title        = {Verification, Validation and Sensitivity Studies in Computational Biomechanics},
+  journal      = {Computer Methods in Biomechanics and Biomedical Engineering},
+  volume       = {10},
+  number       = {3},
+  pages        = {171--184},
+  year         = {2007},
+  keywords     = {unverified}
+}
+
+@article{henninger2010validation,
+  author       = {Henninger, Heath B. and Reese, Shawn P. and Anderson, Andrew E. and Weiss, Jeffrey A.},
+  title        = {Validation of Computational Models in Biomechanics},
+  journal      = {Proceedings of the Institution of Mechanical Engineers, Part H: Journal of Engineering in Medicine},
+  volume       = {224},
+  number       = {7},
+  pages        = {801--812},
+  year         = {2010},
+  keywords     = {verified}
+}
+
+@article{erdemir2012considerations,
+  author       = {Erdemir, Ahmet and Guess, Trent M. and Halloran, Jason and Tadepalli, Srinivas C. and Morrison, Tina M.},
+  title        = {Considerations for Reporting Finite Element Analysis Studies in Biomechanics},
+  journal      = {Journal of Biomechanics},
+  volume       = {45},
+  number       = {4},
+  pages        = {625--633},
+  year         = {2012},
+  doi          = {10.1016/j.jbiomech.2011.11.038},
+  keywords     = {verified}
+}
+
+@techreport{asme2018vv40,
+  author       = {{ASME}},
+  title        = {Assessing Credibility of Computational Modeling through Verification and Validation: Application to Medical Devices},
+  institution  = {American Society of Mechanical Engineers},
+  number       = {V\&V 40-2018},
+  year         = {2018},
+  keywords     = {unverified}
+}
+
+% ---------------------------------------------------------------- reproducibility (4.8)
+
+@article{peng2011reproducible,
+  author       = {Peng, Roger D.},
+  title        = {Reproducible Research in Computational Science},
+  journal      = {Science},
+  volume       = {334},
+  number       = {6060},
+  pages        = {1226--1227},
+  year         = {2011},
+  keywords     = {unverified}
+}
+
+% ---------------------------------------------------------------- software (4.9): cite as each project asks
+
+@misc{febio4software,
+  author       = {{FEBio developers}},
+  title        = {{FEBio}, version 4.13},
+  url          = {https://febio.org},
+  note         = {Also cite maas2012febio and maas2017febio, as the FEBio site asks},
+  keywords     = {unverified}
+}
+
+@misc{blender5software,
+  author       = {{Blender Foundation}},
+  title        = {Blender, version 5.2},
+  url          = {https://www.blender.org},
+  note         = {Use the citation form the Blender project recommends},
+  keywords     = {unverified}
+}
+
+@misc{pytetwild,
+  author       = {{PyVista developers}},
+  title        = {pytetwild: {Python} wrapper of {fTetWild}, version 0.2},
+  url          = {https://pypi.org/project/pytetwild/},
+  note         = {Cite together with hu2020ftetwild},
+  keywords     = {unverified}
+}
