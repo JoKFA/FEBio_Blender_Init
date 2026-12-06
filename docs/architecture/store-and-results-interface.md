@@ -203,9 +203,13 @@ asrp scene migrate-v1 SOURCE --store STORE [--expect-store-id U]
 asrp scene inspect R --store STORE [--expect-store-id U] [--edge ID --bundle DIR]
 ```
 
-`BUNDLE` 是含 `seal.json` 的静态导出目录。`SOURCE` 是含 `scene.json` 及其依赖的 v1 目录，例如 `import-asset` 生成的两种嘴唇场景。导入返回 `revision`、`store_id`、`event_id`、`warnings`。每次导入分配新 ID，可共享字节相同的 blob。
+`BUNDLE` 是含 `seal.json` 的静态导出目录。`SOURCE` 是含 `scene.json` 及其依赖的 v1 目录，例如 `import-asset` 生成的两种嘴唇场景。导入返回 `revision`、`store_id`、`event_id`、`warnings`，历史事件的 `source_hint` 记下来源目录的绝对路径。每次导入分配新 ID，可共享字节相同的 blob。
 
-v2 摘要返回 `asrp-scene-view/2`，列出物体、表面、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
+v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
+
+权重表未列的行取表的 `default`。一行都没列的空表 `status` 为 `empty_sparse`，同样按 `default` 整面填充入库并给出 blob，`handling` 为 `["filled_default","empty_sparse"]`（v1 迁移前面另有 `legacy_exact`）。静态包的 `default` 是导出器读到的属性默认值（`tools/ziva_machine_export.py` 的 `weight_maps`），演示包的 23 张空表都是 `1.0`，即整面参与；v1 只列非零行，迁移用 `0.0`，空表即无参与行。`not_exported`、`unreadable` 没有 blob。
+
+读取已发布的 v2 版本只核完整性（[ADR-56](../decisions/ADR-56.md)）：清单字节与 `R`、结构、引用、来源键、blob 摘要，以及视图要显示的阻断原因。参数取值范围只在生成新版本（导入、迁移、编辑）时检查，所以以后收紧的范围不会让旧版本读不出；对这样的旧版本做 `scene edit` 会在该参数处报 `invalid`。
 
 常见拒绝见 2.1–2.3。v2 内容错误通过 `相对路径#/JSON指针` 指出字段，文件系统错误给出路径。
 
@@ -218,9 +222,20 @@ v2 摘要返回 `asrp-scene-view/2`，列出物体、表面、粘连、纤维、
 | `unsupported_format` | 格式或阶段不受支持，导出包长度单位不是 `cm`（`session_report.json#/linear_unit`），或对 v1 归档查边（`scene.json#/format`） |
 | `invalid` | 非法 JSON、不安全路径、未知可执行字段或权重域；导出包未写长度单位时指向 `session_report.json#/linear_unit`。v1 迁移的绑定网格与组织来源不符时指向 `<binding>#/mesh`，绑定数据不可用时指向对应字段（如 `#/weights`、`#/bind_pre`）。v2 清单的来源键与行内来源指针不符时指向 `scene.json#/source_to_id/<key>`（键按 JSON Pointer 转义）。缺少必要处理原因时指向对应 `handling`，权重 blob 与边的有序表面不符时指向 `scene.json#/attachments/<i>/source_weights/blob`。库位于来源内时指向 `--store` |
 
+v2 已知限制（调用方可见）：
+
+- **重导入换身份**：同一导出包再导入一次得到新 ID 和新 `R`，绑在旧版本上的结果和 `.blend` 引用不跟过去。想保留身份就在原版本上 `scene edit`，不要重导。重导还会多记一条历史事件，并从来源补回库里被删掉的同摘要 blob。
+- **v2 编辑只能改名**：v2 换材料等数值编辑随 [T-46](../tasks/T-46.md) 提供。
+- **运行和结果仍走 v1**：`asrp run`、`results` 和作业登记只接受 v1 版本，结果清单仍从 v1 运行目录生成；v2 建造的结果清单随 [T-46](../tasks/T-46.md) 提供，v1 路径由 [T-55](../tasks/T-55.md) 退役。
+- **插件还不能挂 v2**：Blender 插件只认 `asrp-scene-view/1`，读 v2 随 [T-55](../tasks/T-55.md)。
+- **写锁只管场景发布**：`.writer.lock` 只由导入、迁移、编辑占用；`run --job` 的作业登记不占锁，也不报 `store_busy`。
+- **单用户 Windows 本机**：写锁用 Windows 文件锁；库路径不再拒绝 8.3 短名，短名和长名视为同一个文件。
+- **首选四面体网格原样入库**：迁移保存 v1 的原始字节和摘要，不另查每行是否为整数索引（只收我们自己生成的网格）；建造经 `tetmesh.load` 读取。
+- **纤维只列来源**：纤维不参与求解；材料连线认不出的纤维标 `missing_body`，不报错。
+
 ## 3. 文件格式与示例
 
-v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连、纤维和驱动以 `source_to_id` 保存来源键到 UUID 的映射。采用的参考面和权重分别通过 `asrp-rest-mesh/1` 与 `asrp-weights/1` SHA-256 引用。见 [v2 场景清单](examples/t45/scene-v2.json) 和 [边溯源响应](examples/t45/edge-provenance.json)。
+v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连、纤维和驱动以 `source_to_id` 保存来源键到 UUID 的映射。采用的参考面和权重分别通过 `asrp-rest-mesh/1` 与 `asrp-weights/1` SHA-256 引用。见 [v2 场景清单](examples/t45/scene-v2.json)、[它的摘要视图](examples/t45/scene-view-2.json) 和 [边溯源响应](examples/t45/edge-provenance.json)。
 
 `asrp-weights/1` 包含 `weights`（按表面顶点顺序）、`legacy_order`（v1 原行序或 `null`）和 `reference_sha256`（所属有序表面的指纹）。读取权重时校验该指纹。指纹、权重和行序都相同的 blob 可以共享。
 
