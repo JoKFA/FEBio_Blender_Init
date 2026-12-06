@@ -34,8 +34,8 @@ import numpy as np
 from asrp_core import __version__, scene, tetmesh
 from asrp_core.asset import coords
 from asrp_core.asset import skin as skin_module
+from asrp_core.asset.coords import DEFAULT_MM_PER_SCENE_UNIT, PHYSICS_LENGTH_SCALE
 
-DEFAULT_MM_PER_SCENE_UNIT = 0.962  # paper appendix V, same as the lab controller (ADR-31); still a setting
 LIPS = "middleres_OrbicularisOris"
 JAW_DRIVER = "jaw01"
 # ADR-32: what phase 1 leaves out of the lab's model; written into scene.json, copied into the run report.
@@ -59,7 +59,6 @@ BONES = {
 SKIN = "skin_skinCluster7.json"  # the lab export's name
 SKIN_MM = "skin_mm.json"  # the converted file in the scene folder
 ATTACHMENTS = "lip_attachments.json"
-PHYSICS_LENGTH_SCALE = 0.67  # skull width 216.6 mm -> about 145 mm, a real person (ADR-31); ours
 # T-06a: the lip corner anchor turns this fraction of the jaw's angle (docs/05 section 3); ours.
 CORNER_BLEND = 0.5
 CORNER_DRIVER = "lip_corner_blend"

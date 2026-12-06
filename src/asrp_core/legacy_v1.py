@@ -13,6 +13,13 @@ MAX_DISTANCE_EDGES = 2.0
 SPRING_OFFSET_EDGES = 5.0
 
 
+def is_legacy_lips(scene, obj, surface) -> bool:
+    """True for the lips of a migrated v1 scene: the legacy lips seam is kept only for them."""
+    return (scene["origin"]["kind"] == "scene_v1"
+            and scene["source_to_id"].get("object/soft_tissues/lips") == obj["id"]
+            and any(ref.get("path") == "meshes/lips.obj" for ref in surface["source"]))
+
+
 class AttachmentError(ValueError):
     """The profile cannot resolve the attachment groups as specified."""
 

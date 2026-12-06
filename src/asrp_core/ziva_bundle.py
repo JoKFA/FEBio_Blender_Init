@@ -5,8 +5,8 @@ from stat import S_ISREG
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.asset import coords
-from asrp_core.asset.lab import DEFAULT_MM_PER_SCENE_UNIT as MM
-from asrp_core.asset.lab import PHYSICS_LENGTH_SCALE
+from asrp_core.asset.coords import DEFAULT_MM_PER_SCENE_UNIT as MM
+from asrp_core.asset.coords import PHYSICS_LENGTH_SCALE
 from asrp_core.revision_store import RevisionError
 from asrp_core.scene_v2 import invalid, number, parameter, pointer, require, source
 

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
+from asrp_core import legacy_v1, tetmesh
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
-from asrp_core import tetmesh
 from asrp_core.asset.coords import triangulate
 from asrp_core.results import check_member_name, read_member
 from asrp_core.revision_store import RevisionError
@@ -140,9 +140,7 @@ def select(rule, profile_path, scene, obj, surface, rest, blobs, at):
     kind, params = tetmesh.mesh_kind(meta), meta.get("params") or {}
     seam = rule["seam"] == "required"
     if rule["seam"] == "legacy_preferred_lips":
-        seam = (kind == tetmesh.KIND_FINE and scene["origin"]["kind"] == "scene_v1"
-                and scene["source_to_id"].get("object/soft_tissues/lips") == obj["id"]
-                and any(ref.get("path") == "meshes/lips.obj" for ref in surface["source"]))
+        seam = kind == tetmesh.KIND_FINE and legacy_v1.is_legacy_lips(scene, obj, surface)
     settings = None
     if kind == tetmesh.KIND_LATTICE:
         v2.require(not seam, at + "/separation", "A lattice cannot retain a required lip seam", actual=actual)
