@@ -56,6 +56,9 @@ def locate(env_var: str, exe_names: list[str], candidates: list[str]) -> Located
 
 def find_tool(name: str, env_var: str, exe_names: list[str], candidates: list[str]) -> Check:
     found = locate(env_var, exe_names, candidates)
+    if found.path and not str(found.path).isascii():
+        # The project folder is checked on its own; the tools' own folders reach FEBio and Blender too.
+        return Check(name, "warn", f"{found.path} (from {found.how}) contains non-ASCII characters; runs may fail")
     if found.path:
         return Check(name, "ok", f"{found.path} (from {found.how})")
     return Check(name, "error" if found.misconfigured else "warn", found.how)
