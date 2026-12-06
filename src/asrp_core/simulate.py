@@ -54,6 +54,7 @@ import json
 import shutil
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -241,7 +242,7 @@ def _anchor_frames(model: generate.Model, positions: dict, logged: list[int]) ->
 
 
 def _physics_checks(model: generate.Model, node_frames: np.ndarray, display: np.ndarray, positions: dict,
-                    logged: list[int], report: dict) -> tuple[dict, int | None]:
+                    logged: list[int], report: dict, *, material_values=None) -> tuple[dict, int | None]:
     """Checks b, b2, c, d; fills the report's motion, settled_shape, return_to_settled and spring_slip.
     Returns the checks and the frame of the settled shape to write (None: not available)."""
     checks = {}
@@ -262,9 +263,10 @@ def _physics_checks(model: generate.Model, node_frames: np.ndarray, display: np.
     settled = settle is not None and settle >= 1 and _still_until(model, settle)
     report["settled_shape"] = {"available": settled, "frame": settle if settled else None}
     if settled:
-        material = model.scene.soft_tissues[0].material.params
+        if material_values is None:
+            material_values = {name: param.value for name, param in model.scene.soft_tissues[0].material.params.items()}
         estimate = plausibility.expected_sag(model.display, free, attached, model.gravity,
-                                             material["density_t_per_mm3"].value, material["E_mpa"].value, model.k)
+                                             material_values["density_t_per_mm3"], material_values["E_mpa"], model.k)
         checks["c"] = plausibility.gravity_sag(model.display, display, free, model.gravity, estimate,
                                                range(max(1, settle - SETTLE_FRAMES + 1), settle + 1))
         report["settled_shape"] |= plausibility.tissue_step(node_frames, settle)  # reported; does not change `passed`
@@ -386,7 +388,7 @@ def _outputs(settle: int | None, final: bool = False) -> list[str]:
 
 def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str | None = None,
               on_progress=None, cancel=None, timeout: float = 3600, threads: int = febio.DEFAULT_THREADS,
-              on_start=None, *, revision_inputs: tuple[str, ...] | None = None) -> SceneRun:
+              on_start=None, *, revision_inputs: tuple[str, ...] | None = None, keep_xplt: bool = False) -> SceneRun:
     """on_start(run_dir), if given, is called as soon as the run folder exists, before FEBio starts."""
     scene_path, trajectory_path = Path(scene_path), Path(trajectory_path)
     t0 = time.perf_counter()
@@ -406,16 +408,27 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
             raise SceneRunError(str(e), trajectory_path.name) from e
         raise SceneRunError(str(e)) from e
     generated_s = time.perf_counter() - t0
-    with tempfile.TemporaryDirectory() as tmp:
-        feb = Path(tmp) / run.FEB_NAME
-        feb.write_text(model.feb_text, encoding="ascii", newline="\n")
-        prepared = run.Prepared(
-            feb, "generated", ["asrp", "run", scene_path.name, trajectory_path.name],
-            {"generator": {w.split(".", 1)[1]: v for w, v, _ in generator_settings(model) if w.startswith("generator.")}
-             | {"spring_offset_delta_febio_mm": model.delta}},
-            _inputs(model, trajectory_path, revision_inputs), length_scale=model.k)
-        result = run.execute(prepared, runs_dir, exe, name or trajectory_path.stem, on_progress, cancel, timeout, threads,
-                              on_start)
+    result = None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            feb = Path(tmp) / run.FEB_NAME
+            feb.write_text(model.feb_text, encoding="ascii", newline="\n")
+            prepared = run.Prepared(
+                feb, "generated", ["asrp", "run", scene_path.name, trajectory_path.name],
+                {"generator": {w.split(".", 1)[1]: v for w, v, _ in generator_settings(model) if w.startswith("generator.")}
+                 | {"spring_offset_delta_febio_mm": model.delta}},
+                _inputs(model, trajectory_path, revision_inputs), length_scale=model.k)
+            result = run.execute(prepared, runs_dir, exe, name or trajectory_path.stem, on_progress, cancel, timeout, threads,
+                                  on_start, **({"keep_xplt": True} if keep_xplt else {}))
+        return _finish_scene_run(result, model, trajectory_path, generated_s, revision_inputs, keep_xplt)
+    except BaseException:
+        if keep_xplt and result is not None:
+            with suppress(OSError):
+                run.unlink_with_retry(result.run_dir / run.PLOT_NAME)
+        raise
+
+
+def _finish_scene_run(result, model, trajectory_path, generated_s, revision_inputs, keep_xplt):
     run_dir = result.run_dir
     t1 = time.perf_counter()
     record = provenance.read(run_dir)
@@ -485,6 +498,8 @@ def run_scene(scene_path, trajectory_path, runs_dir: Path, exe: Path, name: str 
         report["warnings"].append(report["surface_flags"]["line"])  # its own line next to the PASSED (`asrp run` prints it)
     # Only an explicit False is a failure; None is "not run" (the reason is in the check). (a) must always run.
     passed = status == "complete" and checks["a"].passed is True and all(c.passed is not False for c in checks.values())
+    if keep_xplt and not passed:
+        run.unlink_with_retry(run_dir / run.PLOT_NAME)
     report["passed"] = passed
     report["not_run"] = {key: c.message for key, c in checks.items() if c.passed is None}
     febio_s = record.get("timing", {}).get("febio_seconds")

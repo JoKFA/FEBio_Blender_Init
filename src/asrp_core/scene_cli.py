@@ -4,12 +4,14 @@ import argparse
 import sys
 from pathlib import Path
 
-from asrp_core import revision_store, scene_edit, scene_view, v1_revision
+from asrp_core import revision_store, scene_edit, scene_view
 from asrp_core.cli_common import error_exit, write_json
 from asrp_core.revision_store import RevisionError, canonical
 
 
 def _import_v1(args: argparse.Namespace) -> int:
+    from asrp_core import v1_revision
+
     try:
         root = Path(args.store).resolve()
         if args.expect_store_id is not None:
@@ -36,10 +38,10 @@ def _inspect(args: argparse.Namespace) -> int:
         root = Path(args.store).resolve()
         store_id = revision_store.open_store(root, args.expect_store_id)
         manifest = revision_store.read_manifest(root, args.revision)
-        if manifest.get("format") == v1_revision.FORMAT:
+        if manifest.get("format") == revision_store.V1_REVISION_FORMAT:
             if args.edge is not None:
                 raise RevisionError("unsupported_format", "Edge provenance requires a v2 scene",
-                                    "scene.json#/format", "asrp-scene/2", v1_revision.FORMAT)
+                                    "scene.json#/format", "asrp-scene/2", revision_store.V1_REVISION_FORMAT)
             view = scene_view.inspect_v1(root, args.revision, store_id, manifest)
         else:
             from asrp_core import scene_v2

@@ -1,4 +1,4 @@
-"""Edit a published v1 revision: a patch of renames and two kinds of numeric change makes a child revision.
+"""Publish a child revision from a batch of renames and numeric changes.
 
 The child is made from the parent's verified closure and published through `revision_store.publish`, like any other
 revision. Only the declaration (when a number really changes) and the entity table (labels) differ from the parent.
@@ -10,8 +10,13 @@ import unicodedata
 from pathlib import Path
 
 from asrp_core import revision_store, scene_view
-from asrp_core.revision_store import RevisionError, canonical, strict_json
-from asrp_core.v1_revision import LABEL_MAX, V1Revision, freeze_v1, valid_display_name
+from asrp_core.revision_store import (
+    LABEL_MAX,
+    RevisionError,
+    canonical,
+    strict_json,
+    valid_display_name,
+)
 
 PATCH_FORMAT = "asrp-scene-patch/1"
 OP_KEYS = {
@@ -128,7 +133,9 @@ def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None 
     ops, note = parse_patch(patch)
     if manifest.get("format_version") == "asrp-scene/2":
         return _edit_v2(root, revision, manifest, ops, note, expected_store_id)
-    parent: V1Revision = revision_store.read_revision(root, revision, manifest=manifest)
+    from asrp_core.v1_revision import freeze_v1
+
+    parent = revision_store.read_revision(root, revision, manifest=manifest)
     tree = strict_json(parent.declaration, "scene.json")
     entities = {row["id"]: row for row in parent.manifest["entities"]}
     labels = {row["id"]: row["display_name"] for row in parent.manifest["entities"]}
@@ -162,11 +169,56 @@ def _edit_v2(root, revision, manifest, ops, note, expected_store_id):
 
     payloads = dict(scene_v2.verified_blobs(root, manifest))
     entities = {row["id"]: row for kind in ("objects", "attachments", "drivers") for row in manifest[kind]}
+    materials = {row["id"]: row for row in manifest["materials"]}
+    references = {}
+    for row in manifest["objects"]:
+        for identity in row["material_ids"]:
+            references[identity] = references.get(identity, 0) + 1
+    seen = set()
     for index, op in enumerate(ops):
-        if not isinstance(op, dict) or op.get("op") != "rename":
-            raise _invalid("V2 accepts only rename", f"patch.ops[{index}].op")
-    for _, identity, label in _validated(ops, entities, {}):
-        entities[identity]["display_name"] = label
+        at = f"patch.ops[{index}]"
+        name = op.get("op") if isinstance(op, dict) else None
+        if not isinstance(name, str) or name not in OP_KEYS:
+            raise _invalid("Unknown operation", at + ".op")
+        if set(op) != OP_KEYS[name]:
+            raise _invalid(f"{name} takes exactly the keys {sorted(OP_KEYS[name])}", at)
+        for key in ("id", "field"):
+            if key in op and not isinstance(op[key], str):
+                raise _invalid(f"{key} must be text", at + "." + key)
+        target = (name, op.get("id"), op.get("field"))
+        if target in seen:
+            raise _invalid("The same target is edited twice", at)
+        seen.add(target)
+
+        if name == "set_mass_damping":
+            param = manifest["solver"].get("damping")
+            if param is None:
+                raise _invalid("The scene has no solver.damping to edit", "scene.json#/solver/damping")
+            field = "damping"
+        else:
+            row = entities.get(op["id"])
+            if row is None:
+                raise _invalid("Unknown entity ID", at + ".id")
+            if name == "rename":
+                row["display_name"] = _label(op["display_name"], at + ".display_name")
+                continue
+            ids = row.get("material_ids", [])
+            if row.get("role") != "tissue" or len(ids) != 1 or references[ids[0]] != 1:
+                raise _invalid("set_material requires a tissue with one unshared material", at + ".id")
+            fields = materials[ids[0]]["fields"]
+            field = op["field"]
+            if (fields["model"]["value"] != "neo-Hookean" or f"material.{field}" not in scene_view.EDITABLE_MATERIAL
+                    or field not in fields):
+                raise _invalid("Field is not an editable neo-Hookean parameter", at + ".field")
+            param = fields[field]
+        value = _number(op["value"], field, at + ".value")
+        if canonical(value) != canonical(param["value"]):
+            param["value"] = value
+            source = {"rule": "asrp-scene-patch/1 numeric edit"}
+            if source not in param["source"]:
+                param["source"].append(source)
+            handling = set(param["handling"]) | {"asrp_setting"}
+            param["handling"] = [code for code in scene_v2.HANDLING if code in handling]
     scene_v2.validate(manifest)  # a new revision passes today's import-time checks (ADR-56)
     child =SimpleNamespace(manifest=manifest, blobs=payloads.items, warnings=manifest["warnings"])
     result = revision_store.publish(root, child, action="edit", expected_store_id=expected_store_id,

@@ -15,6 +15,8 @@ put meshes and tet meshes in different places without any error.
 
 import numpy as np
 
+DEFAULT_MM_PER_SCENE_UNIT = 0.962  # paper appendix V, same as the lab controller (ADR-31); still a setting
+PHYSICS_LENGTH_SCALE = 0.67  # skull width 216.6 mm -> about 145 mm, a real person (ADR-31); ours
 AXES = "(x, y, z) -> (x, -z, y)"  # recorded in scene.json and tet meshes as the axis conversion
 
 

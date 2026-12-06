@@ -4,14 +4,15 @@ from uuid import uuid4
 
 from asrp_core import revision_store as store
 from asrp_core.revision_store import RevisionError, canonical, sha256
-from asrp_core.scene import MATERIAL_PARAMS, MOTION_BETWEEN_FRAMES, NEWMARK_RHOI
 from asrp_core.scene_view import COORDINATES, reference_sha256
+from asrp_core.solver_settings import MOTION_BETWEEN_FRAMES, NEWMARK_RHOI
 
 FORMAT = "asrp-scene/2"
 REST = "asrp-rest-mesh/1"
 WEIGHTS = "asrp-weights/1"
 TET = "asrp-tetmesh/1"
 SKIN = "asrp-skin/1"
+MATERIAL_PARAMS = {"neo-Hookean": ("E_mpa", "nu", "density_t_per_mm3")}
 ROLES = ("tissue", "skin", "bone", "anchor", "reference_only")
 HANDLING = (
     "copied", "unit_converted", "asrp_setting", "legacy_exact", "filled_default", "empty_sparse",
@@ -78,6 +79,10 @@ def closure_digest(files):
 
 def project(row, keys):
     return {key: row[key] for key in keys.split()}
+
+
+def valid_channel(value):
+    return isinstance(value, str) and bool(value) and value.isascii()
 
 
 class Scene:
@@ -217,7 +222,7 @@ ROW_SCHEMAS = dict(
     attachments=_row(EDGE_KEYS, gradient=lambda value: type(value) is bool, fields=None,
                      source_weights=SOURCE_MAP, target_weights=SIDE_MAP, envelope_weights=SIDE_MAP, **EVIDENCE),
     fibers=_row("id display_name object_id", **EVIDENCE),
-    drivers=_row("id display_name hinge blend", absent_means_rest=PARAM),
+    drivers=_row("id display_name hinge blend", channel=valid_channel, absent_means_rest=PARAM),
 )
 FIELD_NAMES = {
     "objects": "enabled model_compression_resistance collisions tet_size_mm motion mass_t",
@@ -310,6 +315,12 @@ def _source_key(table, row, capture):
         if len(parts) > offset and (not offset or parts[0] == "geos"):
             return parts[offset].replace("~1", "/").replace("~0", "~")
     return None
+
+
+def migrated_source_name(table, row):
+    """Name of the v1 declaration that the migrated row came from, if any."""
+    key = _source_key(table, row, capture=False)
+    return None if key is None else key.partition("/")[2]
 
 
 def validate(manifest, *, admit=True):
@@ -429,8 +440,11 @@ def validate(manifest, *, admit=True):
             require((listed, filled, positive) == (0, 0, 0), path + "/listed_count")
     for i, row in enumerate(manifest["fibers"]):
         _link(row["object_id"], objects, at + pointer("fibers", i, "object_id"), nullable=True)
+    channels = set()
     for i, row in enumerate(manifest["drivers"]):
         path = at + pointer("drivers", i)
+        require(row["channel"] not in channels, path + "/channel", "Driver channel must be unique")
+        channels.add(row["channel"])
         require(not admit or _bool(row["absent_means_rest"]["value"]), path + "/absent_means_rest/value")
         if row["hinge"] is not None:
             _shape(row["hinge"], dict(pivot_mm=PARAM, axis=PARAM), path + "/hinge")
@@ -501,5 +515,5 @@ def view(manifest, store_id, revision):
                 objects=[project(row, OBJECT_KEYS) for row in manifest["objects"]],
                 materials=[dict(id=row["id"], model=row["fields"]["model"]["value"]) for row in manifest["materials"]],
                 surfaces=[project(row, SURFACE_KEYS) for row in manifest["surfaces"]], attachments=edges,
-                fibers=manifest["fibers"], drivers=[project(row, "id display_name") for row in manifest["drivers"]],
+                fibers=manifest["fibers"], drivers=[project(row, "id display_name channel") for row in manifest["drivers"]],
                 warnings=manifest["warnings"])

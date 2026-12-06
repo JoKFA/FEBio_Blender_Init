@@ -8,6 +8,7 @@ them. Each file is read once and its bytes are used for both the digest and the 
 from __future__ import annotations
 
 import math
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +54,26 @@ def playback_object(raw: bytes, at: str) -> dict:
     if "topology" in pb:
         raise RevisionError("unsupported_format", "An external reference package is not an ASRP result", at)
     return pb
+
+
+def read_npy(data: bytes, at: str, shape: tuple[int, int, int]) -> np.ndarray:
+    """A .npy file strictly: the npy format only, no pickle, no trailing bytes, little-endian float64 of the given
+    shape, finite."""
+    stream = BytesIO(data)
+    try:
+        array = np.lib.format.read_array(stream, allow_pickle=False)
+    except (ValueError, EOFError) as exc:
+        raise RevisionError("invalid", f"Not a readable .npy array: {exc}", at) from exc
+    if stream.read(1):
+        raise RevisionError("invalid", "Bytes follow the array", at)
+    if array.dtype != np.dtype("<f8"):
+        raise RevisionError("invalid", "The array is not float64", at, "float64", str(array.dtype))
+    if array.shape != shape:
+        raise RevisionError("invalid", "The array's shape differs from the trajectory and the display mesh", at, list(shape),
+                       list(array.shape))
+    if not np.isfinite(array).all():
+        raise RevisionError("invalid", "The array holds a NaN or infinite value", at)
+    return array
 
 
 def check_rest(pb: dict) -> None:

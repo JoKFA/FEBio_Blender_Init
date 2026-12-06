@@ -120,7 +120,7 @@ def adopt(root):
     for i, row in enumerate(tree["drivers"]):
         name, parts = row["name"], ("drivers", i)
         hinge = row.get("hinge")
-        drivers[name] = scene.add("drivers", "drivers/" + name, display_name=name, blend=None,
+        drivers[name] = scene.add("drivers", "drivers/" + name, display_name=name, channel=name, blend=None,
                                   hinge=None if hinge is None else _values(
                                       v2.project(hinge, "pivot_mm axis"), *parts, "hinge"),
                                   absent_means_rest=_param(row.get("absent_means_rest", False),

@@ -21,7 +21,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from asrp_core import legacy_results, playback, results, results_bundle, revision_store, scene_view
+from asrp_core import playback, results, results_bundle, revision_store, scene_view
 from asrp_core.revision_store import RevisionError, canonical, sha256, strict_json
 
 RECEIPT_FORMAT = "asrp-playback/2"
@@ -93,12 +93,15 @@ def _rest(root: Path, surface: dict) -> tuple[list, list]:
     data = _file(root, ref)
     if ref["format"] == "obj":
         vertices, faces = scene_view.read_obj(data, ref["path"])
+    elif ref["format"] == "asrp-rest-mesh/1":
+        data = strict_json(data, ref["path"])
+        vertices, faces = data["vertices_mm"], data["faces"]
     elif ref["format"] == results_bundle.PLAYBACK_FORMAT:
         package = strict_json(data, ref["path"])
         vertices, faces = package["vertices"], package["faces"]
     else:
         raise RevisionError("unsupported_format", "The rest surface is in a format this export does not read",
-                            ref["path"], ["obj", results_bundle.PLAYBACK_FORMAT], ref["format"])
+                            ref["path"], ["obj", "asrp-rest-mesh/1", results_bundle.PLAYBACK_FORMAT], ref["format"])
     actual = scene_view.reference_sha256(vertices, faces)
     if actual != surface["reference_sha256"]:
         raise RevisionError("digest_mismatch", "The rest surface differs from its reference fingerprint", ref["path"],
@@ -125,7 +128,7 @@ def _pc2(root: Path, stream: dict, points: int, frames: int) -> bytes:
         return data
     if stream["dtype"] != "float64":
         raise _invalid("The stream is neither float32 nor float64", ref["path"], ["float32", "float64"], stream["dtype"])
-    array = legacy_results.read_npy(data, ref["path"], shape)
+    array = results_bundle.read_npy(data, ref["path"], shape)
     with np.errstate(over="ignore"):
         rounded = array.astype("<f4")
     if not np.isfinite(rounded).all():

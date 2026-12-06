@@ -88,11 +88,17 @@
 - `conflict`：历史事件 ID 冲突。
 - `io`：读写或安装文件时发生文件系统错误。
 
-`asrp-scene/2` 支持对物体、粘连和驱动批量执行 `rename`。ID、`source_to_id` 和 blob 保持原值。重复提交相同名称得到同一版本及新事件。v2 数值编辑报 `invalid`，位置为 `patch.ops[i].op`。场景发布占锁时，编辑返回 `store_busy`。
+`asrp-scene/2` 支持对物体、粘连和驱动批量执行 `rename`。ID、`source_to_id` 和 blob 保持原值。重复提交相同名称得到同一版本及新事件。v2 可在同一批补丁中混合改名和下面两种数值编辑。场景发布占锁时，编辑返回 `store_busy`。
+
+v2 `set_material` 的 `id` 取组织对象 UUID。组织须引用一个独享的 neo-Hookean 材料。可改 `E_mpa`（大于 0）、`nu`（含 0、小于 0.5）、`density_t_per_mm3`（大于 0）。`set_mass_damping` 更新已有的 `solver.damping`，单位 s⁻¹，值须大于或等于 0。两种操作均接受有限 JSON 数字。整批通过创建期校验后才写版本和历史事件。相同的规范数值产生新事件，粘连沿用迁入的 N/mm。
+
+~~~json
+{"format":"asrp-scene-patch/1","ops":[{"op":"set_material","id":"<tissue-object-uuid>","field":"E_mpa","value":0.018},{"op":"set_mass_damping","value":0.5}]}
+~~~
 
 ### 2.4 `asrp run`（带场景库与作业登记）
 
-传入 v2 库版本时返回 `unsupported_format`，位置为 `scene.json#/format_version`。
+本节的 `--store` 模式在接收 v2 库版本时返回 `unsupported_format`，位置为 `scene.json#/format_version`。v2 通过下文的建造和候选运行使用。
 
 核验库与版本后将不可变闭包复制到私有目录执行冷启动求解；成功收尾时原子发布 `results.json`，带 `--job` 时同时写入 `jobs/<job_id>.json` 与 `job-binding.json`。原有的文件模式 `asrp run <scene.json> <trajectory.json>`（成功时同样发布 `results.json`）与 `--feb` 保持兼容。
 
@@ -125,6 +131,30 @@ run COMPLETE: 46 frames; plausibility PASSED (1 not run: c: the trajectory does 
 - `unsupported_format`：声明、运动或封存记录格式不受支持。
 - `invalid`：作业请求字段/路径非法、请求 `revision` 与命令行不符、场景或运动校验失败，或收尾核验发现记录矛盾。
 - `io`：复制输入、写作业记录或发布 `results.json` 发生文件系统错误。
+
+#### `asrp build`
+
+~~~text
+asrp build REVISION --store STORE --profile legacy-v1 --out BUILD [--expect-store-id UUID]
+~~~
+
+从 `asrp-scene/2` 版本封存计算网格、材料、原序静止面、显示绑定、粘连支撑与 N/mm、驱动和 FEBio 编号。库只读。输出目录须位于库外且尚未存在。成功时 stdout 一行 JSON，含 `build_id`、`manifest`（`build.json`）、`revision`、`store_id`、`warnings`。同版本与配置在同一机器和运行环境（含 NumPy）下可复现建造身份，跨机器复现尚未验证。建造目录采用内部格式，格式更新后可从原版本重建。
+
+`--profile` 也可传 JSON 文件。内置 `legacy-v1` 使用场景首选四面体网格。显式配置可选择网格文件或生成规则格子。缺引用、摘要不符、节点或索引无效均会拒绝建造。配置要求唇缝时，细网格还须保留参考面的开口。
+
+#### `asrp run BUILD MOTION --candidate-build`
+
+~~~text
+asrp run BUILD MOTION --candidate-build --runs-dir RUNS --threads 1 --keep-xplt
+~~~
+
+`BUILD` 取建造输出目录，`MOTION` 为 `asrp-trajectory/1`。候选运行校验建造身份、成员和运动，然后在运行目录保存建造副本和原运动。FEBio 的工作目录和程序路径须为 ASCII。`--feb`、`--store`、`--expect-store-id`、`--job` 与此模式互斥。可指定 `--threads 1` 做单线程对照，默认请求 4 线程并按 CPU 数截顶。
+
+执行和合理性检查通过后原子发布 `results.json`。若唯一异常是有限正体积的比值超出 `[0.5, 2.0]`，发布清单并记录 `volume_ratio_out_of_range`。倒置、文本记录缺损、超时或取消会留下诊断和 `results-required.json`。候选清单引用原序 float64 数组和实际驱动样本（`samples.json`：平移曲线是 FEBio 坐标，单位记 `febio_length`，等于几何毫米乘顶层 `physics_length_scale`；转动为 `rad`）。可以用 `results inspect` 验证，用 `export-playback` 导出可用的 `physics` 或 `final`。无 landmark 位移输入时，带绑定的组织缺少 `final` 层。骨表面公开 `physics` 和刚体变换。
+
+#### `--keep-xplt`
+
+在候选、普通场景运行和 `--feb` 模式中请求保留成功求解的 `model.xplt`，供 FEBio Studio 检查。候选数组和 PC2 来自文本节点记录。候选模式下，请求保留的图档缺失或无法读取会阻止发布。
 
 ### 2.5 `asrp results inspect`
 
@@ -205,7 +235,7 @@ asrp scene inspect R --store STORE [--expect-store-id U] [--edge ID --bundle DIR
 
 `BUNDLE` 是含 `seal.json` 的静态导出目录。`SOURCE` 是含 `scene.json` 及其依赖的 v1 目录，例如 `import-asset` 生成的两种嘴唇场景。导入返回 `revision`、`store_id`、`event_id`、`warnings`，历史事件的 `source_hint` 记下来源目录的绝对路径。每次导入分配新 ID，可共享字节相同的 blob。
 
-v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
+v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。每个驱动带 `channel`，即运动文件里这个驱动用的键；运动按它对到驱动 ID，`rename` 不改它，v1 迁移取 v1 驱动名（[ADR-63](../decisions/ADR-63.md)）。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
 
 权重表未列的行取表的 `default`。一行都没列的空表 `status` 为 `empty_sparse`，同样按 `default` 整面填充入库并给出 blob，`handling` 为 `["filled_default","empty_sparse"]`（v1 迁移前面另有 `legacy_exact`）。静态包的 `default` 是导出器读到的属性默认值（`tools/ziva_machine_export.py` 的 `weight_maps`），演示包的 23 张空表都是 `1.0`，即整面参与；v1 只列非零行，迁移用 `0.0`，空表即无参与行。`not_exported`、`unreadable` 没有 blob。
 
@@ -225,12 +255,12 @@ v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)�
 v2 已知限制（调用方可见）：
 
 - **重导入换身份**：同一导出包再导入一次得到新 ID 和新 `R`，绑在旧版本上的结果和 `.blend` 引用不跟过去。想保留身份就在原版本上 `scene edit`，不要重导。重导还会多记一条历史事件，并从来源补回库里被删掉的同摘要 blob。
-- **v2 编辑只能改名**：v2 换材料等数值编辑随 [T-46](../tasks/T-46.md) 提供。
-- **运行和结果仍走 v1**：`asrp run`、`results` 和作业登记只接受 v1 版本，结果清单仍从 v1 运行目录生成；v2 建造的结果清单随 [T-46](../tasks/T-46.md) 提供，v1 路径由 [T-55](../tasks/T-55.md) 退役。
+- **v2 编辑范围**：可改名、编辑独享 neo-Hookean 材料的数值，以及场景已声明的质量阻尼。
+- **v2 运行范围**：建造和候选冷启动支持迁入的单组织场景，可检验结果和导出回放。库运行和作业登记仍走 v1，统一入口由 [T-55](../tasks/T-55.md) 承接。
 - **插件还不能挂 v2**：Blender 插件只认 `asrp-scene-view/1`，读 v2 随 [T-55](../tasks/T-55.md)。
 - **写锁只管场景发布**：`.writer.lock` 只由导入、迁移、编辑占用；`run --job` 的作业登记不占锁，也不报 `store_busy`。
 - **单用户 Windows 本机**：写锁用 Windows 文件锁；库路径不再拒绝 8.3 短名，短名和长名视为同一个文件。
-- **首选四面体网格原样入库**：迁移保存 v1 的原始字节和摘要，不另查每行是否为整数索引（只收我们自己生成的网格）；建造经 `tetmesh.load` 读取。
+- **首选四面体网格原样入库**：迁移保存原始字节和摘要；建造在 `tetmesh.load` 转换之前检查索引原始行。
 - **纤维只列来源**：纤维不参与求解；材料连线认不出的纤维标 `missing_body`，不报错。
 
 ## 3. 文件格式与示例
