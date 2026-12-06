@@ -243,7 +243,7 @@ SHIFT = 1000
 
 
 def test_a_build_from_start_id_1001_runs_to_the_same_arrays_with_every_id_shifted(world, run):
-    profile = json.loads((Path(__file__).resolve().parents[1] / "src/asrp_core/profiles/legacy-v1.json").read_text())
+    profile = json.loads((Path(__file__).resolve().parents[1] / "src/asrp_core/profiles/legacy-v1.json").read_text(encoding="utf-8"))
     profile["start_id"] = START + SHIFT
     # A profile file may not use the packaged lips rule; on this box (not the v1 lips) that rule means no seam anyway.
     profile["mesh"]["default"]["seam"] = "none"

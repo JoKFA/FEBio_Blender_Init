@@ -165,11 +165,11 @@ def test_every_foundation_module_still_loads_with_the_v1_modules_deleted():
 def test_the_load_check_catches_an_import_of_v1_through_a_listed_module(tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
-    (pkg / "__init__.py").write_text("")
-    (pkg / "generate.py").write_text("X = 1\n")
-    (pkg / "lab.py").write_text("from pkg import generate\nSCALE = 0.67\n")      # listed: its card removes it
-    (pkg / "bundle.py").write_text("from pkg.lab import SCALE\n")               # not listed: reaches v1 via lab
-    (pkg / "clean.py").write_text("SCALE = 0.67\n")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "generate.py").write_text("X = 1\n", encoding="utf-8")
+    (pkg / "lab.py").write_text("from pkg import generate\nSCALE = 0.67\n", encoding="utf-8")      # listed: its card removes it
+    (pkg / "bundle.py").write_text("from pkg.lab import SCALE\n", encoding="utf-8")               # not listed: reaches v1 via lab
+    (pkg / "clean.py").write_text("SCALE = 0.67\n", encoding="utf-8")
     modules = foundation_modules(tmp_path, "pkg", {"generate"})
     assert modules == ["bundle", "clean", "lab"]
     failures = load_failures(tmp_path, "pkg", {"generate"}, modules)
