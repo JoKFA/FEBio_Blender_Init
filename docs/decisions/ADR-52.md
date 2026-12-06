@@ -38,7 +38,7 @@
 - **原因**：
   - 实验室既会读皮肤物理布料面，也会读蒙皮后的细显示面，还会读下颌、手等刚体表面；只靠顶点数分不清同点数对象或不同表面，为每种网格密度造新层名会让接口膨胀。
   - 现行 Blender 回放只按顶点个数接缓存、靠组织名找嘴唇，交换两行坐标或换错资产查不出来。
-- **证据（源码核实，[E-23](../archive/explanations/E-23.md)）**：插件（`blender_addon/asrp_blender/asset.py`）第 791 行回放只核对顶点个数。
+- **证据（源码核实，[E-23](../archive/explanations/E-23.md)）**：插件（`blender_addon/asrp_blender/asset.py` 的 `show_layer()`）回放只核对顶点个数。
   - 实验室分析、甩头和按压脚本读取的表面及改点行为见实验室源码核查（[03](../03-asset.md)、[E-23](../archive/explanations/E-23.md)）。
 - **重开条件**：出现实验室真实读取操作，现有的“对象 + 参考表面 ID + 处理阶段（`physics`/`final`）”无法无歧义表示其所需数据时，重开本条。
 

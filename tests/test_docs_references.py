@@ -228,6 +228,40 @@ def undefined(kind: str, files, docs: Path) -> list[str]:
     return sorted(used - defined)
 
 
+# docs/08 section 7: name code by module and symbol, never by line number (lines drift with every edit).
+# The two pages about the lab's read-only source cite it at a fixed commit, so their line numbers do not drift.
+LINE_NUMBER = re.compile(r"\.(?:py|toml|js|mjs)`?(?::\d+|\s*(?:\)|）)?\s*（?\s*第\s*\d+(?:\s*[–-]\s*\d+)?\s*行)"
+                         r"|\(\)`\s*（?\s*第\s*\d+(?:\s*[–-]\s*\d+)?\s*行")
+LAB_SOURCE_PAGES = ("03-lab-source.md", "03-asset.md")
+
+
+def line_numbers(files) -> list[str]:
+    found = []
+    for f in files:
+        if f.name in LAB_SOURCE_PAGES:
+            continue
+        for i, row in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if hit := LINE_NUMBER.search(row):
+                found.append(f"{f.name}:{i}: {hit.group(0).strip()}")
+    return found
+
+
+def test_live_documents_name_code_by_symbol_not_by_line_number():
+    assert line_numbers(live(FILES, DOCS)) == []
+
+
+def test_the_line_number_check_can_fail(tmp_path):
+    bad = ["see `src/asrp_core/cli.py:351`", "`asset.py` 第 791 行 `show_layer()`", "`show_layer()` 第 791 行回放",
+           "（`generate.py` 第 221 行）", "`generate.py` 第 326–343 行按", "`show_layer()`（第 791 行）只核对"]
+    good = ["`src/asrp_core/cli.py` 的 `import-asset`", "表的第 3 行是表头", "T-45 第 2 项", "Python 3.13"]
+    for i, text in enumerate(bad + good):
+        (tmp_path / f"p{i}.md").write_text(text + "\n", encoding="utf-8")
+    found = line_numbers(sorted(tmp_path.glob("p*.md")))
+    assert [line.split(":")[0] for line in found] == [f"p{i}.md" for i in range(len(bad))]
+    (tmp_path / "03-lab-source.md").write_text("`AUTO/x.py:145`\n", encoding="utf-8")
+    assert line_numbers([tmp_path / "03-lab-source.md"]) == []
+
+
 def test_every_relative_link_in_the_documents_points_at_a_file():
     assert len(FILES) > 15 and all(f.is_file() for f in FILES)
     assert sum(len(link_targets(f.read_text(encoding="utf-8"))) for f in FILES) > 100  # the links are found at all

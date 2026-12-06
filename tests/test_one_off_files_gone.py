@@ -33,7 +33,7 @@ ONE_OFF_FILES = [
     "data/preview/01_all_parts.webp", "data/preview/02_lips_on_bone.webp", "data/preview/03_lips_and_landmarks.webp",
     "data/preview/04_side_hinge.webp", "data/preview/05_jaw_open_lips_stay.webp",
 ]
-ONE_OFF_FOLDERS = ["spikes/", "tools/briefing/", "data/briefing/", "data/lab_export/manual_maya_obj/"]
+ONE_OFF_FOLDERS = ["spikes/", "spike/", "tools/briefing/", "data/briefing/", "data/lab_export/manual_maya_obj/"]
 ONE_OFF_PREFIXES = ["data/preview/aa_"]  # the retired stand-ins' archives (T-36)
 LOCAL_AI = ["AGENTS.md", "CLAUDE.md", ".claude/"]
 
@@ -70,3 +70,9 @@ def test_the_check_can_fail():
                                   "data/preview/aa_run_a.json", "spikes/audit_p2.py", "tools/briefing/x.js",
                                   "tools/render_playback.py"]
     assert left_over(["README.md", "tests/s1_dynamic_jaw.py"]) == []
+
+
+def test_the_spike_folder_the_cards_name_is_caught_too():
+    """Task cards put throwaway tries in spike/ (singular); a tracked file there is a one-off left behind."""
+    assert left_over(["spike/t46_try.py", "spikes/old.py", "tools/spike_helper.py", "docs/spike/x.md"]) == [
+        "spike/t46_try.py", "spikes/old.py"]

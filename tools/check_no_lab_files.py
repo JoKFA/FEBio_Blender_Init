@@ -6,6 +6,7 @@ Three tests on everything in the index (committed or staged):
 1. the name: scene files, pickles, caches, plug-in binaries and licence files are never ours; nothing under
    `.local/` (this machine's own settings) and no trip pointer file is ever tracked; the files of the local AI
    development setup (`AGENTS.md`, `CLAUDE.md`, the `.claude/` folder) are each machine's own and never tracked;
+   under `data/` only the derived folders in DATA_DIRS are tracked;
 2. the content: a SHA-256 that is listed in the manifest of a lab-machine trip. The manifest lives with
    the data, outside the repo; tools/local_paths.py says where it is on this machine. On a machine that
    does not have the data only the other tests run, and the output says so;
@@ -28,6 +29,8 @@ LOCAL_ONLY = (".local/", "ziva_trip_pointer.json")
 # The local AI development setup: each machine has its own, with its own folders in it (T-38).
 LOCAL_AI_FILES = ("AGENTS.md", "CLAUDE.md")
 LOCAL_AI_FOLDER = ".claude/"
+# The derived data the private repo keeps (ADR-19); everything else under data/ stays on this machine.
+DATA_DIRS = ("data/lab_export/", "data/preview/", "data/tetmesh/")
 TEXT_LIMIT = 5_000_000
 
 
@@ -43,6 +46,8 @@ def violations(files: dict[str, str], lab_hashes: set[str]) -> list[str]:
             found.append(f"{path}: the local AI development setup belongs to each machine, not to the repository")
         elif digest in lab_hashes:
             found.append(f"{path}: same content as a file brought back from the lab's machine")
+        elif path.startswith("data/") and not path.startswith(DATA_DIRS):
+            found.append(f"{path}: only {', '.join(DATA_DIRS)} under data/ are committed (ADR-19)")
     return found
 
 

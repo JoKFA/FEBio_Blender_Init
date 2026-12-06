@@ -40,7 +40,7 @@ from asrp_core.doctor import BLENDER_CANDIDATES, locate  # noqa: E402
 DOC_TESTS = ["tests/test_docs_references.py", "tests/test_task_cards.py",
              "tests/test_verify_gate.py", "tests/test_no_lab_files.py",
              "tests/test_prototype_page.py",  # the results page is a document too
-             "tests/test_one_off_files_gone.py"]
+             "tests/test_one_off_files_gone.py", "tests/test_line_endings.py"]
 LEVELS = ("docs", "fast", "merge", "release", "panel")
 ALIASES = {"core": "fast", "full": "release"}  # the names these levels had before
 BUDGET_S = {"docs": 30, "fast": 60, "merge": 300, "release": 1800}
