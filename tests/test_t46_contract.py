@@ -678,7 +678,7 @@ def test_the_stand_in_marker_proves_a_good_run_does_start_the_solver(world, tmp_
     """Positive control of the test above: the same marker is written by a good run."""
     marker = tmp_path / "solver_ran.txt"
     assert run(world, world["build"], {"ran_marker": str(marker)}, "marker_ok").returncode == 0
-    assert marker.read_text() == "ran"
+    assert marker.read_text(encoding="utf-8") == "ran"
 
 
 def test_a_mass_damping_edit_reaches_the_tissue_in_model_feb(world, published, tmp_path):
