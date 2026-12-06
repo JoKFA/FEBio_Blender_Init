@@ -116,7 +116,7 @@ def endpoint_problems(body: str, section: str, active: set[str]) -> list[str]:
     problems = []
     listed = re.search(r"^- \*\*已定终点\*\*：[ \t]*(.*)\n?((?:[ \t]+- .*\n?)*)", body, re.M)
     value, endpoints = (listed.group(1).strip(), sub_items(listed.group(2))) if listed else ("", [])
-    if endpoints and (value or not all(re.fullmatch(r"[^：]+：\s*\S.*", e) for e in endpoints)):
+    if endpoints and (value or not all(re.fullmatch(r"[^：:]+[：:]\s*\S.*", e) for e in endpoints)):
         problems.append("each 已定终点 sub-item reads `终点：出处`, with nothing after the field name")
     elif not endpoints and not re.fullmatch(r"无[：:]\s*\S.*", value):
         problems.append("an A- or B-tier card needs `已定终点` before work starts: one sub-item `终点：出处` each, "
@@ -209,12 +209,12 @@ def self_test() -> None:
     answers = ("  - 依赖方向：新模块不导入 T-55 要删的模块\n"
                "  - 写死的假设：组织数、起始编号都按对象读，没有写死\n"
                "  - 后续卡：T-47 直接读建造记录，T-54 加组织不改格式\n")
-    found = ("- **终点矛盾**（设计审查：Astra；代码审查：Neon）：\n" + answers +
-             "  - 已修（复看：Astra）：建造记录改为按对象列表\n"
+    found = ("- **终点矛盾**（设计审查：设计外审；代码审查：代码外审）：\n" + answers +
+             "  - 已修（复看：设计外审）：建造记录改为按对象列表\n"
              "  - 不采纳：建造配置名叫 legacy-v1，它只是配置名，不导入 v1 模块\n")
     tier_a = GOOD.replace("## 验收", endpoints + "## 验收").replace("- **漏下来的问题**", found + "- **漏下来的问题**")
     assert record_problems(tier_a, active) == [], record_problems(tier_a, active)
-    clean = tier_a.replace(found, "- **终点矛盾**（设计审查：Astra；代码审查：Neon）：\n" + answers)
+    clean = tier_a.replace(found, "- **终点矛盾**（设计审查：设计外审；代码审查：代码外审）：\n" + answers)
     assert record_problems(clean, active) == [], record_problems(clean, active)
     nothing_touched = tier_a.replace("- **已定终点**：\n  - 整脸多组织：09 M-4\n  - v1 退役：ADR-61\n",
                                      "- **已定终点**：无：只改文案\n")
@@ -228,16 +228,16 @@ def self_test() -> None:
         "endpoints 无 without a reason": (nothing_touched.replace("无：只改文案", "无"), "已定终点"),
         "an endpoint without its source": (tier_a.replace("v1 退役：ADR-61", "v1 退役"), "终点：出处"),
         "no contradiction record": (tier_a.replace(found, ""), "终点矛盾"),
-        "the code reviewer not named": (tier_a.replace("代码审查：Neon", "代码审查："), "终点矛盾"),
-        "the design reviewer not named": (tier_a.replace("设计审查：Astra；", "设计审查：；"), "终点矛盾"),
-        "text after the contradiction field": (tier_a.replace("Neon）：\n", "Neon）：无\n"), "nothing after"),
+        "the code reviewer not named": (tier_a.replace("代码审查：代码外审", "代码审查："), "终点矛盾"),
+        "the design reviewer not named": (tier_a.replace("设计审查：设计外审；", "设计审查：；"), "终点矛盾"),
+        "text after the contradiction field": (tier_a.replace("代码外审）：\n", "代码外审）：无\n"), "nothing after"),
         "no answer on dependency direction": (clean.replace("  - 依赖方向：新模块不导入 T-55 要删的模块\n", ""),
                                               "依赖方向"),
         "the written-in answer left blank": (clean.replace("组织数、起始编号都按对象读，没有写死", ""), "写死的假设"),
         "no answer on later cards": (clean.replace("  - 后续卡：T-47 直接读建造记录，T-54 加组织不改格式\n", ""), "后续卡"),
         "a stray line among the answers": (clean.replace(answers, answers + "  - 看过了\n"), "without 已修"),
-        "a contradiction deferred": (tier_a.replace("已修（复看：Astra）", "推迟（T-47）"), "never deferred"),
-        "a contradiction fixed, not re-read": (tier_a.replace("已修（复看：Astra）", "已修"), "re-read"),
+        "a contradiction deferred": (tier_a.replace("已修（复看：设计外审）", "推迟（T-47）"), "never deferred"),
+        "a contradiction fixed, not re-read": (tier_a.replace("已修（复看：设计外审）", "已修"), "re-read"),
         "a contradiction set aside as out of scope": (tier_a.replace(
             "  - 不采纳：建造配置名叫 legacy-v1，它只是配置名，不导入 v1 模块", "  - " + t46), "不在本卡"),
         "a review item set aside as out of scope": (GOOD.replace(
