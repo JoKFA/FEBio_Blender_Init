@@ -6,7 +6,7 @@
 Product tests say whether the product is right; this script only says whether the card was closed by the rules,
 so none of it belongs in the test suite. It checks:
 - the card's `## 收卡记录` section: where the expected values came from, one upstream/downstream line
-  (product -> consumer -> evidence), one disposition per review item (已修 / 推迟 naming the card that takes it over /
+  (product -> consumer -> evidence), one disposition per review item (已修 naming who re-read the fix / 推迟 naming the card that takes it over /
   不采纳 with a reason), and the count of problems that earlier cards let through to this one;
 - no commit on the branch carries an AI attribution line.
 Writes nothing. Exits 1 with every problem listed.
@@ -45,13 +45,17 @@ def record_problems(card_text: str) -> list[str]:
     review = re.search(r"^- \*\*审查处置\*\*：[ \t]*\n((?:[ \t]+- .*\n?)*)", section, re.M)
     items = [line.strip()[2:] for line in review.group(1).splitlines()] if review else []
     if not items:
-        problems.append("审查处置 needs one sub-item per review finding (write `  - 已修：无审查意见` if there were none)")
+        problems.append("审查处置 needs one sub-item per review finding (write `  - 无审查意见` if there were none)")
     for item in items:
         match = DISPOSITION.match(item)
+        if item == "无审查意见" and len(items) == 1:
+            continue
         if not match:
             problems.append(f"审查处置 item without 已修 / 推迟 / 不采纳: {item}")
         elif match.group(1) == "推迟" and not re.search(r"T-\d+", match.group(2)):
             problems.append(f"推迟 must name the card that takes it over, e.g. 推迟（T-47）：…: {item}")
+        elif match.group(1) == "已修" and "复看" not in match.group(2):
+            problems.append(f"已修 must say who re-read the fix, e.g. 已修（复看：原审查者）：…: {item}")
     return problems
 
 
@@ -75,7 +79,7 @@ GOOD = """# T-00：样本
 - **期望值出处**：T-43 封存基线
 - **上下游**：建造记录 → T-47 续算 → `asrp run` 实跑输出
 - **审查处置**：
-  - 已修：空表取默认值
+  - 已修（复看：原审查者）：空表取默认值
   - 推迟（T-47）：续算时再核对通道
   - 不采纳：字段名改英文，理由是插件界面已是英文
 - **漏下来的问题**：2（T-45 的空表默认值）
@@ -92,7 +96,10 @@ def self_test() -> None:
         "no review items": re.sub(r"(?m)^  - .*\n", "", GOOD),
         "blank disposition": GOOD.replace("不采纳：", "看过了："),
         "deferred nowhere": GOOD.replace("推迟（T-47）", "推迟"),
+        "fix nobody re-read": GOOD.replace("已修（复看：原审查者）", "已修"),
     }
+    none = re.sub(r"(?m)^  - .*\n", "", GOOD).replace("- **审查处置**：\n", "- **审查处置**：\n  - 无审查意见\n")
+    assert record_problems(none) == [], record_problems(none)
     for name, text in bad.items():
         assert record_problems(text), f"self-test: the {name!r} sample passed"
     assert attributed(["Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>", "Add\n\nGenerated with Claude Code"]) \
