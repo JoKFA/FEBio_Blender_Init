@@ -5,10 +5,11 @@
 
 Product tests say whether the product is right; this script only says whether the card was closed by the rules,
 so none of it belongs in the test suite. It checks:
-- the card's `## 收卡记录` section: where the expected values came from, one upstream/downstream line
-  (product -> consumer -> evidence), one disposition per review item (已修 naming who re-read the fix / 推迟 naming the card that takes it over /
-  不采纳 with a reason), and the count of problems that earlier cards let through to this one;
-- no commit on the branch carries an AI attribution line.
+- the card's `## 收卡记录` section: where the expected values came from, the upstream/downstream lines
+  (product -> consumer -> evidence, one per consumer), one disposition per review item (已修 naming who re-read the
+  fix / 推迟 naming an active card that takes it over / 不采纳 with a reason, or 无审查意见 naming the reviewer), and
+  the count of problems that earlier cards let through to this one;
+- no commit on the branch carries an AI attribution line or an AI author or committer.
 Writes nothing. Exits 1 with every problem listed.
 """
 
@@ -18,17 +19,28 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-ATTRIBUTION = re.compile(r"^\s*(co-authored-by:.*\b(claude|anthropic|openai|codex|gemini|copilot)\b"
-                         r"|.*generated (with|by) .*\b(claude|codex|gemini|copilot|chatgpt)\b)", re.I | re.M)
-DISPOSITION = re.compile(r"^(已修|不采纳|推迟)[（(]?([^）)：:]*)[）)]?[：:]\s*(\S.*)$")
+AI = r"\b(claude|anthropic|openai|codex|gemini|copilot|chatgpt)\b"
+ATTRIBUTION = re.compile(rf"^\s*(co-authored-by:.*{AI}|.*generated (with|by) .*{AI})", re.I | re.M)
+DISPOSITION = re.compile(r"^(已修|不采纳|推迟)[（(]?([^）)：:]*(?:[：:][^）)]*)?)[）)]?[：:]\s*(\S.*)$")
+REREAD = re.compile(r"(?<!未)复看[：:]\s*\S")
+NO_FINDINGS = re.compile(r"^无审查意见[（(]审查[：:]\s*\S[^）)]*[）)]$")
 
 
-def field(section: str, name: str) -> str | None:
-    found = re.search(rf"^- \*\*{name}\*\*：[ \t]*(.*)$", section, re.M)
-    return found.group(1).strip() if found else None
+def field(section: str, name: str) -> list[str] | None:
+    """The field's value and its indented sub-items, without blanks; None when the field is not there."""
+    found = re.search(rf"^- \*\*{name}\*\*：[ \t]*(.*)\n?((?:[ \t]+- .*\n?)*)", section, re.M)
+    if not found:
+        return None
+    values = [found.group(1).strip()] + [line.strip()[2:].strip() for line in found.group(2).splitlines()]
+    return [v for v in values if v]
 
 
-def record_problems(card_text: str) -> list[str]:
+def active_cards() -> set[str]:
+    return {card.stem for card in (REPO / "docs" / "tasks").glob("T-*.md")}
+
+
+def record_problems(card_text: str, active: set[str] | None = None) -> list[str]:
+    active = active_cards() if active is None else active
     parts = re.split(r"^## 收卡记录[ \t]*$", card_text, maxsplit=1, flags=re.M)
     if len(parts) < 2:
         return ["the card has no `## 收卡记录` section"]
@@ -36,25 +48,29 @@ def record_problems(card_text: str) -> list[str]:
     problems = []
     if not field(section, "期望值出处"):
         problems.append("期望值出处 is missing or empty")
-    flow = field(section, "上下游") or ""
-    if flow.count("→") < 2:
-        problems.append("上下游 must read: product → consumer → evidence")
+    flows = field(section, "上下游") or []
+    if not flows or any(flow.count("→") < 2 for flow in flows):
+        problems.append("上下游 must read: product → consumer → evidence (one line or sub-item per consumer)")
     leaked = field(section, "漏下来的问题")
-    if leaked is None or not re.fullmatch(r"\d+", leaked.split("（")[0].split(" ")[0]):
+    if not leaked or not re.match(r"\d+(?!\d)", leaked[0]):
         problems.append("漏下来的问题 must start with a whole number")
     review = re.search(r"^- \*\*审查处置\*\*：[ \t]*\n((?:[ \t]+- .*\n?)*)", section, re.M)
     items = [line.strip()[2:] for line in review.group(1).splitlines()] if review else []
     if not items:
-        problems.append("审查处置 needs one sub-item per review finding (write `  - 无审查意见` if there were none)")
+        problems.append("审查处置 needs one sub-item per review finding (`  - 无审查意见（审查：谁）` if there were none)")
     for item in items:
-        match = DISPOSITION.match(item)
-        if item == "无审查意见" and len(items) == 1:
+        if len(items) == 1 and NO_FINDINGS.match(item):
             continue
+        match = DISPOSITION.match(item)
         if not match:
-            problems.append(f"审查处置 item without 已修 / 推迟 / 不采纳: {item}")
-        elif match.group(1) == "推迟" and not re.search(r"T-\d+", match.group(2)):
-            problems.append(f"推迟 must name the card that takes it over, e.g. 推迟（T-47）：…: {item}")
-        elif match.group(1) == "已修" and "复看" not in match.group(2):
+            problems.append(f"审查处置 item without 已修 / 推迟 / 不采纳, or 无审查意见 without the reviewer: {item}")
+        elif match.group(1) == "推迟":
+            cards = re.findall(r"T-\d+[A-Za-z]?", match.group(2))
+            if not cards:
+                problems.append(f"推迟 must name the card that takes it over, e.g. 推迟（T-47）：…: {item}")
+            elif not any(card in active for card in cards):
+                problems.append(f"推迟 names no active card in docs/tasks/ (done cards are archived): {item}")
+        elif match.group(1) == "已修" and not REREAD.search(match.group(2)):
             problems.append(f"已修 must say who re-read the fix, e.g. 已修（复看：原审查者）：…: {item}")
     return problems
 
@@ -63,13 +79,24 @@ def attributed(messages: list[str]) -> list[str]:
     return [m.splitlines()[0] for m in messages if ATTRIBUTION.search(m)]
 
 
-def branch_messages() -> list[str]:
-    base = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=REPO, capture_output=True, text=True)
-    if base.returncode:
-        sys.exit("close_card: no origin/main to compare with; fetch it first")
-    out = subprocess.run(["git", "log", "--format=%B%x00", f"{base.stdout.strip()}..HEAD"], cwd=REPO,
-                         capture_output=True, text=True, encoding="utf-8", check=True).stdout
-    return [m.strip() for m in out.split("\0") if m.strip()]
+def branch_commits() -> list[tuple[str, str]]:
+    """(author and committer, message) of each commit on this branch since it left main."""
+    for ref in ("origin/main", "main"):
+        base = subprocess.run(["git", "merge-base", "HEAD", ref], cwd=REPO, capture_output=True, text=True)
+        if base.returncode == 0:
+            break
+    else:
+        sys.exit("close_card: no origin/main or main to compare with; fetch it first")
+    out = subprocess.run(["git", "log", "--format=%an <%ae> %cn <%ce>%x01%B%x00", f"{base.stdout.strip()}..HEAD"],
+                         cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    return [(who, message) for who, _, message in (c.strip().partition("\x01") for c in out.split("\0") if c.strip())]
+
+
+def commit_problems(commits: list[tuple[str, str]]) -> list[str]:
+    problems = [f"commit carries an AI attribution: {line}" for line in attributed([m for _, m in commits])]
+    problems += [f"commit has an AI author or committer ({who}): {m.splitlines()[0] if m else ''}"
+                 for who, m in commits if re.search(AI, who, re.I)]
+    return problems
 
 
 GOOD = """# T-00：样本
@@ -77,35 +104,49 @@ GOOD = """# T-00：样本
 1. x
 ## 收卡记录
 - **期望值出处**：T-43 封存基线
-- **上下游**：建造记录 → T-47 续算 → `asrp run` 实跑输出
+- **上下游**：
+  - 建造记录 → T-47 续算 → `asrp run` 实跑输出
+  - 建造记录 → T-55 迁移 → 拒绝旧格式的输出
 - **审查处置**：
   - 已修（复看：原审查者）：空表取默认值
-  - 推迟（T-47）：续算时再核对通道
+  - 推迟（T-47）：续算时再核对通道，已写进 T-47
   - 不采纳：字段名改英文，理由是插件界面已是英文
-- **漏下来的问题**：2（T-45 的空表默认值）
+- **漏下来的问题**：2(T-45 的空表默认值)
 """
 
 
 def self_test() -> None:
-    assert record_problems(GOOD) == [], record_problems(GOOD)
+    active = {"T-47"}
+    assert record_problems(GOOD, active) == [], record_problems(GOOD, active)
+    one_line = GOOD.replace("：\n  - 建造记录 → T-47 续算 → `asrp run` 实跑输出\n  - 建造记录 → T-55 迁移 → 拒绝旧格式的输出",
+                            "：建造记录 → T-47 续算 → `asrp run` 实跑输出")
+    assert record_problems(one_line, active) == [], record_problems(one_line, active)
     bad = {
         "no section": GOOD.split("## 收卡记录")[0],
         "empty source": GOOD.replace("T-43 封存基线", ""),
-        "flow": GOOD.replace("建造记录 → T-47 续算 → `asrp run` 实跑输出", "建造记录给续算"),
-        "leak count": GOOD.replace("2（T-45 的空表默认值）", "若干"),
-        "no review items": re.sub(r"(?m)^  - .*\n", "", GOOD),
+        "flow": GOOD.replace("建造记录 → T-55 迁移 → 拒绝旧格式的输出", "建造记录给迁移"),
+        "leak count": GOOD.replace("2(T-45 的空表默认值)", "若干"),
+        "no review items": re.sub(r"(?m)^  - (已修|推迟|不采纳).*\n", "", GOOD),
         "blank disposition": GOOD.replace("不采纳：", "看过了："),
         "deferred nowhere": GOOD.replace("推迟（T-47）", "推迟"),
+        "deferred to a done card": GOOD.replace("推迟（T-47）", "推迟（T-45）"),
         "fix nobody re-read": GOOD.replace("已修（复看：原审查者）", "已修"),
+        "fix marked not re-read": GOOD.replace("已修（复看：原审查者）", "已修（未复看：原审查者）"),
+        "re-reader left blank": GOOD.replace("已修（复看：原审查者）", "已修（复看：）"),
     }
-    none = re.sub(r"(?m)^  - .*\n", "", GOOD).replace("- **审查处置**：\n", "- **审查处置**：\n  - 无审查意见\n")
-    assert record_problems(none) == [], record_problems(none)
+    review_items = re.compile(r"(?m)^  - (已修|推迟|不采纳).*\n")
+    none = review_items.sub("", GOOD).replace("- **审查处置**：\n", "- **审查处置**：\n  - 无审查意见（审查：主会话）\n")
+    assert record_problems(none, active) == [], record_problems(none, active)
+    bad["no findings, no reviewer"] = none.replace("无审查意见（审查：主会话）", "无审查意见")
     for name, text in bad.items():
-        assert record_problems(text), f"self-test: the {name!r} sample passed"
-    assert attributed(["Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>", "Add\n\nGenerated with Claude Code"]) \
-        == ["Fix", "Add"]
-    assert attributed(["T-46: build\n\nCo-Authored-By: Lab Member <a@example.com>"]) == []
-    print(f"close_card self-test: the good sample passes, all {len(bad) + 2} bad samples fail")
+        assert record_problems(text, active), f"self-test: the {name!r} sample passed"
+    commits = [("A <a@example.com> A <a@example.com>", "Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>"),
+               ("A <a@example.com> A <a@example.com>", "Add\n\nGenerated by Anthropic tooling"),
+               ("Claude <noreply@anthropic.com> A <a@example.com>", "Tidy")]
+    assert len(commit_problems(commits)) == 3, commit_problems(commits)
+    assert commit_problems([("Lab Member <a@example.com> Lab Member <a@example.com>",
+                             "T-46: build\n\nCo-Authored-By: Lab Member <a@example.com>")]) == []
+    print(f"close_card self-test: the good samples pass, all {len(bad) + len(commits)} bad samples fail")
 
 
 def main(args: list[str]) -> None:
@@ -117,8 +158,8 @@ def main(args: list[str]) -> None:
     card = REPO / "docs" / "tasks" / f"{args[0]}.md"
     if not card.is_file():
         sys.exit(f"close_card: {card.relative_to(REPO)} not found (close the card before moving it to the archive)")
-    problems = record_problems(card.read_text(encoding="utf-8"))
-    problems += [f"commit carries an AI attribution: {line}" for line in attributed(branch_messages())]
+    problems = record_problems(card.read_text(encoding="utf-8"), active_cards() - {args[0]})
+    problems += commit_problems(branch_commits())
     for problem in problems:
         print(f"close_card {args[0]}: {problem}")
     if problems:
