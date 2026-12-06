@@ -78,6 +78,16 @@ HEAVY = {
     # It drives `asrp results inspect`, `results export-playback` and `scene inspect`, so it guards them too.
     "tests/test_c02_attach.py": (*RESULTS_CLI, "blender_addon/", "src/asrp_core/export_playback.py",
                                  "src/asrp_core/playback.py"),
+    # T-46 on the real lips, the three sealed T-43 baselines, the real FEBio and a headless Blender, and the official
+    # FEBio dy01 example (NOT VERIFIED without the sealed baselines, FEBio or Blender). The everyday T-46 tests
+    # (test_t46_milestone.py, test_t46_contract.py) use a synthetic stand-in solver and stay in the everyday run.
+    "tests/test_t46_real.py": (*T45, *RESULTS_CLI, *SOLVE, "src/asrp_core/build", "src/asrp_core/profiles/",
+                               "src/asrp_core/candidate_run", "src/asrp_core/backends/", "src/asrp_core/checks",
+                               "src/asrp_core/scene_v2.py", "src/asrp_core/scene_edit.py",
+                               "src/asrp_core/scene_migration.py", "src/asrp_core/results", "src/asrp_core/export_playback.py",
+                               "src/asrp_core/playback.py", "tools/baseline.py", "tools/check_playback.py",
+                               "tests/t46_scene.py", "tests/t46_official.py", "tests/t46_blender_playback.py",
+                               "tests/t46_standin.py", "blender_addon/"),
 }
 
 # Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and
