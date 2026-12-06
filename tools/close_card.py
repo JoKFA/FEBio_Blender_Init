@@ -1,6 +1,6 @@
 """The card-close check: did the process run, as opposed to does the product work (docs/08, section 6).
 
-    uv run python tools/close_card.py T-46        # once, at card close, beside `verify.py --level release`
+    uv run python tools/close_card.py T-46        # once, at card close, before the last `verify.py --level release`
     uv run python tools/close_card.py --self-test # shows each check failing on a bad sample
 
 Product tests say whether the product is right; this script only says whether the card was closed by the rules,
@@ -10,8 +10,10 @@ so none of it belongs in the test suite. It checks:
   fix / 推迟 naming an active card that takes it over / 不采纳 with a reason, or 无审查意见 naming the reviewer), and
   the count of problems that earlier cards let through to this one;
 - on an A- or B-tier card: the decided endpoints it touches, listed before work started (`已定终点`, each
-  `终点：出处`, or `无：理由`), and `终点矛盾` naming the design and code reviewers, with each contradiction they
-  found fixed and re-read, or not adopted with a reason; a contradiction cannot be deferred (docs/08, section 5);
+  `终点：出处`, or `无：理由`), and `终点矛盾` naming the design and code reviewers, with their answers to the three
+  cross-card questions (dependency direction, assumptions written in as fixed, whether later cards can build on it)
+  and each contradiction they found fixed and re-read, or not adopted with a reason; a contradiction cannot be
+  deferred (docs/08, section 5);
 - a review item is never set aside with "not in this card" alone: defer it to the card that takes it, or say why not;
 - no commit on the branch carries an AI attribution line or an AI author or committer.
 Writes nothing. Exits 1 with every problem listed.
@@ -32,6 +34,9 @@ NO_FINDINGS = re.compile(r"^无审查意见[（(]审查[：:]\s*\S[^）)]*[）)]
 TIER_AB = re.compile(r"^- \*\*重量档\*\*：[ \t]*[AB]", re.M)
 CONTRADICTIONS = re.compile(r"^- \*\*终点矛盾\*\*[（(]设计审查[：:]\s*([^；;）)]*?)\s*[；;]\s*代码审查[：:]\s*([^）)]*?)\s*[）)]"
                             r"：[ \t]*(.*)\n?((?:[ \t]+- .*\n?)*)", re.M)
+# What both reviews answer across cards: calls to modules a later card deletes, endpoint needs written in as fixed,
+# and whether the later cards can build on this one (docs/08, section 5, step 3).
+QUESTIONS = ("依赖方向", "写死的假设", "后续卡")
 NOT_HERE = re.compile(r"不在本卡")  # "out of this card's scope" names no card and gives no reason
 
 
@@ -118,12 +123,17 @@ def endpoint_problems(body: str, section: str, active: set[str]) -> list[str]:
                         "or `无：理由`")
     found = CONTRADICTIONS.search(section)
     if not found or not found.group(1) or not found.group(2):
-        return problems + ["an A- or B-tier card needs `终点矛盾（设计审查：谁；代码审查：谁）：` with one sub-item per "
-                           "contradiction, or 无 after the colon"]
-    value, items = found.group(3).strip(), sub_items(found.group(4))
-    if (value == "无") == bool(items) or (value and value != "无"):
-        return problems + ["终点矛盾 holds either 无 after the colon or one sub-item per contradiction, not both"]
-    return problems + [p for item in items for p in disposition_problems("终点矛盾", item, active, deferrable=False)]
+        return problems + ["an A- or B-tier card needs `终点矛盾（设计审查：谁；代码审查：谁）：`, then the three "
+                           "answers and one sub-item per contradiction"]
+    if found.group(3).strip():
+        problems.append("终点矛盾 has nothing after its colon: the answers and contradictions are sub-items")
+    items = sub_items(found.group(4))
+    answers = [item for item in items if item.startswith(QUESTIONS)]
+    for question in QUESTIONS:
+        if not any(re.match(rf"{question}[：:]\s*\S", answer) for answer in answers):
+            problems.append(f"终点矛盾 needs the reviewers' answer `{question}：<conclusion>`")
+    return problems + [p for item in items if item not in answers
+                       for p in disposition_problems("终点矛盾", item, active, deferrable=False)]
 
 
 def attributed(messages: list[str]) -> list[str]:
@@ -196,12 +206,15 @@ def self_test() -> None:
     assert record_problems(none, active) == [], record_problems(none, active)
     bad["no findings, no reviewer"] = none.replace("无审查意见（审查：主会话）", "无审查意见")
     endpoints = "- **重量档**：A\n- **已定终点**：\n  - 整脸多组织：09 M-4\n  - v1 退役：ADR-61\n"
-    found = ("- **终点矛盾**（设计审查：Astra；代码审查：Neon）：\n"
+    answers = ("  - 依赖方向：新模块不导入 T-55 要删的模块\n"
+               "  - 写死的假设：组织数、起始编号都按对象读，没有写死\n"
+               "  - 后续卡：T-47 直接读建造记录，T-54 加组织不改格式\n")
+    found = ("- **终点矛盾**（设计审查：Astra；代码审查：Neon）：\n" + answers +
              "  - 已修（复看：Astra）：建造记录改为按对象列表\n"
              "  - 不采纳：建造配置名叫 legacy-v1，它只是配置名，不导入 v1 模块\n")
     tier_a = GOOD.replace("## 验收", endpoints + "## 验收").replace("- **漏下来的问题**", found + "- **漏下来的问题**")
     assert record_problems(tier_a, active) == [], record_problems(tier_a, active)
-    clean = tier_a.replace(found, "- **终点矛盾**（设计审查：Astra；代码审查：Neon）：无\n")
+    clean = tier_a.replace(found, "- **终点矛盾**（设计审查：Astra；代码审查：Neon）：\n" + answers)
     assert record_problems(clean, active) == [], record_problems(clean, active)
     nothing_touched = tier_a.replace("- **已定终点**：\n  - 整脸多组织：09 M-4\n  - v1 退役：ADR-61\n",
                                      "- **已定终点**：无：只改文案\n")
@@ -217,8 +230,12 @@ def self_test() -> None:
         "no contradiction record": (tier_a.replace(found, ""), "终点矛盾"),
         "the code reviewer not named": (tier_a.replace("代码审查：Neon", "代码审查："), "终点矛盾"),
         "the design reviewer not named": (tier_a.replace("设计审查：Astra；", "设计审查：；"), "终点矛盾"),
-        "contradictions both 无 and listed": (tier_a.replace("Neon）：\n", "Neon）：无\n"), "not both"),
-        "neither 无 nor items": (clean.replace("Neon）：无", "Neon）："), "not both"),
+        "text after the contradiction field": (tier_a.replace("Neon）：\n", "Neon）：无\n"), "nothing after"),
+        "no answer on dependency direction": (clean.replace("  - 依赖方向：新模块不导入 T-55 要删的模块\n", ""),
+                                              "依赖方向"),
+        "the written-in answer left blank": (clean.replace("组织数、起始编号都按对象读，没有写死", ""), "写死的假设"),
+        "no answer on later cards": (clean.replace("  - 后续卡：T-47 直接读建造记录，T-54 加组织不改格式\n", ""), "后续卡"),
+        "a stray line among the answers": (clean.replace(answers, answers + "  - 看过了\n"), "without 已修"),
         "a contradiction deferred": (tier_a.replace("已修（复看：Astra）", "推迟（T-47）"), "never deferred"),
         "a contradiction fixed, not re-read": (tier_a.replace("已修（复看：Astra）", "已修"), "re-read"),
         "a contradiction set aside as out of scope": (tier_a.replace(
