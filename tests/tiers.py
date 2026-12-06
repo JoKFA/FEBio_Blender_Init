@@ -75,7 +75,9 @@ HEAVY = {
     "tests/test_t45_real.py": (*T45, "data/lab_export/", "tools/local_paths.py", "tools/ziva_machine_export.py"),  # 43 s
     # The one add-on behaviour that guards against a silently wrong result: a cache is attached only to the mesh
     # it was made for (rows, rest coordinates, polygons, ids). In headless Blender.
-    "tests/test_c02_attach.py": ("blender_addon/", "src/asrp_core/export_playback.py"),
+    # It drives `asrp results inspect`, `results export-playback` and `scene inspect`, so it guards them too.
+    "tests/test_c02_attach.py": (*RESULTS_CLI, "blender_addon/", "src/asrp_core/export_playback.py",
+                                 "src/asrp_core/playback.py"),
 }
 
 # Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and

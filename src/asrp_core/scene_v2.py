@@ -115,17 +115,24 @@ class Scene:
                         source=list(refs), handling=[handling])
 
     def weights(self, surface, ref, status, default=None, pairs=(), *, legacy=False):
+        """A table that exists (`present`, or `empty_sparse` with no rows listed) is stored dense: rows it does not
+        list take `default`. That is the sparse rule of the source (tools/ziva_machine_export.py `weight_maps`; a v1
+        attachment lists only its nonzero rows and passes default 0.0)."""
         dense, defaulted, positive, gradient = None, 0, 0, False
         handling = [status]
-        if status == "present":
+        if status in ("present", "empty_sparse"):
             dense = [default] * surface["vertex_count"]
             for index, weight in pairs:
                 dense[index] = weight
             defaulted = len(dense) - len(pairs)
             positive = sum(w > 0 for w in dense)
             gradient = any(0 < w < 1 for w in dense)
-            handling = (["legacy_exact"] if legacy else []) + (["filled_default"] if defaulted else [])
-            handling = handling or ["copied"]
+            codes = {"legacy_exact"} if legacy else set()
+            if defaulted:
+                codes.add("filled_default")
+            if status == "empty_sparse":
+                codes.add("empty_sparse")
+            handling = [code for code in HANDLING if code in codes] or ["copied"]
         order = [i for i, _ in pairs] if legacy else None
         fingerprint = surface["reference_sha256"]
         blob = None if dense is None else self.blob(WEIGHTS, dict(
@@ -250,7 +257,7 @@ VALUE_CHECKS = {
 }
 
 
-def _fields(fields, table, at, required=()):
+def _fields(fields, table, at, required=(), admit=True):
     _keys(fields, at, required, FIELD_NAMES[table].split())
     for key, value in fields.items():
         path = at + pointer(key)
@@ -259,7 +266,7 @@ def _fields(fields, table, at, required=()):
                   or key in ("mode", "correspondence", "maintain_offset", "damping", "envelope")
                   and "not_applicable" in value["handling"]
                   or key == "envelope" and "unreadable" in value["handling"]))
-        require(absent or VALUE_CHECKS[key](value["value"]), path + "/value")
+        require(not admit or absent or VALUE_CHECKS[key](value["value"]), path + "/value")
 
 
 def descriptors(manifest):
@@ -289,8 +296,9 @@ def _link(value, rows, at, *, nullable=False):
 
 
 def _source_key(table, row, capture):
-    # Material parameters already point to their original declaration or node.
-    refs = (row["fields"]["E_mpa"] if table == "materials" else row)["source"]
+    # Material and driver parameters already point to their original declaration or node.
+    refs = (row["fields"]["E_mpa"] if table == "materials" else
+            row["absent_means_rest"] if table == "drivers" else row)["source"]
     ref = refs[-1] if table == "surfaces" else refs[0]
     parts = (ref.get("pointer") or "").split("/")[1:]
     if not capture:
@@ -304,7 +312,10 @@ def _source_key(table, row, capture):
     return None
 
 
-def validate(manifest):
+def validate(manifest, *, admit=True):
+    """Check a manifest. `admit=False` is the read of a published revision (ADR-56): the record's own structure,
+    links, source keys, blob descriptors and the handling reasons its view shows. The parameter value ranges run
+    only when a revision is created, so a later, stricter range never makes an old revision unreadable."""
     at = "scene.json#"
     _keys(manifest, at, (*KINDS, "format_version", "origin", "coordinates", "source_to_id",
                          "display_binding", "solver", "simplifications", "warnings"))
@@ -317,10 +328,11 @@ def validate(manifest):
         require(coord[key] == value, at + "/coordinates/" + key)
     for key in scales:
         _shape(coord[key], PARAM, at + "/coordinates/" + key)
-        require(number(coord[key]["value"]) and coord[key]["value"] > 0, at + "/coordinates/" + key + "/value")
+        require(not admit or number(coord[key]["value"]) and coord[key]["value"] > 0,
+                at + "/coordinates/" + key + "/value")
     if "axes_from_source" in coord:
         require(isinstance(coord["axes_from_source"], str), at + "/coordinates/axes_from_source")
-    _fields(manifest["solver"], "solver", at + "/solver")
+    _fields(manifest["solver"], "solver", at + "/solver", admit=admit)
     if capture:
         _keys(manifest["solver"], at + "/solver", (), ("fps", "substeps_per_frame", "damping"))
     for key in ("simplifications", "warnings"):
@@ -345,7 +357,7 @@ def validate(manifest):
 
     for i, row in enumerate(manifest["materials"]):
         _fields(row["fields"], "materials", at + pointer("materials", i, "fields"),
-                ("model", "E_mpa", "nu", "density_t_per_mm3"))
+                ("model", "E_mpa", "nu", "density_t_per_mm3"), admit)
 
     ids = manifest["source_to_id"]
     require(isinstance(ids, dict), at + "/source_to_id")
@@ -355,14 +367,14 @@ def validate(manifest):
         loc = at + "/source_to_id" + pointer(key)
         require(bool(name) and isinstance(identity, str) and identity in all_ids and identity not in seen, loc)
         actual_kind, table, row = all_ids[identity]
-        require(actual_kind == kind and (table == "drivers" or _source_key(table, row, capture) == name), loc)
+        require(actual_kind == kind and _source_key(table, row, capture) == name, loc)
         seen.add(identity)
     require(seen == set(all_ids), at + "/source_to_id", "Source keys must identify every entity once")
 
     objects, surfaces, materials, drivers = (tables[k] for k in ("objects", "surfaces", "materials", "drivers"))
     for i, row in enumerate(manifest["objects"]):
         path = at + pointer("objects", i)
-        _fields(row["fields"], "objects", path + "/fields")
+        _fields(row["fields"], "objects", path + "/fields", admit=admit)
         surface = _link(row["surface_id"], surfaces, path + "/surface_id", nullable=row["role"] == "anchor")
         require((surface is None if row["role"] == "anchor" else surface["object_id"] == row["id"]),
                 path + "/surface_id")
@@ -384,7 +396,7 @@ def validate(manifest):
         path = at + pointer("attachments", i)
         stiffness = "K_n_per_mm3" if capture else "stiffness_n_per_mm"
         _fields(row["fields"], "attachments", path + "/fields",
-                ("kind", "mode", "correspondence", "maintain_offset", "damping", "envelope", stiffness))
+                ("kind", "mode", "correspondence", "maintain_offset", "damping", "envelope", stiffness), admit)
         for field in ("mode", "correspondence", "maintain_offset"):
             param = row["fields"][field]
             reason = blocking_reason(field, param["value"])
@@ -392,7 +404,7 @@ def validate(manifest):
                 require(reason in param["handling"], path + pointer("fields", field, "handling"))
                 require(reason in row["handling"], path + "/handling")
         require(len(row["fields"]) == 7, path + "/fields/" + ("stiffness_n_per_mm" if capture else "K_n_per_mm3"))
-        if row["fields"]["kind"]["value"] == "spring":
+        if admit and row["fields"]["kind"]["value"] == "spring":
             require(_positive(row["fields"][stiffness]["value"]), path + pointer("fields", stiffness, "value"))
         surface = _link(row["source_surface_id"], surfaces, path + "/source_surface_id")
         target = _link(row["target_object_id"], objects, path + "/target_object_id")
@@ -407,9 +419,10 @@ def validate(manifest):
         require(number(default) and 0 <= default <= 1 if status in ("present", "empty_sparse") else default is None,
                 path + "/default")
         listed, filled, positive = (weights[k] for k in ("listed_count", "defaulted_count", "positive_count"))
-        if status == "present":
+        if status in ("present", "empty_sparse"):
             _blob(weights["blob"], WEIGHTS, path + "/blob")
-            require(listed > 0 and listed + filled == surface["vertex_count"], path + "/listed_count")
+            require((listed > 0) == (status == "present") and listed + filled == surface["vertex_count"],
+                    path + "/listed_count")
             require(positive <= surface["vertex_count"], path + "/positive_count")
         else:
             require(weights["blob"] is None, path + "/blob")
@@ -418,17 +431,17 @@ def validate(manifest):
         _link(row["object_id"], objects, at + pointer("fibers", i, "object_id"), nullable=True)
     for i, row in enumerate(manifest["drivers"]):
         path = at + pointer("drivers", i)
-        require(_bool(row["absent_means_rest"]["value"]), path + "/absent_means_rest/value")
+        require(not admit or _bool(row["absent_means_rest"]["value"]), path + "/absent_means_rest/value")
         if row["hinge"] is not None:
             _shape(row["hinge"], dict(pivot_mm=PARAM, axis=PARAM), path + "/hinge")
             for field in ("pivot_mm", "axis"):
-                require(_vec3(row["hinge"][field]["value"]), path + pointer("hinge", field, "value"))
+                require(not admit or _vec3(row["hinge"][field]["value"]), path + pointer("hinge", field, "value"))
         if row["blend"] is not None:
             _shape(row["blend"], dict(of=None, relative_to=None, factor=PARAM), path + "/blend")
             _link(row["blend"]["of"], drivers, path + "/blend/of")
             _link(row["blend"]["relative_to"], drivers, path + "/blend/relative_to", nullable=True)
             factor = row["blend"]["factor"]["value"]
-            require(number(factor) and 0 <= factor <= 1, path + "/blend/factor/value")
+            require(not admit or number(factor) and 0 <= factor <= 1, path + "/blend/factor/value")
     binding = manifest["display_binding"]
     if binding is not None:
         path = at + "/display_binding"
@@ -439,7 +452,7 @@ def validate(manifest):
 
 
 def verified_blobs(root, manifest):
-    validate(manifest)
+    validate(manifest, admit=False)
     return _verified_blobs(root, descriptors(manifest))
 
 
@@ -486,6 +499,7 @@ def view(manifest, store_id, revision):
                 counts=dict(counts, attachments=len(edges), gradient_attachments=sum(e["gradient"] for e in edges),
                             fibers=len(manifest["fibers"])),
                 objects=[project(row, OBJECT_KEYS) for row in manifest["objects"]],
+                materials=[dict(id=row["id"], model=row["fields"]["model"]["value"]) for row in manifest["materials"]],
                 surfaces=[project(row, SURFACE_KEYS) for row in manifest["surfaces"]], attachments=edges,
                 fibers=manifest["fibers"], drivers=[project(row, "id display_name") for row in manifest["drivers"]],
                 warnings=manifest["warnings"])

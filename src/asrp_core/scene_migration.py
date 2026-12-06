@@ -125,6 +125,7 @@ def adopt(root):
                                       v2.project(hinge, "pivot_mm axis"), *parts, "hinge"),
                                   absent_means_rest=_param(row.get("absent_means_rest", False),
                                                            *parts, "absent_means_rest"))
+        drivers[name]["absent_means_rest"]["source"][0]["name"] = name  # its source key, checked by v2 validation
     for i, row in enumerate(tree["drivers"]):
         blend = row.get("blend")
         if blend is not None:

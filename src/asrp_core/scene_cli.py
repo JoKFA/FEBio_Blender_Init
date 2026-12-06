@@ -131,7 +131,8 @@ def _publish_import(args, adopt, action):
             raise RevisionError("invalid", "Store must be outside its source directory", "--store")
         if args.expect_store_id is not None:
             revision_store.open_store(root, args.expect_store_id)
-        result = revision_store.publish(root, adopt(source), action=action, expected_store_id=args.expect_store_id)
+        result = revision_store.publish(root, adopt(source), action=action, expected_store_id=args.expect_store_id,
+                                        source_hint=str(source))
     except RevisionError as exc:
         return error_exit(exc)
     except OSError as exc:

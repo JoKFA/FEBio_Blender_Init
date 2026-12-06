@@ -167,7 +167,8 @@ def _edit_v2(root, revision, manifest, ops, note, expected_store_id):
             raise _invalid("V2 accepts only rename", f"patch.ops[{index}].op")
     for _, identity, label in _validated(ops, entities, {}):
         entities[identity]["display_name"] = label
-    child = SimpleNamespace(manifest=manifest, blobs=payloads.items, warnings=manifest["warnings"])
+    scene_v2.validate(manifest)  # a new revision passes today's import-time checks (ADR-56)
+    child =SimpleNamespace(manifest=manifest, blobs=payloads.items, warnings=manifest["warnings"])
     result = revision_store.publish(root, child, action="edit", expected_store_id=expected_store_id,
                                     parent_revision=revision, note=note)
     return dict(result, parent_revision=revision)
