@@ -1,0 +1,675 @@
+\section{引言}\label{sec:intro}
+
+基于物理的面部仿真能让嘴唇和脸颊在骨骼带动、重力和惯性下自然地变形，这是纯几何的动画方法难以做到的。在研究里，这类仿真常常被当作一层''物理后端''：上层的算法决定要做什么表情，下层的求解器算出软组织实际会怎么动。
+
+合作实验室的控制器给出下颌运动和嘴唇周围 300 个控制点（landmark）的位置
+{[}TODO: 实验室论文{]}。Maya 中的 Ziva 先计算软组织变形，再由 Maya
+按蒙皮权重叠加控制点位移。2024 年 4 月，Unity 宣布停止主动销售和支持
+Ziva 系列产品，仅向符合条件的有效订阅提供五年期许可转换选项
+\citep{unity2024ziva}；这一变化使既有物理计算流程面临许可到期后无求解器可用的长期维护风险。此外，Ziva
+是闭源商业插件，其内部求解细节无法透明审查，也难完整写入论文的方法部分。
+
+我们的目标是在保留实验室控制器和运动文件的前提下，验证单嘴唇场景的开源替代流程。原型用开源生物力学有限元软件
+FEBio \citep{maas2012febio, maas2017febio} 计算软组织变形，用开源的
+Blender 提供操作界面与回放，并由独立核心程序 \texttt{asrp\_core}（ASRP
+核心程序）连接两者。
+
+本文的贡献是：
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \textbf{可运行的单嘴唇开源原型}：不修改实验室控制器和运动文件，在
+  Blender
+  中完成打开资产、选择运动和运行三步后，可在同一组物体上播放结果（第
+  \ref{sec:design}、\ref{sec:implementation} 节）；
+\item
+  \textbf{基于误差隔离的分层验证方法}：针对替换求解器后难以对毫米差硬设合格线的问题，先通过第一层核对将运动转换、控制点蒙皮和训练接口的误差控制在各自容差内，从而把差异隔离到物理层；再报告五项合理性检查，并以
+  Ziva 为定量参照（第 \ref{sec:results} 节）；
+\item
+  \textbf{网格连通性与上唇响应的对比}：在同一``中性到
+  AA''运动下量化嘴缝分开的细网格与嘴缝相连的粗格子下的上唇位移，并与
+  Ziva 的同一测点对照（第 \ref{sec:discussion} 节）；
+\item
+  \textbf{训练线和回放线的分离}：控制器训练时用的嘴唇形状不跑物理，回放时才逐帧计算物理，两者差别很大；我们给出了不经过
+  Maya 的训练接口；
+\item
+  \textbf{可复现的工程做法}，以及替换过程中踩过的坑；
+\item
+  \textbf{停售软件参照数据的获取}：在许可有效期内一次上机，不修改实验室文件，取回
+  Ziva
+  的全部求解设置、两套嘴唇逐帧参照结果和实验室的运动文件，并逐顶点回读核对；没有这一步，交叉验证无从谈起（第
+  \ref{sec:implementation} 节）；
+\item
+  \textbf{向整脸扩展的能力验证}：在不含实验室数据的合成模型上，逐项并组合验证
+  FEBio 能承担整脸所需的组织粘连、皮肤壳、肌纤维和存档续算（第
+  \ref{sec:discussion} 节）。
+\end{enumerate}
+
+第 \ref{sec:background} 节介绍 Ziva 和实验室的用法以及相关工作；第
+\ref{sec:design} 节讲系统设计；第 \ref{sec:implementation} 节讲实现；第
+\ref{sec:results} 节报告交叉验证的结果；第 \ref{sec:discussion}
+节讨论实测中的发现和局限；第 \ref{sec:conclusion} 节总结。
+
+\section{背景和相关工作}\label{sec:background}
+
+\subsection{Ziva
+和实验室的用法}\label{ziva-ux548cux5b9eux9a8cux5ba4ux7684ux7528ux6cd5}
+
+Ziva VFX 是实验室在 Maya
+中使用的闭源有限元软组织仿真插件，其内部求解细节无法公开查验。它在该工作流中承担骨骼驱动下的软组织变形计算，后续控制点蒙皮由
+Maya 完成。
+
+实验室的场景里，Ziva 的物理层有 41 块软组织、43 个材料、140 个粘连、10
+块骨头、18 个肌肉纤维、2 层皮肤和 1
+个嵌入器，在时间轴上逐帧推进。实验室的控制器在每一步给出下颌的转动和 300
+个控制点的位置；Ziva 算出物理以后，Maya
+再按蒙皮权重把控制点的位移叠加到嘴唇上，得到最终的形状。
+
+替代品要满足四个要求：实验室的控制器和运动文件不用改；在实验室原本的用法下替代
+Ziva 的物理层；开源，结果可以复现；能在不装 Maya 的电脑上运行。
+
+\subsection{相关工作}\label{ux76f8ux5173ux5de5ux4f5c}
+
+\textbf{基于解剖的面部仿真。}
+用肌肉和软组织的物理模型驱动面部动画，有很长的研究历史
+\citep{lee1995realistic}。Sifakis
+等从稀疏的动作捕捉标记点反求面部肌肉的激活
+\citep{sifakis2005automatic}；Teran
+等提出了稳健的准静态有限元方法用于肉体仿真
+\citep{teran2005robust}。之后的工作自动生成可仿真的解剖面部模型
+\citep{cong2015fully}，把物理面部模型用于建模和动画
+\citep{ichim2017phace}，或用解剖肌肉做高质量的面部捕捉
+\citep{bao2019high}；近年的工作结合了学习方法，比如由表情和风格驱动的隐式物理面部模型
+\citep{yang2023implicit}、用深度网络对三维仿真做超分辨率
+\citep{park2024near}。生产环境里的软组织仿真做法可参考
+\citep{kim2020dynamic}。这些工作关注的是如何建模和驱动面部；本文关注的是另一件事：一个已经依赖某个商业求解器的研究流程，怎样换掉这个求解器而不改上层。
+
+\textbf{生物力学有限元平台。} FEBio 是专为生物力学开发的开源有限元软件
+\citep{maas2012febio, maas2017febio}。ArtiSynth
+把多体动力学和有限元结合起来，用于交互式的生物力学建模
+\citep{lloyd2012artisynth}，并被用于下颌、舌和舌骨的耦合仿真
+\citep{stavness2011coupled}；SOFA 是面向交互式物理仿真的多模型框架
+\citep{faure2012sofa}；Vega 是一个开源的非线性有限元变形体仿真库
+\citep{sin2013vega}。面部的三维有限元模型也有专门的研究
+\citep{barbarino2009development}。我们选择
+FEBio，是因为它专为生物力学开发、开源、有已发表的验证，而且输入输出都是文件，适合作为独立运行的后端。
+
+\textbf{四面体网格和嵌入。} 有限元需要体积网格。TetGen 生成高质量的
+Delaunay 四面体网格，但要求输入表面干净 \citep{si2015tetgen}；TetWild 和
+fTetWild 能处理有缺陷的输入
+\citep{hu2018tetwild, hu2020ftetwild}。规则格子的做法见
+\citep{molino2003crystalline, labelle2007isosurface}，立方体切成四面体的方法见
+\citep{kuhn1960some}。把精细的显示网格嵌在较粗的仿真网格里是常见的做法，Nesme
+等指出，粗的嵌入网格会把靠得很近、但力学上分开的部分连在一起
+\citep{nesme2009preserving}，这和我们在第 \ref{sec:discussion}
+节看到的现象直接相关。
+
+\textbf{蒙皮控制层。} 线性蒙皮 \citep{magnenat1988joint} 和姿态空间变形
+\citep{lewis2000pose} 是角色动画里常用的控制层，混合形状的做法见综述
+\citep{lewis2014practice}。实验室的控制点层就是一种线性蒙皮。
+
+\textbf{验证和报告规范。} 计算生物力学区分实现核查和模型验证
+\citep{anderson2007verification, henninger2010validation, asme2018vv40}。本文按有限元报告建议记录网格、材料、约束、求解设置与比较指标
+\citep{erdemir2012considerations}。Park
+等在相同骨骼和肌肉驱动下构造不同分辨率仿真的对应帧
+\citep{park2024near}。本文用同一运动输入对齐两套流程，分别比较物理层和最终形状。
+
+\section{系统设计}\label{sec:design}
+
+本节介绍已经交付的原型机的系统设计。
+
+\subsection{三层结构和设计原则}\label{ux4e09ux5c42ux7ed3ux6784ux548cux8bbeux8ba1ux539fux5219}
+
+系统分三层：最上层是 Blender
+插件，只管界面，负责打开资产、选择运动、启动运行、回放结果和与 Ziva
+并排对比；中间是我们写的核心程序，是一个独立运行的命令行程序，负责资产导入、场景描述、四面体网格、生成
+FEBio 输入、读回结果、控制点层、回放包、对比报告和溯源记录；最下层是
+FEBio，我们不改它的代码。层与层之间只传文件：插件调用核心程序时传的是文件夹路径，核心程序交给
+FEBio 的是输入文件，FEBio 交回的是日志和结果。
+
+设计遵守三条原则：
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \textbf{Blender
+  只管界面}：插件里不写任何计算，插件崩溃或以后换界面，计算部分都不受影响；
+\item
+  \textbf{核心程序不依赖
+  Blender}：它可以单独在命令行里运行，以后实验室的控制器也能直接调用它；
+\item
+  \textbf{模块之间只通过文件交换数据}：每一步的输入和输出都能单独打开检查，出了问题能定位到具体哪一步。
+\end{enumerate}
+
+\begin{figure*}[t]
+\centering
+\Description{原型的 12
+步流程及运行时数据流。ASRP 接收实验室的场景和运动文件，生成 FEBio
+输入，读回物理结果并叠加控制点位移，再将回放包交给
+Blender。}
+\includegraphics[width=\linewidth,height=.51\textheight,keepaspectratio]{figures/fig2_pipeline.png}
+\caption{原型的 12 步流程及运行时数据流。ASRP
+接收实验室的场景和运动文件，生成 FEBio
+输入，读回物理结果并叠加控制点位移，再将回放包交给
+Blender。}\label{fig:pipeline}
+\end{figure*}
+
+\subsection{和实验室代码的分界}\label{ux548cux5b9eux9a8cux5ba4ux4ee3ux7801ux7684ux5206ux754c}
+
+我们只顶替两样软件：Ziva（物理）和
+Maya（摆关节、蒙皮、读网格、播放）。控制器、控制点和权重、目标姿态、运动文件都属于实验室，保持不变。
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+事情
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+原来由谁做
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+替换以后由谁做
+\end{minipage} \\
+\midrule\noalign{}
+
+决定下颌转多少、每个控制点走到哪 & 实验室的控制器 & 实验室，不变 \\
+物理：重力沉降、下颌带动嘴唇、粘连、惯性 & Ziva & FEBio
+加我们的物理段 \\
+按权重把控制点的位移加到嘴唇上 & Maya & 我们的控制点层 \\
+把嘴唇形状交给控制器训练 & Maya & 我们的训练接口 \\
+打开场景、播放 & Maya & Blender 插件 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{两段计算}\label{ux4e24ux6bb5ux8ba1ux7b97}
+
+最终的嘴唇形状由两段叠加而成：\textbf{物理段}由 FEBio
+计算下颌带动、重力、惯性和粘连；\textbf{控制点段}把 300
+个控制点的位移按蒙皮权重叠加到物理结果上，是纯几何计算。先物理、后蒙皮的顺序来自实验室的场景和源码，并在
+Ziva 里实测过：Ziva 的蒙皮前形状加上''权重乘以控制点平移''，还原出 Ziva
+的蒙皮后形状，47 帧、10,240 个顶点里的最大误差是 0.000016
+mm。分成两段以后，和 Ziva 比较时差别出在哪一段一眼就能看出来，这是第
+\ref{sec:results} 节交叉验证的基础。
+
+\subsection{物理后端接口和对接接口}\label{ux7269ux7406ux540eux7aefux63a5ux53e3ux548cux5bf9ux63a5ux63a5ux53e3}
+
+物理计算被抽象成''准备、运行、交结果''三件事。FEBio 是第一个实现；Ziva
+不在我们的软件里运行，它在实验室机器上导出的结果按同样的''交结果''格式读入，作为参照后端。以后如果要换求解器，只需要重写这一层。
+
+和实验室的代码有两个对接接口：
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+接口
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+实验室给什么
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+我们交回什么
+\end{minipage} \\
+\midrule\noalign{}
+
+回放：一整段运动 & 控制器算好的运动文件 &
+一个运行文件夹：只有物理的形状、最终形状、回放包、五项检查的结果 \\
+训练：每一步一问 & 下颌的转动和 300 个控制点的位置 &
+嘴唇全部顶点的位置（静止形状加控制点层，不跑物理） \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{运行文件夹和出错处理}\label{ux8fd0ux884cux6587ux4ef6ux5939ux548cux51faux9519ux5904ux7406}
+
+每次运行在独立目录内保存输入、生成的模型、日志和溯源记录。求解和后处理均成功后才交付回放包。求解失败、后处理失败或取消时保留诊断信息。界面在新运行开始时隐藏旧结果。
+
+\section{实现}\label{sec:implementation}
+
+\subsection{资产导入和坐标换算}\label{ux8d44ux4ea7ux5bfcux5165ux548cux5750ux6807ux6362ux7b97}
+
+导入时按每场景单位 0.962 mm 换算，并以
+\texttt{(x,\ y,\ z)\ →\ (x,\ −z,\ y)} 将 Y 轴朝上转换为 Z
+轴朝上。系统内部统一使用 mm--N--MPa--s。写入 FEBio
+时将几何长度乘以物理尺度系数 0.67，对应颅骨宽度由 216.6 mm 缩至约 145
+mm。求解后将位移除以该系数恢复到几何尺度。材料、重力和已换算至 N/mm
+的弹簧刚度保持物理值。将按单位面积给出的粘连参数换算成弹簧刚度时，使用缩放后的物理面积。Ziva
+的求解尺度仍待校准，重力下垂差异的成因尚未确定。
+
+\subsection{四面体网格和嵌入}\label{ux56dbux9762ux4f53ux7f51ux683cux548cux5d4cux5165}
+
+实验室给的嘴唇只有一层表面（10,240 个顶点、20,480
+个三角形），有限元需要体积网格；而且这层表面有 266
+个三角形自己穿过自己，大部分在两侧嘴角的内侧，TetGen
+\citep{si2015tetgen}
+遇到时直接拒绝生成。我们准备了两种四面体网格，并存可选：
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{细网格}：用 fTetWild \citep{hu2020ftetwild} 生成，约 26,700
+  个四面体，贴合表面，上下唇沿嘴缝分开，可以各自运动（只在两侧嘴角尽头，实验室表面的上下两片贴得比单元还近，被连成一体，见第
+  \ref{sec:results} 节）；
+\item
+  \textbf{粗格子}：把空间切成轴对齐的立方格子，每格切成 6 个四面体
+  \citep{kuhn1960some}，格边取 Ziva 自己的四面体尺寸换算成的 25.368
+  mm，共 126 个四面体。上下唇在格子里连成一块，实测计算速度快于细网格。
+\end{itemize}
+
+fTetWild
+同样的输入每次结果不同，所以两种网格都只显式生成一次、提交进仓库、读取时校验哈希，运行时从不重新生成。实验室精细的嘴唇表面不直接参与计算，而是按重心坐标嵌在四面体网格里，跟着四面体一起动。
+
+\subsection{粘连}\label{ux7c98ux8fde}
+
+Ziva 里嘴唇被粘在骨头和周围组织上，FEBio
+里没有同名的东西。我们用三种做法表达：硬绑定（被粘的点并入骨头的刚体）、弹簧、以及按比例跟随下颌的锚点。两种网格对应两套粘连配置：
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{细网格配置（命令行导入默认，\texttt{ours}）}：上唇（74
+  个顶点）硬绑在颅骨上，下唇（76 个顶点）用弹簧挂在下颌上，两侧嘴角（348
+  和 309 个顶点）用弹簧挂在锚点上，锚点相对头部的移动是下颌的一半；
+\item
+  \textbf{粗格子配置（Blender
+  面板默认，\texttt{ziva-soft}）}：粗格子里上下唇共用节点，硬粘连会把另一片嘴唇也一起固定住，所以四组粘连都用弹簧。弹簧刚度由
+  Ziva 的软约束刚度（0.1 N/mm³，由场景记录的 1×10⁸ N/m³
+  换算）乘以每组顶点的平均表面积、再乘以 k²
+  换算得到。在单嘴唇原型中采用组平均表面积作为一阶近似；多组织场景的逐点面积积分留待后续扩展。
+\end{itemize}
+
+\subsection{生成 FEBio 模型}\label{ux751fux6210-febio-ux6a21ux578b}
+
+生成器把场景描述和运动翻译成 FEBio
+的输入：骨头是刚体，按运动文件每帧给定变换；软组织用动力学分析，考虑惯性。替换过程中踩过几个坑：FEBio
+4.13
+的体载荷方向和手册公式相反，写入重力时要反号，并用''组织应当顺重力下沉''的检查守住；FEBio
+会读取每台电脑上的个人配置文件，所以一律关闭；FEBio
+这类程序可能打不开含中文的路径，所以求解器看到的路径只用 ASCII 字符。
+
+\subsection{运动转换和控制点层}\label{ux8fd0ux52a8ux8f6cux6362ux548cux63a7ux5236ux70b9ux5c42}
+
+实验室的运动文件是 Python 的 pickle
+文件，普通的读法会执行文件里的代码。我们写了一个只接受基本容器和数组的安全读取器，把运动转换成我们自己的格式：下颌的每帧转动交给
+FEBio，控制点的每帧位移留给控制点层。控制点层不进
+FEBio，在物理结果算完以后按蒙皮权重叠加 \citep{magnenat1988joint}。
+
+\subsection{训练接口}\label{ux8badux7ec3ux63a5ux53e3}
+
+实验室训练控制器时，每一步只需要''给定下颌和控制点，嘴唇是什么形状''，中间不推进时间。我们提供了不经过
+Maya 的训练接口：输入下颌的转动和 300
+个控制点的位置，返回嘴唇全部顶点的位置，结果是静止形状加控制点层，不调用
+FEBio，同样的输入永远给出同样的输出。
+
+\subsection{参照数据的获取}\label{ux53c2ux7167ux6570ux636eux7684ux83b7ux53d6}
+
+Ziva 已停售，参照结果只能从仍能运行的 Ziva
+中取得，而许可总有到期的一天。我们在许可有效期内上机一次（Maya
+2023.3.1、Ziva 2.2.0-hotfix2），用一个单文件采集工具在 Maya
+中依次完成预检、静态数据抢救、试采和正式导出，全程不保存、不覆盖实验室文件。取回的内容包括：全部求解设置（43
+个材料、41 块组织的 StVK 本构、BackwardEuler 积分、140
+个软粘连）；``中性到
+AA''运动下全脸场景和只留嘴唇场景两套逐帧顶点，以及甩头运动；过渡表的 97
+个条目所对应的 84
+份运动文件，均可读取。逐帧结果按文件中实际存在的帧取用，并从 Alembic
+缓存逐顶点回读核对。带回的文件建立清单，由检查工具防止误提交进仓库；另用不依赖
+Maya 的读取器盘点 \texttt{.mb} 场景，与导出网格逐点核对。
+
+\subsection{Blender 插件}\label{blender-ux63d2ux4ef6}
+
+研究员在 Blender
+的面板上做三步：打开资产（颅骨、下颌、上下牙和嘴唇出现在视图里）、从列表里选一条运动、按运行。运算在后台进行，面板显示进度、可以取消；算完以后，结果直接播放在打开资产时的那几个物体上，嘴唇可以在''只有物理''和''最终形状''之间切换，也可以把
+Ziva 的嘴唇并排放进来，按每个顶点的差别上色。
+
+\begin{figure*}[t]
+\centering
+\Description{Blender
+面板走查。打开资产并选择运动后运行，图中显示中性到 AA 第 36
+帧的最终形状。内部素材，公开使用需确认授权。}
+\includegraphics[width=\linewidth,height=.51\textheight,keepaspectratio]{figures/walk_3_aa_result.png}
+\caption{Blender 面板走查。打开资产并选择运动后运行，图中显示中性到 AA
+第 36
+帧的最终形状。内部素材，公开使用需确认授权。}\label{fig:blender-panel}
+\end{figure*}
+
+\subsection{可复现}\label{ux53efux590dux73b0}
+
+运行目录保存输入、生成的 FEBio
+模型、日志和结果。溯源记录包含输入指纹、软件版本、参数和求解线程数。场景加载时校验已生成网格及其源表面哈希和单位换算因子。在同机、同输入的重复运行中，FEBio
+单线程回放文件逐位相同，默认四线程的逐点逐帧坐标差达到 1×10⁻⁹ mm
+的复现门限。跨机器复现有待验证 \citep{peng2011reproducible}。
+
+\section{验证和结果}\label{sec:results}
+
+\subsection{验证层次与判定依据}\label{ux9a8cux8bc1ux5c42ux6b21ux4e0eux5224ux5b9aux4f9dux636e}
+
+由于 FEBio 与 Ziva
+的四面体网格、本构模型、时间积分和求解尺度各不相同，直接把与 Ziva
+之间的毫米差硬定成合格线并没有力学依据。因此本文采取``先隔离误差、再定量参照''的三层验证方案：第一层通过严格容差与反例对照核查非物理环节，确保除物理层以外的模块不引入偏差；第二层运行自动合理性检查并并列报告表面质量指标；第三层再将与
+Ziva 的逐顶点距离作为定量参照提交实验室研究员评审。
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+验证层次
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+核对内容
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+结果
+\end{minipage} \\
+\midrule\noalign{}
+
+1 非物理环节验证 &
+分别核查运动转换、控制点蒙皮和训练接口，按各自的验收容差判定 &
+所测运动和蒙皮对照通过。训练接口复现 145 份存档，最大顶点位置差为
+0.000007 mm \\
+2 原型合理性检查 & 按工况报告五项检查的状态。翻转面和短边与 Ziva
+并列报告 &
+粗格子配置（面板默认）通过四项，硬粘连检查不适用；细网格配置通过四项，四面体检查不通过（嘴角体积比越界）。表面质量指标仅作参照 \\
+3 研究用途评审 &
+由实验室研究员结合原型运行和定量对比结果评估其是否适用于后续研究 &
+尚待开展 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\Description{基于误差隔离的三层验证方案。第一层核对将运动驱动与蒙皮差异隔离到物理层；第二层确认物理合理性；与
+Ziva
+的逐顶点距离作为定量参照，实验室研究员评审尚待开展。}
+\includegraphics[width=\linewidth,height=.51\textheight,keepaspectratio]{figures/fig4_validation.png}
+\caption{基于误差隔离的三层验证方案。第一层核对将运动驱动与蒙皮差异隔离到物理层；第二层确认物理合理性；与
+Ziva
+的逐顶点距离作为定量参照，实验室研究员评审尚待开展。}\label{fig:validation}
+\end{figure*}
+
+\subsection{第一层：非物理环节验证}\label{ux7b2cux4e00ux5c42ux975eux7269ux7406ux73afux8282ux9a8cux8bc1}
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{运动转换}：交给 FEBio 的下颌转角逐帧和 Ziva 记录的
+  \texttt{jaw01} 一致，实测最大转角差为 6.5×10⁻¹⁴°（远低于 0.01°
+  验收容差）；
+\item
+  \textbf{控制点层}：Ziva
+  的蒙皮前形状加上''权重乘以我们转换出的位移''，等于 Ziva
+  的蒙皮后形状，实测最大顶点差为 0.000016 mm（低于 0.01 mm
+  验收容差），Ziva 的两次运行（整张脸、只留嘴唇）都通过；
+\item
+  \textbf{训练接口}：复现实验室存下的 145 份训练结果，最坏的差别是
+  0.000007 mm（低于 0.0001 mm 验收容差）；
+\item
+  \textbf{反例对照}：三项非物理核对均配有故意致错的反例对照（如控制点列错开一位、运动错开一帧、保持段回到中性、枢轴偏移或改用沉降形状作底），对应检查均可稳定检出。
+\end{itemize}
+
+这一层通过后，所测非物理环节引入的误差已被控制在 10⁻⁵ mm
+量级以内，后续与 Ziva
+之间毫米级的形状差异可归入被替换的物理层，包括网格、材料、粘连、求解设置，以及建模范围（Ziva
+全脸参照中嘴唇周围还有 40 块组织，原型只有嘴唇一块）。
+
+\subsection{第二层：原型合理性检查}\label{ux7b2cux4e8cux5c42ux539fux578bux5408ux7406ux6027ux68c0ux67e5}
+
+五项合理性检查是：整段运动算完了没有、硬粘住的地方是否跟着骨头走、弹簧锚是否跟着刚体走、重力是否往下拉、四面体是否有效（全程不翻转，且每个四面体每帧的体积在静止体积的
+0.5 到 2 倍之间）。另外我们报告显示表面的翻转面和过短的边，并和 Ziva
+自己的数并排：Ziva 的物理层没有翻转面，最终形状最多有 4
+个翻转面，所以翻转面只作参照，不当作通过线。
+
+细网格不通过四面体检查。在``中性到 AA''运动中，最大体积比为 3.987（第 37
+帧）；在 12° 张嘴运动中为 5.017。粗格子的体积比在 0.880 到 1.716
+之间，通过。定位结果是：实验室嘴唇表面在两侧嘴角处上下两片紧贴，中间的缝比四面体还薄，细网格把它连成了一体；张嘴时上下唇之间的位移差集中在开口尽头的
+7 个极小的四面体上（全部 26,721 个中的 7 个），把它们拉长到体积近 4
+倍。检查的范围本身没有放宽：体积变成 4
+倍的单元不可信，理应报出。这几个单元对表面形状和与 Ziva
+对比数字的影响尚未量化。
+
+\subsection{与 Ziva
+的定量对比}\label{ux4e0e-ziva-ux7684ux5b9aux91cfux5bf9ux6bd4}
+
+``中性到 AA''以 30 帧/秒采样，共 47 帧。第 0--14 帧用于重力沉降，第
+15--36 帧施加运动，第 37--46 帧保持驱动不变。下颌在第 36 帧转至
+−5.16°。对每帧的 10,240 个对应嘴唇顶点计算欧氏距离，报告平均值、第 95
+百分位数（P95）和最大值。全脸运行是主要参照，仅嘴唇运行用于观察参照场景变化对比较的影响。
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2143}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2143}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2857}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2857}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+原型网格
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Ziva 参照场景
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedleft
+第 36 帧 平均 / P95 / 最大（mm）
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedleft
+第 46 帧 平均 / P95 / 最大（mm）
+\end{minipage} \\
+\midrule\noalign{}
+
+粗格子 & 全脸 & 1.88 / 3.60 / 5.12 & 1.88 / 3.60 / 5.09 \\
+粗格子 & 仅嘴唇 & 2.14 / 3.75 / 4.44 & 2.15 / 3.75 / 4.43 \\
+细网格 & 全脸 & 2.21 / 4.91 / 7.64 & 2.21 / 4.91 / 7.63 \\
+细网格 & 仅嘴唇 & 2.32 / 4.32 / 7.10 & 2.33 / 4.33 / 7.11 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+表中为物理层距离。最终形状的三项统计量在所示精度下相同，这两个帧次的统计量变化最大为
+0.000003
+mm。两套结果叠加了相同的控制点位移。逐帧数据来自原型结果页所列的四份归档对比报告。
+
+\begin{figure*}[t]
+\centering
+\Description{中性到 AA 第 36
+帧物理层的正面对比。左至右为粗格子、细网格和 Ziva
+全脸场景导出的嘴唇。三个画面的骨骼均由原型按运动文件驱动。内部素材，公开使用需确认授权。}
+\includegraphics[width=\linewidth,height=.51\textheight,keepaspectratio]{figures/prototype_aa36_front_physics.png}
+\caption{中性到 AA 第 36 帧物理层的正面对比。左至右为粗格子、细网格和
+Ziva
+全脸场景导出的嘴唇。三个画面的骨骼均由原型按运动文件驱动。内部素材，公开使用需确认授权。}\label{fig:aa-frame}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\Description{中性到 AA
+物理层的逐帧顶点距离（左：平均值 Mean；右：最大值 Max）。每帧以 10,240
+个对应嘴唇顶点计算；由于两侧叠加相同的控制点位移，最终形状曲线与物理层重合（差异不超过
+0.000006 mm）。虚线标记沉降段结束的第 14 帧和驱动段结束的第 36
+帧。}
+\includegraphics[width=\linewidth,height=.51\textheight,keepaspectratio]{figures/fig6_distances.png}
+\caption{中性到 AA 物理层的逐帧顶点距离（左：平均值 Mean；右：最大值
+Max）。每帧以 10,240
+个对应嘴唇顶点计算；由于两侧叠加相同的控制点位移，最终形状曲线与物理层重合（差异不超过
+0.000006 mm）。虚线标记沉降段结束的第 14 帧和驱动段结束的第 36
+帧。}\label{fig:aa-distances}
+\end{figure*}
+
+\textbf{表 1. 中性到 AA 对比中的求解设置}
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+设置
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+FEBio 原型
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Ziva 参照
+\end{minipage} \\
+\midrule\noalign{}
+
+杨氏模量、泊松比、密度 & 12 kPa、0.4、1060 kg/m³ & 相同记录值 \\
+输出帧率、名义子步 & 30 帧/秒、每帧 1 子步 & 相同记录值 \\
+本构 & neo-Hookean & StVK，抗压参数 20000 \\
+时间积分 & FEBio 瞬态动力学 & Backward Euler \\
+粘连 &
+按配置使用刚性绑定（\texttt{ours}）或显式弹簧（\texttt{ziva-soft}） &
+软约束刚度 0.1 N/mm³（由 1×10⁸ N/m³ 换算） \\
+求解尺度 & 几何长度乘以 0.67 & 使用 Ziva 内部尺度，物理换算待校准 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textbf{表 2. 非物理环节与原型运行的验证结果}
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+检查
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+验收条件
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+结果或反例
+\end{minipage} \\
+\midrule\noalign{}
+
+下颌驱动 & 逐帧转角差小于 0.01°，相对变换和枢轴对齐 & 通过（实测最大差
+6.5×10⁻¹⁴°）。符号反转、错帧、保持段回到中性和枢轴偏移均被检出 \\
+控制点蒙皮 & 逐帧最大顶点差小于 0.01 mm & 两个 Ziva 场景均通过，最大差
+0.000016 mm；错列（差 11.9 mm）与错帧（差 1.5 mm）反例被检出 \\
+训练接口 & 最大顶点差小于 0.0001 mm & 145 份均通过，最大差 0.000007
+mm；错列（≥ 74 mm）与沉降形状作底（1.22 / 5.39 mm）反例被检出 \\
+适用的合理性检查 &
+运动完成、硬粘连跟随、弹簧锚跟随、重力沉降、四面体有效 &
+粗格子四项通过（体积比
+0.880--1.716），硬粘连不适用；细网格四项通过，四面体有效不通过（最大体积比：中性到
+AA 3.987，张嘴 12° 5.017）；重力反号对照被重力沉降检查检出 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+检查和反例的详细判定记录见
+T-31、T-34
+和验证规范。
+
+\subsection{其他实验和速度}\label{ux5176ux4ed6ux5b9eux9a8cux548cux901fux5ea6}
+
+在 12° 张嘴测试中，第 32 帧相对第 14
+帧的上唇中部位移和开口增量，在粗格子中分别为 12.1 mm 和 9.3
+mm，在细网格中为 0.4 mm 和 27.0
+mm。该测试用于原型内部对照。甩头测试跑通了计算和回放，1 至 16
+子步的相邻加密档均未达到 5\% 的时间步收敛标准，因此本文仅报告管线演示。
+
+在重力段，第 14 帧相对第 0 帧的平均下垂分别为粗格子 0.059 mm、细网格
+0.122 mm、Ziva 全脸 0.293 mm 和 Ziva 仅嘴唇 1.777 mm。仅嘴唇的 Ziva
+结果在第 14 帧仍在下落。这些数据比较相同时刻的位移。
+
+\textbf{表 3. 归档的求解计时}
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{@{}lrlr@{}}
+\toprule\noalign{}
+配置 & 四面体数 / 计算点数 & 计时范围 & 耗时 \\
+\midrule\noalign{}
+
+FEBio 粗格子 & 126 / 56 & 47 帧 & 1.14 s，总计；约 0.025 s/帧 \\
+FEBio 细网格 & 26,721 / 6,747 & 47 帧 & 26.53 s，总计；约 0.577 s/帧 \\
+Ziva 全脸 & 待核实 & 实验室日志，每步 & 约 1.47--1.60 s \\
+Ziva 仅嘴唇 & 待核实 & 实验室日志，每步 & 约 0.0095 s \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+FEBio 在具有 16 个逻辑处理器的 Windows 11 开发机上使用 4
+个线程，测量时有并发负载。Ziva 日志来自实验室机器，Maya 配置为 16
+线程，求解器实际使用的线程数待核实。由于机器、模型范围和计时口径不同，这些记录仅供估计耗时量级。
+
+\section{讨论}\label{sec:discussion}
+
+\textbf{网格配置与上唇响应。} 在``中性到 AA''运动第 36 帧相对于第 14
+帧的物理层中，上唇中部位移在细网格基线（\texttt{ours}，上唇硬绑定）中为
+0.15 mm；将细网格同样改为全软弹簧（\texttt{ziva-soft}）后也仅为 0.22
+mm，而粗格子（\texttt{ziva-soft}）为 5.51 mm，Ziva 全脸参照为 4.80
+mm。在全软弹簧同一粘连规则下，粗格子的位移仍然更接近
+Ziva，由此排除了粘连软硬为主因。细网格沿嘴缝分开，粗格子在嘴缝处连接上下唇；在同分辨率（12.5
+mm）规则格子上的对比实验进一步显示，上下唇共用节点时上唇移动 5.29
+mm，沿嘴缝切开后则降至 0.82
+mm。嵌入式仿真已有研究报告粗网格可能连接力学上分离的相邻区域
+\citep{nesme2009preserving}。尽管 \texttt{0.22\ mm} 与 \texttt{5.51\ mm}
+的主对比同时改变了网格分辨率和构网方法，上述补充对照支持``嘴缝在计算网格中是否连通''是决定上唇是否被下颌带走的关键因素。
+
+\begin{figure*}[t]
+\centering
+\Description{中性到 AA 运动第 36
+帧相对于第 14
+帧的上唇中部位移对比，依次为细网格基线（硬绑定）、细网格软约束对照、粗格子（软约束）和
+Ziva 全脸参照。}
+\includegraphics[width=\linewidth,height=.51\textheight,keepaspectratio]{figures/fig7_upper_lip.png}
+\caption{中性到 AA 运动第 36 帧相对于第 14
+帧的上唇中部位移对比，依次为细网格基线（硬绑定）、细网格软约束对照、粗格子（软约束）和
+Ziva 全脸参照。}\label{fig:upper-lip}
+\end{figure*}
+
+\textbf{训练线和回放线是两条路。}
+控制器训练时用的嘴唇形状是静止形状加控制点层，不跑物理；回放时物理逐帧在算，下唇会被下颌带走。对于下唇接下颌的
+76 个顶点，实验室的目标姿态相对静止形状平均仅移动 1.24 mm，而在 Ziva
+全脸回放的最终形状中，这些顶点在第 36 帧相对第 0 帧平均移动了 12.79
+mm（我们的单嘴唇回放中下颌同样会带走下唇）。比较结果时必须区分使用的是训练线还是回放线。
+
+\textbf{向整脸扩展的可行性。}
+原型只有嘴唇一块组织，但整脸所需的能力已在不含实验室数据的合成模型上验证。四项方块试验中，三种软组织粘连做法与理论值相差不超过
+1\%；ANS 壳皮肤与理论一致（EAS 壳在续算时崩溃，故选
+ANS）；纤维缩短量与手算一致；存档续算在接头处的差为
+0。组合后，合成模型从 2 块组织放大到 8 块组织加皮肤（最多 9,814
+个节点、41,472 个四面体），33 个算例的整段计算和存档续算逐帧一致（不超过
+10⁻¹⁰ mm），1 线程和 4 线程结果相同；两个设计为必须失败的对照（EAS
+壳续算、41 块组织直链弹簧）均如期失败。41
+块组织和整张脸的计算时间和内存目前只是推算。
+
+\textbf{局限。} 本文只处理嘴唇一块软组织；没有接触；第 14
+帧的平均重力下垂（粗格子 0.059 mm、细网格 0.122 mm）比 Ziva
+全脸参照（0.293 mm）小 2.4--5 倍，相对只留嘴唇的 Ziva
+运行差距更大，候选原因是求解尺度和建模范围，还没有查清；细网格在嘴角有 7
+个四面体体积比越界，影响尚未量化，修正有赖于实验室对嘴角上下唇重叠的处理方式和
+Ziva 自己的四面体网格；甩头运动在时间步上还没有收敛；本构模型不同，Ziva
+用 StVK，我们用 neo-Hookean \citep{bonet2008nonlinear}。
+
+\textbf{研究用途。}
+现有证据覆盖所测单嘴唇场景的端到端运行、指定非物理环节的容差验证和与
+Ziva 的定量对比。Ziva
+提供系统间比较的参照。原型是否适用于后续研究，仍需实验室研究员评审。
+
+\section{结论}\label{sec:conclusion}
+
+我们在已测试的单嘴唇场景中，保留实验室现有控制器和运动文件，跑通了从运动输入、FEBio
+求解到 Blender
+回放的完整流程。运动转换、控制点蒙皮和训练接口在所测输入上满足各自的验收容差，粗格子运行通过了适用的合理性检查，细网格在嘴角有少数四面体体积比越界。与
+Ziva
+的逐顶点距离为比较两套实现提供了定量参照，粗、细网格配置表现出不同的上唇响应。实验室研究员对原型是否适用于后续研究的评审尚待开展。系统的后续工作包括支持多块软组织、皮肤和逐帧续算；为此设计的新架构已在实施，它以场景、建造、段、结果四处固定边界组织计算，支持从指定状态续算和分支，并提供可在训练环境中直接调用的查询包。
+
+\section{软件和数据的可用性}\label{sec:availability}
+
+原型验证使用 FEBio 4.13.0 \citep{febio4software}、Blender 5.2
+\citep{blender5software} 和 Python 3.13。细网格离线生成依赖 pytetwild
+0.2.3
+\citep{pytetwild}，求解和回放读取经校验的已生成网格。项目代码发布地址、版本和许可证待确认。实验室资产、运动文件、派生数据及
+Ziva 基准数据的公开范围须在授权确认后确定。
