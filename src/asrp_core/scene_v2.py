@@ -4,14 +4,15 @@ from uuid import uuid4
 
 from asrp_core import revision_store as store
 from asrp_core.revision_store import RevisionError, canonical, sha256
-from asrp_core.scene import MATERIAL_PARAMS, MOTION_BETWEEN_FRAMES, NEWMARK_RHOI
 from asrp_core.scene_view import COORDINATES, reference_sha256
+from asrp_core.solver_settings import MOTION_BETWEEN_FRAMES, NEWMARK_RHOI
 
 FORMAT = "asrp-scene/2"
 REST = "asrp-rest-mesh/1"
 WEIGHTS = "asrp-weights/1"
 TET = "asrp-tetmesh/1"
 SKIN = "asrp-skin/1"
+MATERIAL_PARAMS = {"neo-Hookean": ("E_mpa", "nu", "density_t_per_mm3")}
 ROLES = ("tissue", "skin", "bone", "anchor", "reference_only")
 HANDLING = (
     "copied", "unit_converted", "asrp_setting", "legacy_exact", "filled_default", "empty_sparse",

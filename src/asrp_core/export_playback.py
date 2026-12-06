@@ -21,7 +21,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from asrp_core import legacy_results, playback, results, results_bundle, revision_store, scene_view
+from asrp_core import playback, results, results_bundle, revision_store, scene_view
 from asrp_core.revision_store import RevisionError, canonical, sha256, strict_json
 
 RECEIPT_FORMAT = "asrp-playback/2"
@@ -128,7 +128,7 @@ def _pc2(root: Path, stream: dict, points: int, frames: int) -> bytes:
         return data
     if stream["dtype"] != "float64":
         raise _invalid("The stream is neither float32 nor float64", ref["path"], ["float32", "float64"], stream["dtype"])
-    array = legacy_results.read_npy(data, ref["path"], shape)
+    array = results_bundle.read_npy(data, ref["path"], shape)
     with np.errstate(over="ignore"):
         rounded = array.astype("<f4")
     if not np.isfinite(rounded).all():

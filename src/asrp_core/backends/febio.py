@@ -1,15 +1,18 @@
 """The FEBio 4 cold-start writer and the official dynamic free-body example."""
 
-from copy import copy
-from dataclasses import replace
+import math
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import numpy as np
 
-from asrp_core import generate, trajectory
+from asrp_core import febio, trajectory
 from asrp_core import scene_v2 as v2
 from asrp_core.revision_store import RevisionError, strict_json
 
+FEBIO_GRAVITY_SIGN = -1.0  # docs/05 pit 1: FEBio's const body load acts opposite to the manual
+REST_TOLERANCE = 1e-9  # frame 0 of every motion must be the rest pose (identity) to this
+RIGID_DENSITY = 1e-9  # t/mm^3; no meaning, every rigid body is fixed or fully prescribed
 IDENTITY = np.eye(4).ravel().tolist()
 
 
@@ -36,11 +39,11 @@ def decode_motion(raw, path, record, skin):
             problem = trajectory.rigid_problem(matrix)
             v2.require(problem is None, item, problem)
             if frame == 0:
-                v2.require(np.max(np.abs(np.asarray(matrix) - IDENTITY)) <= generate.REST_TOLERANCE,
+                v2.require(np.max(np.abs(np.asarray(matrix) - IDENTITY)) <= REST_TOLERANCE,
                            item, f"Driver {name!r} must start at rest")
             try:
-                generate.rotation_vector(np.asarray(matrix, dtype=float).reshape(4, 4)[:3, :3])
-            except generate.GenerateError as exc:
+                rotation_vector(np.asarray(matrix, dtype=float).reshape(4, 4)[:3, :3])
+            except ValueError as exc:
                 raise RevisionError("invalid", str(exc), item) from exc
     try:
         motion = trajectory.from_json(doc)
@@ -89,49 +92,319 @@ def _written_transform(samples, body, k, frames):
     return matrices.reshape(frames, 16).tolist()
 
 
-def write_cold_start(snapshot, motion):
-    record, model = snapshot.record, copy(snapshot.static)
-    model.bodies = {name: replace(body) for name, body in model.bodies.items()}
-    solver = record["solver_defaults"]
-    values = solver["values"]
-    model.trajectory = motion
-    model.fps, model.frames, model.substeps = float(values["fps"]), motion.frames, int(values["substeps_per_frame"])
-    model.rhoi, model.mass_damping = values["numerical_damping_rhoi"], values["damping"]
-    model.gravity, model.smooth_motion = values["gravity_mm_per_s2"], values["motion_between_frames"] == "smooth"
+def _x(name: str) -> str:
+    """A scene name written into the .feb (attribute or text): XML-escaped. Scene validation already limits names to
+    letters, digits, _ - . ; this is the second line of defence."""
+    return escape(name, {'"': "&quot;"})
+
+
+def _num(v) -> str:
+    """A number as FEBio reads it: Python's float repr (round-trips exactly), never a numpy repr."""
+    return repr(float(v))
+
+
+def _vec(p) -> str:
+    return ",".join(_num(c) for c in p)
+
+
+def _matrix(m) -> tuple[np.ndarray, np.ndarray]:
+    a = np.array(m, dtype=float).reshape(4, 4)
+    return a[:3, :3], a[:3, 3]
+
+
+def rotation_vector(r: np.ndarray) -> np.ndarray:
+    """log(R): axis times angle (rad), for a rotation of less than pi."""
+    angle = math.acos(max(-1.0, min(1.0, (np.trace(r) - 1) / 2)))
+    w = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
+    if angle > math.pi - 1e-3:
+        raise ValueError(f"a driver turns by {math.degrees(angle):.1f} degrees in one frame relative to rest; "
+                            "rotations near 180 degrees are not supported")
+    if angle < 1e-12:
+        return w / 2
+    return w * (angle / (2 * math.sin(angle)))
+
+
+def hermite_tangents(values) -> list[float]:
+    """Slopes (per frame interval) of a monotone cubic Hermite curve through `values`, one per frame (T-33). Inside:
+    the slope through the two neighbours, limited to 3 x the smaller of the two secants, and 0 at a local extreme or a
+    plateau (the same rule tools/head_shake_motion.py draws its curve with), so the curve never leaves the band
+    between two neighbouring values (no overshoot: a bone held still stays still). At the two ends: the one secant."""
+    v = [float(x) for x in values]
+    n = len(v)
+    if n < 2:
+        return [0.0] * n
+    secant = [v[i + 1] - v[i] for i in range(n - 1)]
+    out = [secant[0]]
+    for i in range(1, n - 1):
+        a, b = secant[i - 1], secant[i]
+        if a * b <= 0:
+            out.append(0.0)
+            continue
+        limit = 3 * min(abs(a), abs(b))
+        out.append(math.copysign(min(abs((v[i + 1] - v[i - 1]) / 2), limit), a))
+    out.append(secant[-1])
+    return out
+
+
+def smooth_samples(times, values, per_frame: int) -> list[tuple[float, float]]:
+    """The monotone cubic Hermite curve (`hermite_tangents`) through (times, values), sampled at `per_frame` equal pieces
+    in every interval between two frames: [(t, value)] with the frame points themselves among the samples, to the bit."""
+    m = hermite_tangents(values)
+    pts = [(times[0], float(values[0]))]
+    for i in range(len(times) - 1):
+        t0, t1, v0, v1 = times[i], times[i + 1], float(values[i]), float(values[i + 1])
+        for j in range(1, per_frame + 1):
+            if j == per_frame:
+                pts.append((t1, v1))
+                continue
+            s = j / per_frame
+            pts.append((t0 + (t1 - t0) * s,
+                        (2 * s**3 - 3 * s**2 + 1) * v0 + (s**3 - 2 * s**2 + s) * m[i]
+                        + (-2 * s**3 + 3 * s**2) * v1 + (s**3 - s**2) * m[i + 1]))
+    return pts
+
+
+def solid_nodes(nodes, scale):
+    return [f'      <node id="{i + 1}">{_vec(p * scale)}</node>' for i, p in enumerate(nodes)]
+
+
+def solid_material(name, material):
+    return f"""    <material id="1" name="{_x(name)}" type="neo-Hookean">
+      <density>{_num(material["density_t_per_mm3"])}</density>
+      <E>{_num(material["E_mpa"])}</E>
+      <v>{_num(material["nu"])}</v>
+    </material>"""
+
+
+def solid_elements(name, tets):
+    rows = "\n".join(f'      <elem id="{i + 1}">{",".join(str(int(c) + 1) for c in tet)}</elem>'
+                     for i, tet in enumerate(tets))
+    return f'    <Elements type="tet4" name="{_x(name)}">\n{rows}\n    </Elements>'
+
+
+def load_controller(identity, name, points, interpolation="LINEAR", extension=""):
+    rows = "\n".join(f"        <pt>{_num(t)},{_num(v)}</pt>" for t, v in points)
+    return (f'    <load_controller id="{identity}" name="{name}" type="loadcurve">\n'
+            f"      <interpolate>{interpolation}</interpolate>\n{extension}      <points>\n"
+            f"{rows}\n      </points>\n    </load_controller>")
+
+
+def dynamic_control(steps, dt, *, plot, output, retries, opt_iter, dtmin, solver_settings,
+                    dtmax_controller=None, plot_range=None):
+    """Write a dynamic solid Control block, with the caller's time and solver settings."""
+    controller = "" if dtmax_controller is None else f' lc="{dtmax_controller}"'
+    plot_span = "" if plot_range is None else f"    <plot_range>{plot_range}</plot_range>\n"
+    settings = "\n".join(f"      {line}" for line in solver_settings)
+    return f"""  <Control>
+    <analysis>DYNAMIC</analysis>
+    <time_steps>{steps}</time_steps>
+    <step_size>{_num(dt)}</step_size>
+{plot_span}    <plot_level>{plot}</plot_level>
+    <output_level>{output}</output_level>
+    <time_stepper type="default">
+      <max_retries>{retries}</max_retries>
+      <opt_iter>{opt_iter}</opt_iter>
+      <dtmin>{_num(dtmin)}</dtmin>
+      <dtmax{controller}>{_num(dt)}</dtmax>
+    </time_stepper>
+    <solver type="solid">
+{settings}
+    </solver>
+  </Control>"""
+
+
+def body_load(kind, parameters, *, name=None):
+    label = "" if name is None else f' name="{_x(name)}"'
+    rows = "\n".join(f"      {parameter}" for parameter in parameters)
+    return f'    <body_load{label} type="{kind}">\n{rows}\n    </body_load>'
+
+
+def load_section(*loads):
+    entries = "\n".join(loads)
+    return f"  <Loads>\n{entries}\n  </Loads>"
+
+
+def node_output(node_ids, node_count):
+    ids = sorted(set(node_ids))
+    if not ids:
+        return ""
+    selection = ("/>" if ids == list(range(1, node_count + 1))
+                 else f">{','.join(map(str, ids))}</node_data>")
+    return f"""  <Output>
+    <logfile>
+      <node_data data="x;y;z" name="{febio.NODE_DATA_NAME}" delim="," file="{febio.NODE_DATA_FILE}"{selection}
+    </logfile>
+  </Output>"""
+
+
+def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
+    rigid, curves = [], []
+    for body, row in zip(bodies, body_rows, strict=True):
+        if not body["solver"]:
+            continue
+        name, domain = _x(body["name"]), _x(row["domain"])
+        if body["motion"] == "fixed":
+            rigid.append(f'    <rigid_bc name="{name}_fixed" type="rigid_fixed">\n      <rb>{domain}</rb>\n'
+                         + "\n".join(f"      <{d}_dof>1</{d}_dof>" for d in ("Rx", "Ry", "Rz", "Ru", "Rv", "Rw"))
+                         + "\n    </rigid_bc>")
+            continue
+        pivot = np.array(body["pivot_mm"])
+        moves, turns = [], []
+        for transform in tracks[body["object_id"]]:
+            rotation, translation = _matrix(transform)
+            moves.append((rotation @ pivot + translation - pivot) * k)
+            turns.append(rotation_vector(rotation))
+        for i, dof in enumerate(body["dofs"]):
+            if i < 3:
+                values = [p[i] for p in moves]
+                kind, unit = "rigid_displacement", "febio_length"
+            else:
+                values = [w[i - 3] for w in turns]
+                kind, unit = "rigid_rotation", "rad"
+            controller = row["controllers"][dof]
+            points = smooth_samples(times, values, samples_per_frame) if samples_per_frame else zip(times, values)
+            curves.append(dict(body=body["name"], dof=dof, controller_id=controller, unit=unit,
+                               points=[[float(t), float(v)] for t, v in points],
+                               frame_values=[float(v) for v in values], object_id=body["object_id"],
+                               driver_id=body["driver_id"], mode="smooth" if samples_per_frame else "linear"))
+            rigid.append(f'    <rigid_bc name="{name}_{dof}" type="{kind}">\n      <rb>{domain}</rb>\n'
+                         f'      <dof>{dof}</dof>\n      <value lc="{controller}">1.0</value>\n    </rigid_bc>')
+    return rigid, curves
+
+
+def write_cold_start(record, nodes, tets, spring_levels, anchor_positions, motion, *, node_ids, start_time):
+    """Serialize a single-tissue build and motion using the sealed FEBio IDs."""
+    k = record["physics_length_scale"]
+    numbering, solver = record["numbering"], record["solver_defaults"]
+    values, bodies = solver["values"], record["bodies"]
+    fps, substeps = float(values["fps"]), int(values["substeps_per_frame"])
+    dt_frame = 1.0 / fps
+    dt = dt_frame / substeps
+    times = [start_time + f * dt_frame for f in range(motion.frames)]
+    smooth = values["motion_between_frames"] == "smooth"
     tracks = _body_motion(record, motion)
-    for b in record["bodies"]:
-        if b["solver"] and b["motion"] == "prescribed":
-            model.bodies[b["name"]].transforms = tracks[b["object_id"]]
-    curves = []
-    model.feb_text = generate._feb(model, material=record["materials"][0], samples=curves, control=solver)
-    by_body = {b["name"]: b for b in record["bodies"]}
-    ids = {n["name"]: n["controllers"] for n in record["numbering"]["body_rows"]}
+    rigid, curves = _rigid_motion(bodies, numbering["body_rows"], tracks, k, times,
+                                  substeps * solver["smooth_samples_per_substep"] if smooth else 0)
+    gravity_id, must_points_id = numbering["gravity_controller"], numbering["must_points_controller"]
+    load_lines = [
+        load_controller(gravity_id, f"lc{gravity_id}", [(times[0], 1.0), (times[-1], 1.0)]),
+        load_controller(must_points_id, "must_points", [(t, dt) for t in times], "STEP"),
+        *(load_controller(c["controller_id"], f"lc{c['controller_id']}", c["points"]) for c in curves),
+    ]
+    curve_groups = {}
     for curve in curves:
-        b = by_body[curve["body"]]
-        v2.require(ids[b["name"]][curve["dof"]] == curve["controller_id"], "build.json#/numbering")
-        curve.update(object_id=b["object_id"], driver_id=b["driver_id"], mode=values["motion_between_frames"])
-    for b in record["bodies"]:
-        samples = [curve for curve in curves if curve["object_id"] == b["object_id"]]
-        if samples:
-            tracks[b["object_id"]] = _written_transform(samples, b, model.k, model.frames)
-            model.bodies[b["name"]].transforms = tracks[b["object_id"]]
-    return model, tracks, dict(format="asrp-cold-start-samples/1", build_id=record["build_id"],
-                               fps=model.fps, frames=model.frames, physics_length_scale=model.k,
-                               substeps_per_frame=model.substeps, curves=curves)
+        curve_groups.setdefault(curve["object_id"], []).append(curve)
+    for body in bodies:
+        oid = body["object_id"]
+        if oid in curve_groups:
+            tracks[oid] = _written_transform(curve_groups[oid], body, k, motion.frames)
+
+    tissue = numbering["tissue_domain"]
+    node_lines = solid_nodes(nodes, k)
+    materials = [solid_material(tissue, record["materials"][0])]
+    elements = [solid_elements(tissue, tets)]
+    domains = [f'    <SolidDomain name="{tissue}" mat="{tissue}"/>']
+    nodesets, ties = [], []
+    stub_size = record["mesh"]["median_edge_mm"] * k
+    for body, row in zip(bodies, numbering["body_rows"], strict=True):
+        if not body["solver"]:
+            continue
+        domain = _x(row["domain"])
+        center = np.array(body["pivot_mm"]) * k
+        stub = row["stub"]
+        for node, point in zip(stub, (center, center + [stub_size, 0, 0], center + [0, stub_size, 0],
+                                      center + [0, 0, stub_size]), strict=True):
+            node_lines.append(f'      <node id="{node}">{_vec(point)}</node>')
+        materials.append(f"""    <material id="{row['material']}" name="{domain}" type="rigid body">
+      <density>{_num(RIGID_DENSITY)}</density>
+      <center_of_mass>{_vec(center)}</center_of_mass>
+    </material>""")
+        elements.append(f'    <Elements type="tet4" name="{domain}">\n'
+                        f'      <elem id="{row["element"]}">{",".join(map(str, stub))}</elem>\n    </Elements>')
+        domains.append(f'    <SolidDomain name="{domain}" mat="{domain}"/>')
+        # Canonical JSON sorts the node-set keys. FEBio receives the original hard-then-anchor order.
+        for label in ("hard", "anchors"):
+            key = f"{label}_{body['name']}"
+            if key in row["nodesets"]:
+                name = _x(key)
+                ids = ",".join(map(str, row["nodesets"][key]))
+                nodesets.append(f'    <NodeSet name="{name}">{ids}</NodeSet>')
+                ties.append(f'    <bc name="{name}" type="rigid" node_set="{name}">\n'
+                            f'      <rb>{domain}</rb>\n    </bc>')
+    node_lines.extend(f'      <node id="{node}">{_vec(point)}</node>' for node, point in anchor_positions.items())
+
+    sets, discrete = [], []
+    for edge, stiffnesses in zip(numbering["edges"], spring_levels, strict=True):
+        for level, stiffness in zip(edge["levels"], stiffnesses, strict=True):
+            name, dmat = _x(level["name"]), level["id"]
+            pairs = "\n".join(f"      <delem>{a},{b}</delem>" for a, b, _ in level["pairs"])
+            sets.append(f'    <DiscreteSet name="{name}">\n{pairs}\n    </DiscreteSet>')
+            discrete.append(f'    <discrete_material id="{dmat}" name="{name}" type="linear spring">\n'
+                            f"      <E>{_num(stiffness)}</E>\n    </discrete_material>")
+            discrete.append(f'    <discrete dmat="{dmat}" discrete_set="{name}"/>')
+
+    control = dynamic_control(
+        (motion.frames - 1) * substeps, dt, plot="PLOT_MUST_POINTS", output="OUTPUT_MUST_POINTS",
+        retries=solver["max_retries"], opt_iter=solver["opt_iter"], dtmin=dt * solver["dtmin_fraction"],
+        dtmax_controller=must_points_id,
+        solver_settings=('<qn_method type="BFGS"/>', f"<rhoi>{_num(values['numerical_damping_rhoi'])}</rhoi>"))
+    gravity = [f'<{axis} lc="{gravity_id}">{_num(FEBIO_GRAVITY_SIGN * g)}</{axis}>'
+               for axis, g in zip("xyz", values["gravity_mm_per_s2"])]
+    loads = [body_load("const", gravity, name="gravity")]
+    if values["damping"]:
+        loads.append(body_load("mass damping", [f"<C>{_num(values['damping'])}</C>"], name="damping"))
+    text = f"""<?xml version="1.0" encoding="ISO-8859-1"?>
+<!-- written by asrp_core.generate (T-06a): coordinates are geometric mm x k = {_num(k)} (ADR-36) -->
+<febio_spec version="4.0">
+  <Module type="solid"/>
+{control}
+  <Material>
+{chr(10).join(materials)}
+  </Material>
+  <Mesh>
+    <Nodes name="all">
+{chr(10).join(node_lines)}
+    </Nodes>
+{chr(10).join(elements)}
+{chr(10).join(nodesets)}
+{chr(10).join(sets)}
+  </Mesh>
+  <MeshDomains>
+{chr(10).join(domains)}
+  </MeshDomains>
+  <Boundary>
+{chr(10).join(ties)}
+  </Boundary>
+  <Rigid>
+{chr(10).join(rigid)}
+  </Rigid>
+  <Discrete>
+{chr(10).join(discrete)}
+  </Discrete>
+{load_section(*loads)}
+  <LoadData>
+{chr(10).join(load_lines)}
+  </LoadData>
+{node_output(node_ids, numbering["node_count"])}
+</febio_spec>
+"""
+    return text, tracks, dict(format="asrp-cold-start-samples/1", build_id=record["build_id"],
+                              fps=fps, frames=motion.frames, physics_length_scale=k,
+                              substeps_per_frame=substeps, curves=curves)
 
 
 def write_official_dy01(path: Path) -> None:
     """Express Verify/dy01.feb as a free neo-Hookean tet4 body, using the pinned source's actual load."""
     nodes = np.array([(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (0., 1.)])
     tets = [(0, 4, 6, 7), (0, 6, 2, 7), (0, 2, 3, 7), (0, 3, 1, 7), (0, 1, 5, 7), (0, 5, 4, 7)]
-    node_lines = generate.solid_nodes(nodes, 1.0)
-    material = generate.solid_material("tissue", dict(density_t_per_mm3=1000, E_mpa=1, nu=0))
-    elements = generate.solid_elements("tissue", tets)
+    node_lines = solid_nodes(nodes, 1.0)
+    material = solid_material("tissue", dict(density_t_per_mm3=1000, E_mpa=1, nu=0))
+    elements = solid_elements("tissue", tets)
     extension = "      <extend>CONSTANT</extend>\n"
     ramp = [(0, 0), (1, 1)]
-    curves = [generate.load_controller(i, f"LC{i}", ramp, "SMOOTH", extension) for i in (1, 2)]
-    curves.append(generate.load_controller(3, "LC3", [(0, 1), (1, 1)], extension=extension))
-    control = generate.dynamic_control(
+    curves = [load_controller(i, f"LC{i}", ramp, "SMOOTH", extension) for i in (1, 2)]
+    curves.append(load_controller(3, "LC3", [(0, 1), (1, 1)], extension=extension))
+    control = dynamic_control(
         10, 0.1, plot="PLOT_MAJOR_ITRS", output="OUTPUT_MAJOR_ITRS", retries=5, opt_iter=10, dtmin=0.01,
         plot_range="0,-1",
         solver_settings=(
@@ -142,7 +415,7 @@ def write_official_dy01(path: Path) -> None:
             '<qn_method type="BFGS"><max_ups>10</max_ups></qn_method>',
         ),
     )
-    loads = generate.load_section(generate.body_load("const", ['<x lc="1">0</x>', '<y lc="2">0</y>', '<z lc="3">1</z>']))
+    loads = load_section(body_load("const", ['<x lc="1">0</x>', '<y lc="2">0</y>', '<z lc="3">1</z>']))
     text = f"""<?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
   <Module type="solid"/>
@@ -163,7 +436,7 @@ def write_official_dy01(path: Path) -> None:
   <LoadData>
 {chr(10).join(curves)}
   </LoadData>
-{generate.node_output()}
+{node_output(range(1, len(nodes) + 1), len(nodes))}
 </febio_spec>
 """
     path.write_text(text, encoding="ascii", newline="\n")

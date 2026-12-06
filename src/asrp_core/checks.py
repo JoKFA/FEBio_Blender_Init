@@ -6,13 +6,15 @@ from dataclasses import asdict
 
 import numpy as np
 
-from asrp_core import embed, febio, plausibility, run, simulate, tetmesh
+from asrp_core import embed, febio, plausibility, run, tetmesh
 from asrp_core.revision_store import RevisionError
 
 POSITIONS = febio.NODE_DATA_FILE
 CHECKS = "checks.json"
 VOLUME_WARNING = "volume_ratio_out_of_range"
 VOLUME_EXAMPLE_LIMIT = 100
+SETTLE_FRAMES = 5  # Average the last frames of gravity-only settling, excluding rest.
+SLIP_LIMIT = 0.1  # docs/05 section 3: above this ratio, the spring result is off by more than about 2%.
 _FLOAT = r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
 STEP = re.compile(r"\*Step\s*=\s*([0-9]+)")
 TIME = re.compile(r"\*Time\s*=\s*(" + _FLOAT + ")")
@@ -20,7 +22,7 @@ DATA = re.compile(r"\*Data\s*=\s*positions")
 ROW = re.compile(r"([0-9]+),\s*(" + _FLOAT + r"),\s*(" + _FLOAT + r"),\s*(" + _FLOAT + ")")
 
 
-def solve_log(folder, return_code, fps, frames):
+def solve_log(folder, return_code, fps, frames, *, start_time):
     log = folder / run.LOG_NAME
     text = log.read_text(errors="replace") if log.is_file() else ""
     if (return_code != 0 or febio.NORMAL_TERMINATION not in text or febio.ERROR_TERMINATION in text
@@ -29,13 +31,14 @@ def solve_log(folder, return_code, fps, frames):
         message = failure.message if failure else "FEBio did not terminate normally or found no contact pairs"
         raise RevisionError("solver_failed", message, log.name, actual=return_code)
     end = febio.time_reached(log)
-    planned = (frames - 1) / fps
-    if end is None or not math.isfinite(end) or abs(end - planned) > 1e-5 * planned:
+    duration = (frames - 1) / fps
+    planned = start_time + duration
+    if end is None or not math.isfinite(end) or abs(end - planned) > 1e-5 * duration:
         raise RevisionError("solver_failed", "FEBio did not reach the final planned time", log.name, planned, end)
     return end
 
 
-def positions(path, node_ids, fps, frames):
+def positions(path, node_ids, fps, frames, *, start_time):
     """Check every header, time, and raw node row before frame indexing or unit conversion."""
     steps, times, raw_times = [], [], []
     values = np.empty((frames - 1, len(node_ids), 3), dtype=float)
@@ -52,10 +55,10 @@ def positions(path, node_ids, fps, frames):
                     invalid(i, "step", "Expected a complete record with an increasing positive step", actual=step_line)
                 steps.append(int(step[1]))
                 time_match = TIME.fullmatch(time_line)
-                wanted = (i + 1) / fps
+                wanted = start_time + (i + 1) / fps
                 tolerance = min(0.001 / fps, 1e-5 * max(1, abs(wanted)))
                 actual = float(time_match[1]) if time_match else math.nan
-                if (not math.isfinite(actual) or actual <= (times[-1] if times else 0)
+                if (not math.isfinite(actual) or actual <= (times[-1] if times else start_time)
                         or abs(actual - wanted) > tolerance):
                     invalid(i, "time", "Position record time differs from the planned frame", wanted, time_line)
                 times.append(actual)
@@ -83,8 +86,7 @@ def volume_severity(ratio):
     return ratio if ratio >= 1 else 1.0 / ratio
 
 
-def _volume_warnings(model, node_frames, object_id):
-    mesh = model.mesh
+def _volume_warnings(mesh, node_frames, object_id):
     original = tetmesh.signed_volumes(mesh.nodes, mesh.tets)
     low, high = plausibility.VOLUME_RATIO_MIN, plausibility.VOLUME_RATIO_MAX
     count, examples, worst, worst_key = 0, [], None, None
@@ -119,26 +121,131 @@ def _volume_warnings(model, node_frames, object_id):
                  actual=worst["ratio"], expected=[low, high])]
 
 
-def evaluate(snapshot, model, raw, report):
+def surface_health(faces, display: np.ndarray, final: np.ndarray | None) -> dict:
+    """Reported only: the display surface against its rest shape (frame 0 of the display mesh), for the physics result
+    and, when there is a landmark layer, the final shape; each at its last frame and at its worst frame. The five
+    checks look only at the physics tet mesh; this is what a researcher looking at the surface sees. A flipped face is
+    not a proof of self-intersection."""
+    return {
+        "physics": plausibility.surface_health(display[0], display, faces),
+        "final": plausibility.surface_health(final[0], final, faces) if final is not None else None,
+        "note": "reported only, not a check: faces and edges of the display surface against its rest shape (frame 0). "
+                "A flipped face (normal against the rest normal) is not a proof of self-intersection; intersections "
+                "are not measured. 'worst' is the frame with the most flipped faces (ties: the most edges shorter than "
+                "half or longer than double their rest length)",
+    }
+
+
+def _anchor_frames(snapshot, accepted):
+    """Anchor rest and logged positions in geometric mm, in sealed anchor ID order."""
+    numbering = snapshot.record["numbering"]
+    anchors = snapshot.anchor_positions_febio
+    rest = np.array(list(anchors.values())).reshape(-1, 3) / snapshot.record["physics_length_scale"]
+    column = {node: i for i, node in enumerate(numbering["display_node_ids"])}
+    target = {node: body["name"] for body in numbering["body_rows"] for node in body["anchors"]}
+    frames = np.concatenate([rest[None], accepted[:, [column[node] for node in anchors]]])
+    return frames, [target[node] for node in anchors]
+
+
+def _still_until(transforms, last):
+    """True when all prescribed bodies stay at identity through the settle frame."""
+    eye = np.eye(4).ravel()
+    for track in transforms.values():
+        if track is None:
+            continue
+        for transform in track[:last + 1]:
+            if np.abs(np.asarray(transform, dtype=float).ravel() - eye).max() > 1e-9:
+                return False
+    return True
+
+
+def _slips(groups, transforms, mesh_nodes, node_frames, k, delta):
+    """Report max slip / offset per spring group, in FEBio coordinates."""
+    out = {}
+    for group in groups:
+        if group.kind != "spring" or not group.stiffness:
+            continue
+        nodes = np.array(sorted(group.stiffness))
+        motion = transforms[group.target] or [plausibility.IDENTITY] * len(node_frames)
+        u = max(float(np.linalg.norm(node_frames[f][nodes] - plausibility._moved(motion[f], mesh_nodes[nodes]),
+                                     axis=1).max()) for f in range(len(node_frames))) * k
+        out[group.name] = {"max_slip_febio_mm": u, "delta_febio_mm": delta, "ratio": u / delta,
+                           "flag": u / delta > SLIP_LIMIT}
+    return out
+
+
+def _relative_to_head(groups, transforms, rest, display, free, reference):
+    """Measure free display vertices relative to the sole hard target, or the world."""
+    held = sorted({group.target for group in groups if group.kind == "hard"})
+    body = held[0] if len(held) == 1 else None
+    out = plausibility.relative_motion(rest, display, free, transforms[body] if body else None, reference)
+    return {"body": body, "reference_frame": reference, **out}
+
+
+def _physics_checks(snapshot, motion, tracks, rest, node_frames, display, accepted, report):
+    """Check bone motion, gravity sag and mesh validity. Record the physical diagnostics."""
+    checks, record, mesh = {}, snapshot.record, snapshot.mesh
+    k, delta = record["physics_length_scale"], record["mesh"]["spring_offset_febio"]
+    gravity = record["solver_defaults"]["values"]["gravity_mm_per_s2"]
+    moved = np.linalg.norm(display - rest[None], axis=2)
+    at = int(np.argmax(moved.max(axis=1)))
+    report["motion"] = {"max_display_distance_mm": float(moved[at].max()), "frame": at}
+    groups = [{"name": g.name, "kind": g.kind, "target": g.target, "nodes": g.nodes, "vertices": g.vertices}
+              for g in snapshot.groups]
+    transforms = {body["name"]: tracks[body["object_id"]] if body["motion"] == "prescribed" else None
+                  for body in record["bodies"] if body["solver"]}
+    checks["b"] = plausibility.follows_bones(groups, mesh.nodes, node_frames, rest, display, transforms)
+    anchor_frames, targets = _anchor_frames(snapshot, accepted)
+    checks["b2"] = plausibility.anchors_follow_bodies(anchor_frames[0], targets, anchor_frames, transforms)
+    attached = np.unique(np.concatenate([g.vertices for g in snapshot.groups])) if snapshot.groups else np.zeros(0, int)
+    free = np.setdiff1d(np.arange(len(rest)), attached)
+    settle = motion.settle_until_frame
+    settled = settle is not None and settle >= 1 and _still_until(transforms, settle)
+    report["settled_shape"] = {"available": settled, "frame": settle if settled else None}
+    if settled:
+        material = record["materials"][0]
+        estimate = plausibility.expected_sag(rest, free, attached, gravity, material["density_t_per_mm3"],
+                                             material["E_mpa"], k)
+        checks["c"] = plausibility.gravity_sag(rest, display, free, gravity, estimate,
+                                               range(max(1, settle - SETTLE_FRAMES + 1), settle + 1))
+        # A shape is comparable when both the bodies and the tissue have settled.
+        report["settled_shape"] |= plausibility.tissue_step(node_frames, settle)
+        report["settled_shape"]["comparable"] = report["settled_shape"].get("tissue_settled") is True
+    else:
+        if settle is None:
+            reason = "the trajectory does not say where the gravity-only settle ends (settle_until_frame)"
+        elif settle == 0:
+            reason = "settle_until_frame is 0: there is no frame after the rest pose in the gravity-only settle"
+        else:
+            reason = f"the motion starts on or before frame {settle}, the end of the gravity-only settle"
+        checks["c"] = plausibility.Check("gravity sag", None, reason)
+        report["settled_shape"]["reason"] = f"{reason}: the shape after the settle is not written"
+        report["settled_shape"]["comparable"] = False
+    checks["d"] = plausibility.tet_mesh_valid(mesh.nodes, mesh.tets, node_frames)
+    if settled:
+        report["return_to_settled"] = plausibility.return_to_settled(node_frames, settle, list(transforms.values()))
+    report["spring_slip"] = _slips(snapshot.groups, transforms, mesh.nodes, node_frames, k, delta)
+    report["relative_to_head"] = _relative_to_head(snapshot.groups, transforms, rest, display, free, settle if settled else 0)
+    return checks
+
+
+def evaluate(snapshot, motion, tracks, raw, report):
     tissue = snapshot.record["mesh"]["object_id"]
     surface = next(s for s in snapshot.record["result_seed"]["surfaces"] if s["object_id"] == tissue)
     rest = snapshot.rests[surface["surface_id"]]
-    model.display, model.faces = np.array(rest["vertices_mm"]), rest["faces"]
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        accepted = raw / model.k
+        accepted = raw / snapshot.record["physics_length_scale"]
     if not np.isfinite(accepted).all():
         raise RevisionError("invalid", "Positions must stay finite after dividing by the physics length scale", POSITIONS)
-    node_frames = np.concatenate([model.mesh.nodes[None], accepted[:, :len(model.mesh.nodes)]])
-    warnings = _volume_warnings(model, node_frames, tissue)
+    mesh = snapshot.mesh
+    node_frames = np.concatenate([mesh.nodes[None], accepted[:, :len(mesh.nodes)]])
+    warnings = _volume_warnings(mesh, node_frames, tissue)
     physics = np.stack([embed.apply(snapshot.embedding, nodes) for nodes in node_frames])
-    checks, _ = simulate._physics_checks(
-        model, node_frames, physics,
-        dict(positions=accepted, node_ids=snapshot.record["numbering"]["display_node_ids"]),
-        list(range(1, model.frames)), report, material_values=snapshot.record["materials"][0])
+    checks = _physics_checks(snapshot, motion, tracks, np.array(rest["vertices_mm"]), node_frames, physics, accepted, report)
     report["checks"] = {name: asdict(check) for name, check in checks.items()}
     for name in ("b", "b2", "c"):
         if checks[name].passed is False:
             raise RevisionError("invalid", checks[name].message, f"{CHECKS}#/checks/{name}")
     if checks["d"].passed is False and not warnings:
         raise RevisionError("invalid", checks["d"].message, f"{CHECKS}#/checks/d")
-    return physics, warnings
+    return physics, warnings, rest["faces"]

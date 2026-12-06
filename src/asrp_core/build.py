@@ -6,11 +6,10 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 
 import numpy as np
 
-from asrp_core import build_mesh, embed, generate, results, skinning, tetmesh
+from asrp_core import build_mesh, embed, legacy_v1, results, skinning, solver_settings, tetmesh
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.revision_store import RevisionError
@@ -142,60 +141,16 @@ def _edge_inputs(manifest, objects, surface, blobs):
                    at + "/fields/stiffness_n_per_mm/value", actual=identity)
         name = edge_labels[identity]
         v2.require(re.fullmatch(r"[A-Za-z0-9_.-]+", name), at, "Expected an ASCII edge name", actual=identity)
-        inputs.append(SimpleNamespace(name=name, kind=kind, target=labels[target], weights=order,
-                                      stiffness=SimpleNamespace(value=stiffness)))
+        inputs.append(legacy_v1.Attachment(name, kind, labels[target], order, stiffness))
         edges.append(dict(id=identity, source_surface_id=surface["id"], target_object_id=target, order=order,
                           stiffness_n_per_mm=stiffness, kind=kind))
     return edges, inputs
 
 
-def _static(mesh, k, h, delta, bodies, groups, hard):
-    by_name = {b["name"]: generate.Body(b["name"], b["motion"], b["driver_id"], np.array(b["pivot_mm"]), None)
-               for b in bodies if b["solver"]}
-    return SimpleNamespace(mesh=mesh, k=k, median_edge_mm=h, delta=delta, bodies=by_name, groups=groups, hard=hard)
-
-
-def _numbering(model, body_rows):
-    _, bodies, springs, anchors = generate.allocate_nodes(model)
-    nodes, elements = len(model.mesh.nodes), len(model.mesh.tets)
-    controller, discrete = 3, 1
-    by_name = {b.name: b for b in bodies}
-    rigid = []
-    for row in body_rows:
-        name = row["name"]
-        body = by_name.get(name)
-        if body is None:
-            rigid.append(dict(object_id=row["object_id"], name=name, material=None, element=None, stub=[],
-                              controllers={}, boundary=[], nodesets={}, domain=None, anchors=[]))
-            continue
-        dofs = row["dofs"]
-        ids = dict(zip(dofs, range(controller, controller + len(dofs)), strict=True))
-        controller += len(dofs)
-        held = [node + 1 for node, target in sorted(model.hard.items()) if target == name]
-        rigid.append(dict(object_id=row["object_id"], name=name, material=body.material_id,
-                          element=elements + body.material_id - 1, stub=body.stub, controllers=ids,
-                          boundary=[f"{name}_{dof}" for dof in (dofs or ["fixed"])],
-                          nodesets={f"{label}_{name}": points for label, points in
-                                    (("hard", held), ("anchors", anchors[name])) if points},
-                          domain=f"rb_{name}", anchors=anchors[name]))
-    translated = []
-    for group in model.groups:
-        levels = []
-        for level in range(len(group.levels)):
-            levels.append(dict(id=discrete, name=f"springs_{group.name}_{level}",
-                               pairs=[[sp.node + 1, sp.anchor, sp.axis] for sp in springs
-                                      if sp.group == group.name and sp.level == level]))
-            discrete += 1
-        translated.append(dict(name=group.name, levels=levels))
-    return dict(tissue_nodes=[1, nodes], tissue_elements=[1, elements], node_count=model.node_count,
-                display_node_ids=list(range(1, model.node_count + 1)), body_rows=rigid, edges=translated,
-                tissue_material=1, tissue_domain="tissue", gravity_controller=1, must_points_controller=2)
-
-
-def _seal_edges(payloads, edges, model, e, numbering):
+def _seal_edges(payloads, edges, groups, hard, display, e, numbering, delta):
     refs = []
-    for edge, g, translated in zip(edges, model.groups, numbering["edges"], strict=True):
-        support = [dict(vertex=int(i), weight=float(w), point_mm=model.display[i].tolist(),
+    for edge, g, translated in zip(edges, groups, numbering["edges"], strict=True):
+        support = [dict(vertex=int(i), weight=float(w), point_mm=display[i].tolist(),
                         nodes=e.nodes[i].tolist(), bary=e.bary[i].tolist(),
                         share=embed.spread(e.bary[i:i + 1])[0].tolist() if g.kind == "spring" else None)
                    for i, w in zip(g.vertices, g.weights, strict=True)]
@@ -204,11 +159,11 @@ def _seal_edges(payloads, edges, model, e, numbering):
                      conflicts=g.conflicts, shared=g.shared, levels=g.levels, max_level_error=g.max_level_error,
                      stiffness=[[n, value, g.level_of[n]] for n, value in sorted(g.stiffness.items())])
         record = dict(**edge, group=group, support=support, discrete=translated["levels"],
-                      hard_held=[int(n) for n in g.nodes if model.hard.get(int(n)) == g.target]
+                      hard_held=[int(n) for n in g.nodes if hard.get(int(n)) == g.target]
                       if g.kind == "hard" else [],
-                      hard_suppressed=[int(n) for n in g.nodes if int(n) in model.hard] if g.kind == "spring" else [],
+                      hard_suppressed=[int(n) for n in g.nodes if int(n) in hard] if g.kind == "spring" else [],
                       target_triangle=None, beta=None, area_mm2=None, applicability="legacy_stored_stiffness",
-                      spring_offset_febio=model.delta)
+                      spring_offset_febio=delta)
         ref = member(payloads, f"attachments/{edge['id']}.json", "asrp-build-attachment/1", store.canonical(record))
         refs.append(dict(id=edge["id"], record=ref))
     return refs
@@ -225,15 +180,15 @@ def _parameters(manifest, tissue):
         unsupported(f"scene.json#/materials/{index}/fields/model/value", "Expected neo-Hookean material", material["id"])
     scale = manifest["coordinates"]["physics_length_scale"]["value"]
     solver = manifest["solver"]
-    defaults = dict(numerical_damping_rhoi=generate.RHOI, motion_between_frames="linear")
+    defaults = dict(numerical_damping_rhoi=solver_settings.RHOI, motion_between_frames=solver_settings.MOTION_BETWEEN_FRAMES[0])
     values_solver = {**defaults, **{key: value for key, value in _values(solver).items()
                                   if value is not None or key not in defaults}}
     for field in ("fps", "substeps_per_frame", "gravity_mm_per_s2", "damping"):
         v2.require(field in values_solver, f"scene.json#/solver/{field}/value", "Required solver setting is absent")
     return scale, dict(id=material["id"], object_id=tissue["id"], **{k: values[k] for k in MATERIAL}), dict(
-        values=values_solver, sources=solver, defaults=defaults, max_retries=generate.MAX_RETRIES,
-        opt_iter=generate.OPT_ITER, dtmin_fraction=generate.DTMIN_FRACTION,
-        smooth_samples_per_substep=generate.SMOOTH_SAMPLES_PER_SUBSTEP)
+        values=values_solver, sources=solver, defaults=defaults, max_retries=solver_settings.MAX_RETRIES,
+        opt_iter=solver_settings.OPT_ITER, dtmin_fraction=solver_settings.DTMIN_FRACTION,
+        smooth_samples_per_substep=solver_settings.SMOOTH_SAMPLES_PER_SUBSTEP)
 
 
 def _seal_surfaces(root, manifest, payloads, blobs, tissue, e):
@@ -301,7 +256,7 @@ def _make(root, revision, store_id, manifest, profile_argument):
     e = embed.embed(mesh, display)
     h = float(tetmesh.quality(mesh).median_edge_mm)
     worst = int(np.argmax(e.distance_mm))
-    v2.require(e.distance_mm[worst] <= generate.MAX_DISTANCE_EDGES * h,
+    v2.require(e.distance_mm[worst] <= legacy_v1.MAX_DISTANCE_EDGES * h,
                f"scene.json#/surfaces/{manifest['surfaces'].index(surface)}/mesh",
                "Display vertex is too far from the tet mesh", actual=dict(object_id=tissue["id"], row=worst))
     k, material, solver = _parameters(manifest, tissue)
@@ -310,25 +265,23 @@ def _make(root, revision, store_id, manifest, profile_argument):
     edges, inputs = _edge_inputs(manifest, objects, surface, blobs)
     drivers, bodies = _body_tables(manifest, dict.fromkeys(edge["target_object_id"] for edge in edges))
     try:
-        groups, ownership = generate.attachment_groups(inputs, mesh, e)
-    except generate.GenerateError as exc:
+        groups, ownership = legacy_v1.attachment_groups(inputs, mesh, e)
+    except legacy_v1.AttachmentError as exc:
         raise RevisionError("invalid", str(exc), "scene.json#/attachments") from exc
     hard = {n: target for n, (target, _) in ownership.items()}
-    delta = generate.SPRING_OFFSET_EDGES * h * k
-    model = _static(mesh, k, h, delta, bodies, groups, hard)
-    model.display = display
-    numbering = _numbering(model, bodies)
+    delta = legacy_v1.SPRING_OFFSET_EDGES * h * k
+    numbering = legacy_v1.numbering(len(mesh.nodes), len(mesh.tets), bodies, groups, hard)
     payloads = {}
     detail.update(nodes=array_file(payloads, "mesh/nodes.npy", "<f8", mesh.nodes),
                   tets=array_file(payloads, "mesh/tets.npy", "<i8", mesh.tets),
                   median_edge_mm=h, spring_offset_febio=delta)
     surfaces = _seal_surfaces(root, manifest, payloads, blobs, tissue, e)
-    attachments = _seal_edges(payloads, edges, model, e, numbering)
+    attachments = _seal_edges(payloads, edges, groups, hard, display, e, numbering, delta)
     profile_ref = member(payloads, "profile.json", build_mesh.FORMAT, profile_bytes)
     effective = dict(implementation=build_mesh.LEGACY, meshes={tissue["id"]: dict(rule=rule, kind=detail["kind"],
                      content_sha256=detail["content_sha256"], lattice=detail["lattice"], separation=seam)},
-                     embed_distance_edges=generate.MAX_DISTANCE_EDGES, spring_offset_edges=generate.SPRING_OFFSET_EDGES,
-                     spring_level_tolerance=generate.SPRING_LEVEL_TOLERANCE)
+                     embed_distance_edges=legacy_v1.MAX_DISTANCE_EDGES, spring_offset_edges=legacy_v1.SPRING_OFFSET_EDGES,
+                     spring_level_tolerance=legacy_v1.SPRING_LEVEL_TOLERANCE)
     scene = dict(store_id=store_id, revision=revision, format=v2.FORMAT,
                  source_capture_digest=manifest["origin"]["sha256"])
     public_objects = {tissue["id"], *(b["object_id"] for b in bodies)}
@@ -361,7 +314,9 @@ class Snapshot:
     mesh: tetmesh.TetMesh
     embedding: embed.Embedding
     rests: dict
-    static: SimpleNamespace
+    groups: list[legacy_v1.Group]
+    hard: dict[int, str]
+    anchor_positions_febio: dict[int, np.ndarray]
     skin: skinning.Skin | None
 
 
@@ -529,7 +484,7 @@ def _decode(record, payloads, refs):
         if row["kind"] == "hard":
             for n in nodes.tolist():
                 v2.require(hard.setdefault(n, data["target"]) == data["target"], at)
-        group = generate.Group(data["name"], row["kind"], data["target"], verts, np.array(data["weights"]), nodes,
+        group = legacy_v1.Group(data["name"], row["kind"], data["target"], verts, np.array(data["weights"]), nodes,
                                data["clipped"], data["max_distance_mm"], row["stiffness_n_per_mm"],
                                conflicts=data["conflicts"], shared=data["shared"], levels=data["levels"],
                                max_level_error=data["max_level_error"])
@@ -540,10 +495,11 @@ def _decode(record, payloads, refs):
         groups.append(group)
     v2.require(used == set(refs), AT + "/files", "Unused members in build closure")
     v2.require(v2._positive(info["median_edge_mm"]) and v2._positive(info["spring_offset_febio"]), AT + "/mesh")
-    static = _static(mesh, k, info["median_edge_mm"], info["spring_offset_febio"], bodies, groups, hard)
-    v2.require(record["numbering"] == _numbering(static, bodies), AT + "/numbering",
-               "Numbering differs from the sealed static model")
-    return Snapshot(record, payloads, mesh, embedding, rests, static, skin)
+    numbering = record["numbering"]
+    v2.require(numbering == legacy_v1.numbering(len(mesh.nodes), len(mesh.tets), bodies, groups, hard),
+               AT + "/numbering", "Numbering differs from the sealed static model")
+    anchors = legacy_v1.anchor_positions(mesh.nodes, k, info["spring_offset_febio"], numbering["edges"])
+    return Snapshot(record, payloads, mesh, embedding, rests, groups, hard, anchors, skin)
 
 
 def create(root, revision, profile_argument, out, expected_store_id=None):

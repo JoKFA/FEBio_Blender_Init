@@ -19,7 +19,6 @@ from asrp_core import (
     results,
     results_candidate,
     run,
-    simulate,
     skinning,
 )
 from asrp_core import revision_store as store
@@ -83,7 +82,7 @@ def _fail(folder, report, exc):
     return 2 if cancelled else 1
 
 
-def _run_solver(folder, model, exe, timeout, threads):
+def _run_solver(folder, fps, frames, exe, timeout, threads, *, start_time):
     feb = folder / run.FEB_NAME
     started = time.perf_counter()
     proc = None
@@ -92,7 +91,7 @@ def _run_solver(folder, model, exe, timeout, threads):
             if (folder / run.CANCEL_FILE).exists():
                 raise RevisionError("cancelled", "Cancelled by the user")
             proc = febio.start(feb, run.LOG_NAME, run.PLOT_NAME, exe, output, threads)
-            cancelled, failure = run._wait(proc, folder, model.frames - 1, _progress, None, timeout)
+            cancelled, failure = run._wait(proc, folder, frames - 1, _progress, None, timeout)
             proc.wait()
             if cancelled or (folder / run.CANCEL_FILE).exists():
                 raise RevisionError("cancelled", "Cancelled by the user")
@@ -102,7 +101,7 @@ def _run_solver(folder, model, exe, timeout, threads):
             if proc is not None:
                 febio.kill_tree(proc)  # also waits for the process before plot cleanup
             raise
-    end = checks.solve_log(folder, proc.returncode, model.fps, model.frames)
+    end = checks.solve_log(folder, proc.returncode, fps, frames, start_time=start_time)
     return dict(final_converged_seconds=end, wall_seconds=time.perf_counter() - started,
                 exit_code=proc.returncode, normal_termination=True)
 
@@ -111,8 +110,12 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
     snapshot = build.load(build_dir)
     raw = results.read_member(motion_path.parent, motion_path.name)
     motion, landmarks = writer.decode_motion(raw, motion_path, snapshot.record, snapshot.skin)
+    start_time = 0.0
+    node_ids = snapshot.record["numbering"]["display_node_ids"]
     try:
-        model, tracks, samples = writer.write_cold_start(snapshot, motion)
+        feb_text, tracks, samples = writer.write_cold_start(
+            snapshot.record, snapshot.mesh.nodes, snapshot.mesh.tets, [g.levels for g in snapshot.groups],
+            snapshot.anchor_positions_febio, motion, node_ids=node_ids, start_time=start_time)
     except (ValueError, OverflowError, FloatingPointError) as exc:
         raise RevisionError("invalid", str(exc), str(motion_path) + "#/drivers") from exc
     executable_hash = store.sha256(exe.read_bytes())
@@ -130,24 +133,24 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
         payloads.update({
             results_candidate.MOTION: raw,
             results_candidate.SAMPLES: store.canonical(samples),
-            run.FEB_NAME: model.feb_text.encode("ascii"),
+            run.FEB_NAME: feb_text.encode("ascii"),
         })
         for name, data in payloads.items():
             target = folder / name
             target.parent.mkdir(parents=True, exist_ok=True)
             store.write_new(target, data)
 
-        report["solver"] = _run_solver(folder, model, exe, args.timeout, args.threads)
+        fps, frames = samples["fps"], samples["frames"]
+        report["solver"] = _run_solver(folder, fps, frames, exe, args.timeout, args.threads, start_time=start_time)
         positions, report["records"] = checks.positions(folder / checks.POSITIONS,
-                                                        snapshot.record["numbering"]["display_node_ids"],
-                                                        model.fps, model.frames)
-        physics, warnings = checks.evaluate(snapshot, model, positions, report)
+                                                        node_ids, fps, frames, start_time=start_time)
+        physics, warnings, faces = checks.evaluate(snapshot, motion, tracks, positions, report)
         final = None if landmarks is None else skinning.deform(physics, snapshot.skin.weights, landmarks)
         report.update(plausibility_passed=not warnings, warnings=warnings,
-                      surface_health=simulate._surface_health(model, physics, final), publish=True)
+                      surface_health=checks.surface_health(faces, physics, final), publish=True)
         execution = dict(format=results_candidate.WRITER, attempt_uuid=identity, build_id=build_id,
                          recorded_run_id=folder.name, status="complete", keep_xplt=args.keep_xplt,
-                         frames=model.frames, fps=model.fps, rigid_tracks=tracks,
+                         frames=frames, fps=fps, rigid_tracks=tracks,
                          landmarks_applied=landmarks is not None,
                          software=dict(**provenance.software(febio.version(folder / run.LOG_NAME)), numpy=np.__version__),
                          executable=dict(name=exe.name, sha256=executable_hash),
@@ -163,7 +166,7 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
     if report["warnings"]:
         print("WARNING  deformed volume ratio is outside [0.5, 2.0]", flush=True)
     print(f"report     {folder / checks.CHECKS}", flush=True)
-    print(f"run COMPLETE: {model.frames} frames", flush=True)
+    print(f"run COMPLETE: {frames} frames", flush=True)
     return 0
 
 

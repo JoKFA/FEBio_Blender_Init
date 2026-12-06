@@ -123,8 +123,8 @@ def _verified_warnings(report, snapshot, frames):
     checks_at = CHECKS + "#/checks"
     entries = report.get("checks")
     v2.require(isinstance(entries, dict), checks_at, "Missing plausibility checks")
-    model = snapshot.static
-    required = {"b": bool(model.hard), "b2": any(group.kind == "spring" and group.stiffness for group in model.groups), "c": False}
+    required = {"b": bool(snapshot.hard),
+                "b2": any(group.kind == "spring" and group.stiffness for group in snapshot.groups), "c": False}
     for name, must_pass in required.items():
         item = entries.get(name)
         v2.require(isinstance(item, dict) and "passed" in item

@@ -14,8 +14,9 @@ from pathlib import Path
 
 import numpy as np
 
-from asrp_core import generate, revision_store, tetmesh
+from asrp_core import revision_store, tetmesh
 from asrp_core.revision_store import RevisionError, sha256, strict_json
+from asrp_core.solver_settings import RHOI
 from asrp_core.v1_revision import SCHEMA, V1Revision, _unknown_fields, logical_path
 
 VIEW_FORMAT = "asrp-scene-view/1"
@@ -37,7 +38,7 @@ EDITABLE_SCENE = ("solver.damping",)
 # Legacy defaults for what a v1 file may leave out: (section, key, value, note).
 DEFAULTS = (
     ("units", "physics_length_scale", 1.0, "not in scene.json, so 1.0 (ADR-22)"),
-    ("solver", "numerical_damping_rhoi", generate.RHOI, "not in scene.json, so the generator's default"),
+    ("solver", "numerical_damping_rhoi", RHOI, "not in scene.json, so the generator's default"),
     ("solver", "motion_between_frames", "linear", 'not in scene.json, so "linear"'),
 )
 

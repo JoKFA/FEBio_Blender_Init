@@ -23,13 +23,6 @@ V1 = {"generate", "simulate", "scene", "v1_revision", "legacy_results", "scene_m
 # (importer, v1 module) -> the active card that removes the import, and why it is still there.
 ALLOWED = {
     # T-46's own borrowings; its fix round copies or rewrites what they use and deletes these lines.
-    ("backends.febio", "generate"): "T-46: FEBio XML writer functions and _feb",
-    ("build", "generate"): "T-46: node numbering, attachment grouping, Body/Group, constants",
-    ("checks", "simulate"): "T-46: _physics_checks",
-    ("candidate_run", "simulate"): "T-46: _surface_health",
-    ("export_playback", "legacy_results"): "T-46: read_npy",
-    ("scene_v2", "scene"): "T-46: MATERIAL_PARAMS, MOTION_BETWEEN_FRAMES, NEWMARK_RHOI",
-    ("scene_view", "generate"): "T-46: RHOI",
     # Readers of v1 revisions and legacy runs still in the store; they go with the v1 formats.
     ("revision_store", "v1_revision"): "T-55: the store still reads frozen v1 revisions",
     ("results", "legacy_results"): "T-55: results inspect still reads legacy run folders",
