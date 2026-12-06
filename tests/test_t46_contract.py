@@ -14,6 +14,7 @@ from pathlib import Path
 import c02_support as c
 import numpy as np
 import pytest
+import t45_bundle as b
 import t46_scene as t
 
 DRAFT_ERR = c.ERROR_KEYS
@@ -630,8 +631,6 @@ def test_samples_json_labels_translations_with_febio_length_and_records_the_leng
 
 
 def test_a_non_zero_default_in_an_attachment_weight_map_is_refused_by_build_as_unsupported(world, tmp_path):
-    import t45_bundle as b
-
     def raise_default(manifest):
         manifest["attachments"][0]["source_weights"]["default"] = 0.5
 
@@ -715,3 +714,192 @@ def test_checks_json_keeps_the_same_bounded_warning_summary_as_results_json(worl
     assert in_checks == in_results
     (warning,) = [w for w in in_checks if w["code"] == "volume_ratio_out_of_range"]
     assert warning["count"] == len(t.volume_truth(t.growing_edges())) and len(warning["examples"]) <= 100
+
+
+# --- ADR-63 point 1: every v2 driver carries its motion channel key ------------------------------------------------------
+# The promises (ADR-63 point 1; store-and-results-interface 2.8; scene-and-data section 1): each driver row of an
+# asrp-scene/2 revision has `channel`, the key a motion file uses for it (ASCII, unique in the scene, non-empty);
+# `scene migrate-v1` takes the v1 driver name; `rename` changes `display_name` only; the build and the candidate run
+# match motion drivers by `channel`; a revision whose driver lacks it is refused on read as a structure error at that
+# driver; the FEBio names legacy-v1 writes stay the v1 names, so model.feb does not change. Expected values come from
+# the fixture's v1 scene.json read directly and from the v1 generator's own text (normalised by the ruling, as in the
+# milestone test), never from the product's output.
+
+
+def v1_declaration(world) -> dict:
+    return json.loads((world["tmp"] / "v1" / "scene.json").read_text(encoding="utf-8"))
+
+
+def driver_index(manifest: dict, display_name: str) -> int:
+    (i,) = [i for i, d in enumerate(manifest["drivers"]) if d["display_name"] == display_name]
+    return i
+
+
+def reference_feb(world) -> str:
+    """The v1 generator's model.feb for the fixture scene and motion, after the one documented change."""
+    return t.normalise(t.v1_text(world["tmp"] / "v1", world["motion"]))
+
+
+def rekeyed_motion(world, path: Path, old: str, new: str) -> Path:
+    """The fixture motion with driver key `old` renamed to `new` (same frames, same order of the other keys)."""
+    doc = json.loads(world["motion"].read_text(encoding="utf-8"))
+    assert old in doc["drivers"], doc["drivers"].keys()
+    doc["drivers"] = {(new if key == old else key): value for key, value in doc["drivers"].items()}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def write_patch(path: Path, ops: list) -> Path:
+    path.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": ops}), encoding="utf-8")
+    return path
+
+
+def test_adr63_a_migrated_driver_carries_its_v1_name_as_channel_and_the_view_lists_it(world):
+    v1 = v1_declaration(world)
+    names = [d["name"] for d in v1["drivers"]]
+    assert names == ["head", "plate_drive"], names  # the fixture's drivers (t46_scene.make_v1), in v1 order
+    m = b.manifest(world["store"], world["rev"])
+    assert [(d["display_name"], d.get("channel")) for d in m["drivers"]] == [(n, n) for n in names], m["drivers"]
+    view = b.view(world["store"], world["rev"])
+    assert [(d["id"], d["display_name"], d.get("channel")) for d in view["drivers"]] == [
+        (d["id"], d["display_name"], d.get("channel")) for d in m["drivers"]], view["drivers"]
+    # each rigid object still follows the driver whose channel is the v1 driver it named
+    declared = {row["name"]: row["driver"] for group in ("bones", "anchors") for row in v1.get(group) or []
+                if row.get("driver")}
+    assert declared == {"skull": "head", "plate": "plate_drive"}, declared
+    channel = {d["id"]: d.get("channel") for d in m["drivers"]}
+    assert {o["display_name"]: channel[o["driver_id"]] for o in m["objects"] if o["driver_id"]} == declared
+
+
+@pytest.fixture(scope="module")
+def renamed(world, tmp_path_factory):
+    """The migrated revision after one real `scene edit` rename batch, then built: driver `head` is shown as
+    "plate_drive" and driver `plate_drive` as "plate_renamed". The new display names collide with the other driver's
+    channel, so a build that matched motion drivers by display name would move the skull instead of the plate.
+    Asserts nothing about `channel` (the tests do)."""
+    tmp = tmp_path_factory.mktemp("adr63_renamed")
+    store = tmp / "store"
+    shutil.copytree(world["store"], store)
+    ids = {d["display_name"]: d["id"] for d in b.view(store, world["rev"])["drivers"]}
+    ops = [{"op": "rename", "id": ids["head"], "display_name": "plate_drive"},
+           {"op": "rename", "id": ids["plate_drive"], "display_name": "plate_renamed"}]
+    out = c.ok(c.cli("scene", "edit", world["rev"], "--store", store, "--patch", write_patch(tmp / "rename.json", ops)))
+    assert out["revision"] != world["rev"]
+    t.build(out["revision"], store, tmp / "build")
+    return dict(tmp=tmp, store=store, rev=out["revision"], ids=ids, build=tmp / "build")
+
+
+def test_adr63_rename_changes_the_display_name_only_and_the_channel_keyed_motion_runs_the_same_model(world, renamed):
+    ids = renamed["ids"]
+    m = b.manifest(renamed["store"], renamed["rev"])
+    got = {d["id"]: (d["display_name"], d.get("channel")) for d in m["drivers"]}
+    assert got == {ids["head"]: ("plate_drive", "head"), ids["plate_drive"]: ("plate_renamed", "plate_drive")}, got
+    view = b.view(renamed["store"], renamed["rev"])
+    assert {d["id"]: d.get("channel") for d in view["drivers"]} == {ids["head"]: "head",
+                                                                    ids["plate_drive"]: "plate_drive"}, view["drivers"]
+    # `channel` is written only by import and migration: a rename that tries to carry one is refused, nothing written
+    before = c.snapshot(renamed["store"])
+    err = c.error(c.cli("scene", "edit", renamed["rev"], "--store", renamed["store"], "--patch", write_patch(
+        renamed["tmp"] / "p_channel.json",
+        [{"op": "rename", "id": ids["plate_drive"], "display_name": "plate_x", "channel": "plate_x"}])))
+    assert err["code"] == "invalid" and err["at"].startswith("patch.ops[0]"), err
+    assert c.snapshot(renamed["store"]) == before
+    # the motion keyed by the channel (the unchanged fixture motion) runs, and the model is the v1 generator's
+    proc = t.candidate_run(renamed["build"], world["motion"], renamed["tmp"] / "runs_channel", world["env"], name="channel")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    mine = (t.run_folder(proc) / "model.feb").read_text(encoding="iso-8859-1")
+    assert t.first_difference(mine, reference_feb(world)) is None
+
+
+def test_adr63_after_a_rename_a_motion_keyed_by_the_new_display_name_is_refused_before_the_solver_starts(
+        world, renamed, tmp_path):
+    m = b.manifest(renamed["store"], renamed["rev"])
+    (plate,) = [d for d in m["drivers"] if d["id"] == renamed["ids"]["plate_drive"]]
+    assert (plate["display_name"], plate.get("channel")) == ("plate_renamed", "plate_drive"), plate
+    motion = rekeyed_motion(world, tmp_path / "m_display.json", "plate_drive", "plate_renamed")
+    marker = tmp_path / "solver_ran.txt"
+    env = t.standin(tmp_path, {"ran_marker": str(marker)})
+    err = c.error(t.candidate_run(renamed["build"], motion, tmp_path / "runs", env, name="display"))
+    assert err["code"] == "invalid" and "plate_renamed" in err["at"], err
+    assert not marker.exists(), "the solver was started for a motion whose driver key is a display name"
+    assert not (tmp_path / "runs").exists() or not any((tmp_path / "runs").iterdir())
+
+
+def test_adr63_build_and_candidate_run_match_motion_drivers_by_channel_not_by_the_v1_name(world, tmp_path):
+    """A revision whose `plate_drive` driver carries the channel "plate_channel" (written by hand, as the T-45 schema
+    tests publish a changed manifest; through the commands only import and migration write a channel). The channel
+    is the only key the motion may use: keyed by it the run starts and the model is still the v1 generator's (the FEBio
+    names belong to legacy-v1 and stay the v1 names); keyed by the v1 name it is refused before the solver starts."""
+    store = tmp_path / "store"
+    shutil.copytree(world["store"], store)
+
+    def rechannel(m):
+        m["drivers"][driver_index(m, "plate_drive")]["channel"] = "plate_channel"
+
+    rev = b.hand_edit(store, world["rev"], rechannel)
+    view = b.view(store, rev)
+    assert [(d["display_name"], d.get("channel")) for d in view["drivers"]] == [
+        ("head", "head"), ("plate_drive", "plate_channel")], view["drivers"]
+    t.build(rev, store, tmp_path / "build")
+    motion = rekeyed_motion(world, tmp_path / "m_channel.json", "plate_drive", "plate_channel")
+    proc = t.candidate_run(tmp_path / "build", motion, tmp_path / "runs_channel", world["env"], name="channel")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    mine = (t.run_folder(proc) / "model.feb").read_text(encoding="iso-8859-1")
+    assert t.first_difference(mine, reference_feb(world)) is None
+    marker = tmp_path / "solver_ran.txt"
+    env = t.standin(tmp_path, {"ran_marker": str(marker)})
+    err = c.error(t.candidate_run(tmp_path / "build", world["motion"], tmp_path / "runs_v1", env, name="v1name"))
+    assert err["code"] == "invalid" and "plate_drive" in err["at"], err
+    assert not marker.exists(), "the solver was started for a motion keyed by the v1 name instead of the channel"
+
+
+def _drop(row):
+    row.pop("channel", None)
+
+
+def _set(value):
+    def change(row):
+        row["channel"] = value
+    return change
+
+
+BAD_CHANNELS = {
+    "missing": _drop,                   # an asrp-scene/2 revision written before ADR-63
+    "empty": _set(""),
+    "non_ascii": _set("platé_drive"),
+    "not_text": _set(7),
+    "shared": _set("head"),             # the other driver's channel (its v1 name)
+}
+
+
+@pytest.mark.parametrize("case", sorted(BAD_CHANNELS))
+def test_adr63_a_v2_revision_with_a_missing_or_bad_driver_channel_is_refused_on_read_at_that_field(world, tmp_path, case):
+    """Read time, not only write time: ADR-63 says a v2 revision without `channel` is refused when read, as a structure
+    error at that driver. Empty, non-ASCII, non-text and shared channels break the same key the motion is matched by,
+    so they are structure too (ADR-56 keeps only parameter value ranges out of the read), and every reader refuses them
+    at the field: `scene inspect`, `build` (before it writes anything) and `scene edit` (before it publishes)."""
+    store = tmp_path / "store"
+    shutil.copytree(world["store"], store)
+
+    def good(m):  # positive control: the same hand edit with a valid channel reads fine
+        m["drivers"][driver_index(m, "plate_drive")]["channel"] = "plate_ok"
+
+    control = b.hand_edit(store, world["rev"], good)
+    assert [d.get("channel") for d in b.view(store, control)["drivers"]] == ["head", "plate_ok"]
+
+    index = driver_index(b.manifest(store, world["rev"]), "plate_drive")
+    bad = b.hand_edit(store, world["rev"], lambda m: BAD_CHANNELS[case](m["drivers"][index]))
+    wanted = {f"scene.json#/drivers/{index}/channel"}
+    if case == "shared":
+        wanted.add(f"scene.json#/drivers/{driver_index(b.manifest(store, world['rev']), 'head')}/channel")
+    err = c.error(c.cli("scene", "inspect", bad, "--store", store))
+    assert err["code"] == "invalid" and err["at"] in wanted, err
+    err = c.error(c.cli("build", bad, "--store", store, "--profile", "legacy-v1", "--out", tmp_path / "b"))
+    assert err["code"] == "invalid" and err["at"] in wanted, err
+    assert not (tmp_path / "b").exists()
+    head = next(d["id"] for d in b.manifest(store, world["rev"])["drivers"] if d["display_name"] == "head")
+    before = c.snapshot(store)
+    err = c.error(c.cli("scene", "edit", bad, "--store", store, "--patch", write_patch(
+        tmp_path / "p.json", [{"op": "rename", "id": head, "display_name": "head_shown"}])))
+    assert err["code"] == "invalid" and err["at"] in wanted, err
+    assert c.snapshot(store) == before, "a refused edit left a new version or event behind"

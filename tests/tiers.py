@@ -93,6 +93,10 @@ HEAVY = {
     # 2026-12-06, which alone broke the everyday level's 60 s budget (an outside review found it).
     "tests/test_t46_milestone.py": T46,
     "tests/test_t46_contract.py": T46,
+    # ADR-63 point 2: build, candidate run, results inspect and export through the CLI with the v1 modules unimportable.
+    "tests/test_t46_without_v1.py": (*T46, "tests/test_import_direction.py"),
+    # ADR-63 point 3: the build record per object ID, one tissue under legacy-v1, the run reading it.
+    "tests/test_t46_build_objects.py": T46,
 }
 
 # Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and
