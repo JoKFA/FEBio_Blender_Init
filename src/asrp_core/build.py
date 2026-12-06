@@ -77,7 +77,7 @@ def _labels(manifest, table):
 def _body_tables(manifest, targets):
     labels = _labels(manifest, "drivers")
     drivers = {}
-    for i, row in enumerate(manifest["drivers"]):
+    for row in manifest["drivers"]:
         blend, hinge = row["blend"], row["hinge"]
         drivers[row["id"]] = dict(id=row["id"], name=labels[row["id"]], hinge=_values(hinge) if hinge else None,
                                   blend=dict(of=blend["of"], relative_to=blend["relative_to"],

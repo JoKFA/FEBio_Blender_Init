@@ -1,0 +1,200 @@
+"""Assemble and verify a published cold-start result from its archived evidence."""
+
+from pathlib import Path
+
+import numpy as np
+
+from asrp_core import build, playback, results, trajectory
+from asrp_core import revision_store as store
+from asrp_core import scene_v2 as v2
+from asrp_core.revision_store import RevisionError
+
+KIND = "candidate_cold_start"
+WRITER = "asrp-cold-start/1"
+STREAM = "asrp-result-stream/1"
+RUN = "candidate-run.json"
+CHECKS = "checks.json"
+BUILD_DIR = "build/"
+MOTION = "inputs/trajectory.json"
+SAMPLES = "samples.json"
+RESERVED = {
+    MOTION: "asrp-trajectory/1", SAMPLES: "asrp-cold-start-samples/1", RUN: WRITER, CHECKS: "asrp-cold-start-checks/1",
+    "model.feb": "febio/4.0", "model.log": "text", "positions.txt": "text",
+}
+AT = "results.json#"
+LAYERS = ("physics", "final")
+
+
+def _timeline(frames, fps):
+    return dict(fps=fps, absolute_frames=list(range(frames)), seconds=[i / fps for i in range(frames)])
+
+
+def _subject(execution, record, run_name):
+    return dict(kind=KIND, id="cold-start." + execution["attempt_uuid"], recorded_run_id=run_name,
+                build_id=record["build_id"], continuable=False, session_id=None, state_id=None,
+                parent_state_id=None, absent_reason=None)
+
+
+def _surface(row, ref):
+    return dict(object_id=row["object_id"], surface_id=row["surface_id"], reference_sha256=row["reference_sha256"],
+                rest=ref, order_scope=row["order_scope"], vertex_count=row["vertex_count"])
+
+
+def _producer(surface, layer):
+    if not surface["tissue"]:
+        return "rigid_transform"
+    return "tet_embedding" if layer == "physics" else "landmark_skinning"
+
+
+def _paths(surface, layer):
+    base = f"streams/{surface['surface_id']}/{layer}"
+    return (base + ".json", base + ".npy", base + ".pc2")
+
+
+def _unavailable(surface, layer, apply_landmarks):
+    if layer == "physics":
+        return None
+    if not surface["tissue"] or not surface["landmark"]:
+        return "no_display_processing"
+    return None if apply_landmarks else "landmark_layer_not_applied"
+
+
+def _header(surface, layer, frames, timeline, build_id, array):
+    return dict(format=STREAM, build_id=build_id, object_id=surface["object_id"], surface_id=surface["surface_id"],
+                reference_sha256=surface["reference_sha256"], layer=layer, producer=_producer(surface, layer),
+                coordinates=results.COORDINATES, timeline_sha256=store.sha256(store.canonical(timeline)),
+                shape=[frames, surface["vertex_count"], 3], array=array)
+
+
+def _stream(surface, layer, reason, header=None, array=None, shape=None):
+    return dict(object_id=surface["object_id"], surface_id=surface["surface_id"], layer=layer,
+                producer=_producer(surface, layer) if reason is None else None,
+                available=reason is None, reason=reason, header=header, array=array, shape=shape,
+                dtype="float64" if reason is None else None, first_row=0 if reason is None else None)
+
+
+def _track(surface, transforms):
+    return dict(object_id=surface["object_id"], surface_id=surface["surface_id"],
+                producer=_producer(surface, "physics"), transforms=transforms)
+
+
+def _rigid_positions(rest, transforms):
+    matrices = np.array(transforms).reshape(-1, 4, 4)
+    vertices = np.array(rest["vertices_mm"])
+    return np.array([vertices @ m[:3, :3].T + m[:3, 3] for m in matrices])
+
+
+def store_layers(snapshot, physics, final, execution, payloads):
+    record = snapshot.record
+    timeline = _timeline(execution["frames"], execution["fps"])
+    for row in record["result_seed"]["surfaces"]:
+        if row["tissue"]:
+            layers = (physics, final)
+        else:
+            transforms = execution["rigid_tracks"][row["object_id"]]
+            layers = (_rigid_positions(snapshot.rests[row["surface_id"]], transforms), None)
+        for layer, values in zip(LAYERS, layers, strict=True):
+            if values is None:
+                continue
+            header_name, array_name, pc2_name = _paths(row, layer)
+            array = build.array_file(payloads, array_name, "<f8", values)
+            header = _header(row, layer, execution["frames"], timeline, record["build_id"], array)
+            build.member(payloads, header_name, STREAM, store.canonical(header))
+            if row["tissue"]:
+                with np.errstate(over="ignore"):
+                    rounded = values.astype("<f4")
+                v2.require(np.isfinite(rounded).all(), array_name, "Display array does not fit PC2 float32")
+                build.member(payloads, pc2_name, "pc2/1", playback.pack_pc2(rounded))
+
+
+def _object(data, name):
+    value = store.strict_json(data, name)
+    v2.require(isinstance(value, dict) and store.canonical(value) == data, name, "Expected a canonical object")
+    return value
+
+
+def derive(root, data, formats, snapshot=None):
+    """Verify contents and derive every public manifest field from the same bytes."""
+    def need(name, fmt):
+        if name not in data:
+            raise RevisionError("missing", "Required candidate evidence is missing", name)
+        v2.require(formats[name] == fmt, name, "Unexpected evidence format")
+        return results.file_ref(name, fmt, data[name])
+
+    try:
+        return _derive(root, data, need, snapshot)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError) as exc:
+        raise RevisionError("invalid", "Invalid candidate result evidence: " + str(exc), "results.json") from exc
+
+
+def _derive(root, data, need, snapshot):
+    evidence = [need(name, fmt) for name, fmt in RESERVED.items()]
+    build_files = {name[len(BUILD_DIR):]: raw for name, raw in data.items() if name.startswith(BUILD_DIR)}
+    if build.NAME not in build_files:
+        raise RevisionError("missing", "Candidate run lacks its sealed build", BUILD_DIR + build.NAME)
+    snapshot = snapshot or build.load(Path(root) / "build", sealed=build_files)
+    record = snapshot.record
+    v2.require(build_files == snapshot.files, AT + "/evidence", "Candidate build snapshot closure differs")
+    evidence.append(need(BUILD_DIR + build.NAME, build.FORMAT))
+    evidence.extend(need(BUILD_DIR + f["path"], f["format"]) for f in record["files"])
+    execution, check = _object(data[RUN], RUN), _object(data[CHECKS], CHECKS)
+    frames, fps = execution["frames"], execution["fps"]
+    v2.require(store.is_uuid4(execution["attempt_uuid"]) and execution["format"] == WRITER
+               and execution["build_id"] == record["build_id"] and execution["recorded_run_id"] == root.name,
+               AT + "/subject")
+    v2.require(v2.count(frames) and frames >= 2 and fps == record["solver_defaults"]["values"]["fps"], AT + "/timeline")
+    timeline = _timeline(frames, fps)
+    motion = store.strict_json(data[MOTION], MOTION)
+    v2.require(motion["frames"] == frames and abs(motion["fps"] - fps) <= 1e-9
+               and execution["landmarks_applied"] == (motion.get("landmarks") is not None), AT + "/timeline")
+    samples = _object(data[SAMPLES], SAMPLES)
+    v2.require(samples["build_id"] == record["build_id"] and samples["frames"] == frames and samples["fps"] == fps,
+               AT + "/evidence")
+    v2.require(execution["status"] == "complete" and check["publish"] is True and
+               check["build_id"] == record["build_id"] and check["attempt_uuid"] == execution["attempt_uuid"],
+               AT + "/status")
+    v2.require(check["plausibility_passed"] is (not check["warnings"]) and isinstance(check["warnings"], list)
+               and all(check["checks"][name]["passed"] in (True, None) for name in ("b", "b2", "c"))
+               and len(check["records"]["record_times"]) == frames - 1, AT + "/status")
+    if execution["keep_xplt"]:
+        evidence.append(need("model.xplt", "febio-xplt"))
+    surfaces, streams, tracks = [], [], []
+    for row in record["result_seed"]["surfaces"]:
+        ref = row["rest"]
+        surfaces.append(_surface(row, need(BUILD_DIR + ref["path"], ref["format"])))
+        for layer in LAYERS:
+            reason = _unavailable(row, layer, execution["landmarks_applied"])
+            if reason:
+                streams.append(_stream(row, layer, reason))
+                continue
+            header_name, array_name, pc2_name = _paths(row, layer)
+            header, array = need(header_name, STREAM), need(array_name, "npy")
+            expected = _header(row, layer, frames, timeline, record["build_id"], array)
+            v2.require(_object(data[header_name], header_name) == expected, header_name,
+                       "Stream header differs from the sealed surface, timeline or layer")
+            values = build.read_array(data, array, "<f8", (row["vertex_count"], 3), frames)
+            evidence.extend((header, array))
+            if row["tissue"]:
+                evidence.append(need(pc2_name, "pc2/1"))
+                with np.errstate(over="ignore"):
+                    rounded = values.astype("<f4")
+                v2.require(np.isfinite(rounded).all() and playback.pack_pc2(rounded) == data[pc2_name], pc2_name,
+                           "PC2 differs from the float32 view of the archived layer")
+            else:
+                transforms = execution["rigid_tracks"][row["object_id"]]
+                v2.require(len(transforms) == frames and all(
+                    isinstance(m, list) and trajectory.rigid_problem(m) is None for m in transforms),
+                    AT + v2.pointer("rigid_tracks", len(tracks)), "Invalid rigid transforms")
+                rest = snapshot.rests[row["surface_id"]]
+                v2.require(np.array_equal(_rigid_positions(rest, transforms), values), array_name,
+                           "Rigid positions differ from the archived transform")
+                tracks.append(_track(row, transforms))
+            streams.append(_stream(row, layer, None, header, array, expected["shape"]))
+    v2.require({ref["path"] for ref in evidence} == set(data), AT + "/evidence", "Unexpected candidate evidence")
+    return dict(format=results.FORMAT, subject=_subject(execution, record, root.name),
+                scene=dict(**record["result_seed"]["scene"], verification="sealed_build"),
+                coordinates=results.COORDINATES, producer=dict(adapter=None, writer=WRITER, software=execution["software"]),
+                evidence=sorted(evidence, key=lambda item: item["path"]), surfaces=surfaces, streams=streams,
+                timeline=timeline, rigid_tracks=tracks, status=dict(execution="complete", verification_scope="sealed_build",
+                warnings=check["warnings"], plausibility_passed=check["plausibility_passed"]))
+

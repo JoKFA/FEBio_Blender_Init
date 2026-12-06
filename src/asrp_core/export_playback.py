@@ -93,12 +93,15 @@ def _rest(root: Path, surface: dict) -> tuple[list, list]:
     data = _file(root, ref)
     if ref["format"] == "obj":
         vertices, faces = scene_view.read_obj(data, ref["path"])
+    elif ref["format"] == "asrp-rest-mesh/1":
+        data = strict_json(data, ref["path"])
+        vertices, faces = data["vertices_mm"], data["faces"]
     elif ref["format"] == results_bundle.PLAYBACK_FORMAT:
         package = strict_json(data, ref["path"])
         vertices, faces = package["vertices"], package["faces"]
     else:
         raise RevisionError("unsupported_format", "The rest surface is in a format this export does not read",
-                            ref["path"], ["obj", results_bundle.PLAYBACK_FORMAT], ref["format"])
+                            ref["path"], ["obj", "asrp-rest-mesh/1", results_bundle.PLAYBACK_FORMAT], ref["format"])
     actual = scene_view.reference_sha256(vertices, faces)
     if actual != surface["reference_sha256"]:
         raise RevisionError("digest_mismatch", "The rest surface differs from its reference fingerprint", ref["path"],
