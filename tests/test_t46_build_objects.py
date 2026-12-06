@@ -232,3 +232,43 @@ def test_the_run_copy_of_the_build_is_the_build(world, run):
     copied = {p.relative_to(run["folder"] / "build").as_posix(): p.read_bytes()
               for p in (run["folder"] / "build").rglob("*") if p.is_file()}
     assert built == copied
+
+
+# --- (4) a configurable start ID (ADR-63 point 3) -----------------------------------------------------------------------
+# Added after the T-46 cross-card review (2026-12-06): the promise had no test. Expected values: the same scene and
+# motion built from ID 1 (the run above) and from ID 1001 must give the same physics and final arrays bit for bit,
+# since only the FEBio labels move; the model's node IDs must be the record's ranges shifted by 1000.
+
+SHIFT = 1000
+
+
+def test_a_build_from_start_id_1001_runs_to_the_same_arrays_with_every_id_shifted(world, run):
+    profile = json.loads((Path(__file__).resolve().parents[1] / "src/asrp_core/profiles/legacy-v1.json").read_text())
+    profile["start_id"] = START + SHIFT
+    # A profile file may not use the packaged lips rule; on this box (not the v1 lips) that rule means no seam anyway.
+    profile["mesh"]["default"]["seam"] = "none"
+    path = world["tmp"] / "start_1001.json"
+    path.write_text(json.dumps(profile), encoding="utf-8")
+    out = world["tmp"] / "build_1001"
+    c.ok(c.cli("build", world["rev"], "--store", world["store"], "--profile", path, "--out", out))
+    proc = t.candidate_run(out, world["motion"], world["tmp"] / "runs_1001", world["env"], name="start1001")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    folder = t.run_folder(proc)
+    manifest = c.ok(c.cli("results", "inspect", folder))
+    for layer in ("physics", "final"):
+        shifted = t.load_array(folder, t.stream(manifest, world["tissue"], layer)["array"])
+        base = t.load_array(run["folder"], t.stream(run["manifest"], world["tissue"], layer)["array"])
+        assert shifted.shape == base.shape and np.array_equal(shifted, base), layer
+
+    record = json.loads((out / "build.json").read_text(encoding="utf-8"))
+    base_record = world["record"]
+    entry, base_entry = tissue_numbering(record)[world["tissue"]], tissue_numbering(base_record)[world["tissue"]]
+    assert entry["nodes"] == [START + SHIFT, START + SHIFT + NODES - 1]
+    assert entry["elements"] == [START + SHIFT, START + SHIFT + TETS - 1]
+    assert entry["nodes"] == [x + SHIFT for x in base_entry["nodes"]]
+    model = feb_ranges(ET.parse(folder / "model.feb").getroot())
+    assert model["nodes"] == list(range(START + SHIFT, START + SHIFT + len(model["nodes"])))
+    ids, used = model["elements"][entry["domain"]]
+    assert set(ids) == span(entry["elements"], "elements") and set(used) == span(entry["nodes"], "nodes")
+    for row, base_row in zip(bodies(record).values(), bodies(base_record).values(), strict=True):
+        assert row["stub"] == [x + SHIFT for x in base_row["stub"]] and row["anchors"] == [x + SHIFT for x in base_row["anchors"]]

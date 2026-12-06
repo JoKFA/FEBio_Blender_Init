@@ -22,7 +22,6 @@ V1 = {"generate", "simulate", "scene", "v1_revision", "legacy_results", "scene_m
 
 # (importer, v1 module) -> the active card that removes the import, and why it is still there.
 ALLOWED = {
-    # T-46's own borrowings; its fix round copies or rewrites what they use and deletes these lines.
     # Readers of v1 revisions and legacy runs still in the store; they go with the v1 formats.
     ("revision_store", "v1_revision"): "T-55: the store still reads frozen v1 revisions",
     ("results", "legacy_results"): "T-55: results inspect still reads legacy run folders",
@@ -38,7 +37,7 @@ ALLOWED = {
     ("ziva_compare", "scene"): "T-55: compare reads the new results manifest",
     ("ziva_compare", "simulate"): "T-55: compare reads the new results manifest",
     ("asset.lab", "scene"): "T-55: the prototype's lab asset loader",
-    ("final_shape", "scene"): "T-52: the shared landmark geometry leaves the v1 scene",
+    ("final_shape", "scene"): "T-55: the landmark geometry it shares with compare leaves the v1 scene",
 }
 
 STATUS = re.compile(r"^(?:- \*\*状态\*\*：|\| \*\*状态\*\* \|)[ \t]*(.*)$", re.M)  # as in tools/close_card.py
@@ -101,6 +100,80 @@ def problems(found: set[tuple[str, str]], allowed: dict[tuple[str, str], str], a
 
 def test_no_foundation_module_imports_v1_outside_the_allowed_list():
     assert problems(edges(), ALLOWED, card_is_active) == []
+
+
+# The scan above sees only direct imports. The T-46 cross-card review (2026-12-06) found ziva_bundle importing two
+# constants from asset.lab, which loads the v1 scene, so T-55 deleting scene.py would have broken the Ziva import.
+# This check loads every foundation module with the v1 modules made unimportable, as after T-55.
+LOADER = r"""
+import importlib, importlib.abc, json, sys
+sys.path.insert(0, sys.argv[4])
+package, v1, modules = sys.argv[1], set(json.loads(sys.argv[2])), json.loads(sys.argv[3])
+
+class Removed(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        parts = name.split(".")
+        if parts[0] == package and len(parts) > 1 and parts[1] in v1:
+            raise ImportError("removed with v1: " + name)
+
+sys.meta_path.insert(0, Removed())
+failures = {}
+for module in modules:
+    try:
+        importlib.import_module(package + "." + module)
+    except Exception as exc:
+        failures[module] = f"{type(exc).__name__}: {exc}"
+print(json.dumps(failures))
+"""
+
+
+def load_failures(src: Path, package: str, v1: set[str], modules: list[str]) -> dict[str, str]:
+    """Import each module in a fresh interpreter whose v1 modules are unimportable; module -> why it failed."""
+    import json
+    import subprocess
+    import sys
+
+    proc = subprocess.run([sys.executable, "-I", "-c", LOADER, package, json.dumps(sorted(v1)), json.dumps(modules),
+                           str(src)], cwd=src, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def load_problems(failures: dict[str, str], allowed: dict[tuple[str, str], str]) -> list[str]:
+    """A module may fail to load without v1 only if ALLOWED lists it as an importer; anything else that fails reaches
+    v1 through a listed module, which the direct scan cannot see."""
+    listed = {importer for importer, _ in allowed}
+    return [f"{module} cannot load once v1 is deleted ({why}); copy what it uses instead of importing it"
+            for module, why in sorted(failures.items()) if module not in listed]
+
+
+def foundation_modules(src: Path, package: str, v1: set[str]) -> list[str]:
+    root = src / package
+    names = (".".join(p.relative_to(root).with_suffix("").parts) for p in root.rglob("*.py"))
+    return sorted(n.removesuffix(".__init__") for n in names
+                  if n.split(".")[-1] != "__main__" and n != "__init__" and n.split(".")[0] not in v1)
+
+
+def test_every_foundation_module_still_loads_with_the_v1_modules_deleted():
+    modules = foundation_modules(SRC.parent, "asrp_core", V1)
+    assert len(modules) > 30 and "build" in modules and "ziva_bundle" in modules
+    assert load_problems(load_failures(SRC.parent, "asrp_core", V1, modules), ALLOWED) == []
+
+
+def test_the_load_check_catches_an_import_of_v1_through_a_listed_module(tmp_path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "generate.py").write_text("X = 1\n")
+    (pkg / "lab.py").write_text("from pkg import generate\nSCALE = 0.67\n")      # listed: its card removes it
+    (pkg / "bundle.py").write_text("from pkg.lab import SCALE\n")               # not listed: reaches v1 via lab
+    (pkg / "clean.py").write_text("SCALE = 0.67\n")
+    modules = foundation_modules(tmp_path, "pkg", {"generate"})
+    assert modules == ["bundle", "clean", "lab"]
+    failures = load_failures(tmp_path, "pkg", {"generate"}, modules)
+    assert set(failures) == {"bundle", "lab"}
+    found = load_problems(failures, {("lab", "generate"): "T-55: x"})
+    assert len(found) == 1 and found[0].startswith("bundle cannot load")
 
 
 def test_the_check_can_fail():
