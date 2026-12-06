@@ -142,9 +142,11 @@ def load_failures(src: Path, package: str, v1: set[str], modules: list[str]) -> 
 def load_problems(failures: dict[str, str], allowed: dict[tuple[str, str], str]) -> list[str]:
     """A module may fail to load without v1 only if ALLOWED lists it as an importer; anything else that fails reaches
     v1 through a listed module, which the direct scan cannot see."""
-    listed = {importer for importer, _ in allowed}
+    def excused(module: str, why: str) -> bool:  # only the v1 import ALLOWED lists for it, nothing else
+        return any(importer == module and re.search(rf"removed with v1: \w+\.{v1}$", why)
+                   for importer, v1 in allowed)
     return [f"{module} cannot load once v1 is deleted ({why}); copy what it uses instead of importing it"
-            for module, why in sorted(failures.items()) if module not in listed]
+            for module, why in sorted(failures.items()) if not excused(module, why)]
 
 
 def foundation_modules(src: Path, package: str, v1: set[str]) -> list[str]:
@@ -174,6 +176,9 @@ def test_the_load_check_catches_an_import_of_v1_through_a_listed_module(tmp_path
     assert set(failures) == {"bundle", "lab"}
     found = load_problems(failures, {("lab", "generate"): "T-55: x"})
     assert len(found) == 1 and found[0].startswith("bundle cannot load")
+    # A listed module is excused only for the v1 import it is listed for, not for any other failure.
+    assert load_problems({"lab": "ImportError: removed with v1: pkg.simulate"}, {("lab", "generate"): "T-55: x"})
+    assert load_problems({"lab": "ModuleNotFoundError: No module named 'x'"}, {("lab", "generate"): "T-55: x"})
 
 
 def test_the_check_can_fail():
