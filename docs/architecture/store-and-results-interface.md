@@ -235,7 +235,7 @@ asrp scene inspect R --store STORE [--expect-store-id U] [--edge ID --bundle DIR
 
 `BUNDLE` 是含 `seal.json` 的静态导出目录。`SOURCE` 是含 `scene.json` 及其依赖的 v1 目录，例如 `import-asset` 生成的两种嘴唇场景。导入返回 `revision`、`store_id`、`event_id`、`warnings`，历史事件的 `source_hint` 记下来源目录的绝对路径。每次导入分配新 ID，可共享字节相同的 blob。
 
-v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
+v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。每个驱动带 `channel`，即运动文件里这个驱动用的键；运动按它对到驱动 ID，`rename` 不改它，v1 迁移取 v1 驱动名（[ADR-63](../decisions/ADR-63.md)）。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
 
 权重表未列的行取表的 `default`。一行都没列的空表 `status` 为 `empty_sparse`，同样按 `default` 整面填充入库并给出 blob，`handling` 为 `["filled_default","empty_sparse"]`（v1 迁移前面另有 `legacy_exact`）。静态包的 `default` 是导出器读到的属性默认值（`tools/ziva_machine_export.py` 的 `weight_maps`），演示包的 23 张空表都是 `1.0`，即整面参与；v1 只列非零行，迁移用 `0.0`，空表即无参与行。`not_exported`、`unreadable` 没有 blob。
 
