@@ -210,6 +210,21 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_build(args: argparse.Namespace) -> int:
+    from asrp_core import build
+    from asrp_core.cli_common import error_exit, write_json
+    from asrp_core.revision_store import RevisionError
+
+    try:
+        result = build.create(args.store, args.revision, args.profile, args.out, args.expect_store_id)
+    except RevisionError as exc:
+        return error_exit(exc)
+    except OSError as exc:
+        return error_exit(RevisionError("io", exc.strerror, exc.filename))
+    write_json(sys.stdout, result)
+    return 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from pathlib import Path
 
@@ -463,7 +478,7 @@ def main(argv: list[str] | None = None) -> int:
     store_run = group == ["run"] and any(
         arg.split("=", 1)[0] in ("--store", "--expect-store-id", "--job") for arg in argv[1:option_end]
     )
-    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"]) or store_run
+    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"], ["build"]) or store_run
                     else argparse.ArgumentParser)
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
@@ -536,6 +551,14 @@ def main(argv: list[str] | None = None) -> int:
                    help=f"FEBio threads (default {febio.DEFAULT_THREADS}, never more than this machine's CPUs); "
                         "1 gives bit-identical results, more gives results within 1e-9 mm")
     r.set_defaults(func=cmd_run)
+
+    b = sub.add_parser("build", allow_abbrev=False, help="seal a v2 scene revision as a reusable solver build")
+    b.add_argument("revision")
+    b.add_argument("--store", required=True)
+    b.add_argument("--profile", required=True)
+    b.add_argument("--out", required=True)
+    b.add_argument("--expect-store-id")
+    b.set_defaults(func=cmd_build)
 
     jobs = sub.add_parser("jobs", help="find persisted jobs for a document and binding")
     mailbox = jobs.add_subparsers(dest="jobs_command", required=True)

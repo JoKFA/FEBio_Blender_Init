@@ -549,14 +549,14 @@ MIN_DIHEDRAL_DEG = 5.0
 MIN_TET_VOLUME_MM3 = 0.001
 
 
-def check(mesh: TetMesh, vertices_mm, triangles, step_mm: float = 0.25) -> Report:
+def check(mesh: TetMesh, vertices_mm, triangles, step_mm: float = 0.25, *, lip_seam: bool = True) -> Report:
     """Measure a tet mesh against the surface it came from; failures lists what is wrong."""
     vertices = np.asarray(vertices_mm, dtype=float)
     triangles = np.asarray(triangles)
     q = quality(mesh)
     topo = topology(mesh)
     _, _, _, surface_genus = surface_topology(triangles)
-    xs = slice_positions(vertices, step_mm)
+    xs = slice_positions(vertices, step_mm) if lip_seam else ()
     want = separation(vertices, triangles, xs)
     got = separation(mesh.nodes, mesh.tets, xs)
     # Where a self-intersecting surface crosses the slit shut and it opens again further out, the
@@ -585,7 +585,7 @@ def check(mesh: TetMesh, vertices_mm, triangles, step_mm: float = 0.25) -> Repor
         failures.append(
             f"boundary is not a manifold: {topo.nonmanifold_edges} edges, {topo.nonmanifold_vertices} vertices"
         )
-    if topo.boundary_genus != expected_genus:
+    if lip_seam and topo.boundary_genus != expected_genus:
         failures.append(
             f"boundary genus {topo.boundary_genus}, expected {expected_genus} (the surface's {surface_genus} "
             f"plus {expected_genus - surface_genus} pockets where the slit opens again)"
@@ -716,7 +716,7 @@ class LatticeReport:
     outside_count: int  # display vertices outside every tet, beyond LATTICE_OUTSIDE_TOL_MM
     outside_max_mm: float
     embedded_rest_max_mm: float  # largest difference between the embedded display mesh at rest and the surface
-    rebuild_identical: bool  # building again from the same input gives the same content hash
+    rebuild_identical: bool | None  # building again from the same input gives the same content hash
     cubes_touched: int  # cubes a surface sample falls in
     cubes_kept: int  # touched cubes plus the ones they enclose
     boundary_genus: int  # informational: a welded lattice need not have a manifold boundary
@@ -724,7 +724,8 @@ class LatticeReport:
     failures: list[str]
 
 
-def check_lattice(mesh: TetMesh, vertices_mm, triangles, cell_mm: float, shift_mm=(0.0, 0.0, 0.0)) -> LatticeReport:
+def check_lattice(mesh: TetMesh, vertices_mm, triangles, cell_mm: float, shift_mm=(0.0, 0.0, 0.0), *,
+                  check_rebuild: bool = True) -> LatticeReport:
     """The checks a lattice mesh must pass before it is saved (ADR-44): its own, not `check`'s.
 
     `check` asks for what fTetWild is meant to give (lips apart, manifold boundary, the surface's
@@ -749,9 +750,12 @@ def check_lattice(mesh: TetMesh, vertices_mm, triangles, cell_mm: float, shift_m
         rest_error = float(np.linalg.norm(embed.apply(embedding, mesh.nodes) - vertices, axis=1).max())
     else:
         rest_error = float("inf")
-    again = lattice_tetrahedralize(vertices, triangles, cell_mm, shift_mm)
-    identical = content_sha256(again.nodes, again.tets) == content_sha256(mesh.nodes, mesh.tets)
-    cubes, touched = lattice_cubes(vertices, triangles, cell_mm, shift_mm)
+    identical = None
+    cubes, touched = (), 0
+    if check_rebuild:
+        again = lattice_tetrahedralize(vertices, triangles, cell_mm, shift_mm)
+        identical = content_sha256(again.nodes, again.tets) == content_sha256(mesh.nodes, mesh.tets)
+        cubes, touched = lattice_cubes(vertices, triangles, cell_mm, shift_mm)
     bad_edges, _, _, genus = surface_topology(boundary_faces(mesh.tets))
 
     failures = []
@@ -772,7 +776,7 @@ def check_lattice(mesh: TetMesh, vertices_mm, triangles, cell_mm: float, shift_m
         )
     if rest_error > LATTICE_REST_TOL_MM:
         failures.append(f"the embedded display mesh at rest differs from the surface by {rest_error:.3g} mm")
-    if not identical:
+    if identical is False:
         failures.append("building again from the same input gave different bytes")
     return LatticeReport(
         q, components, int((counts > 2).sum()), int((out > LATTICE_OUTSIDE_TOL_MM).sum()), float(out.max()),

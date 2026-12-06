@@ -277,6 +277,43 @@ def _levels(stiffness: dict, tolerance: float = SPRING_LEVEL_TOLERANCE) -> tuple
     return levels.tolist(), {nd: int(w) for nd, w in zip(nodes, which)}, error
 
 
+def attachment_groups(attachments, mesh, e, level_tolerance=SPRING_LEVEL_TOLERANCE):
+    """Map attachment support, resolve hard priority and bin the surviving spring stiffnesses."""
+    groups, hard = [], {}
+    for a in attachments:
+        w = np.array([[i, x] for i, x in a.weights if x > 0], dtype=float).reshape(-1, 2)
+        verts, weights = w[:, 0].astype(int), w[:, 1]
+        g = Group(a.name, a.kind, a.target, verts, weights, np.unique(e.nodes[verts]),
+                  int((e.bary[verts] < 0).sum()), float(e.distance_mm[verts].max()))
+        if a.kind == "hard":
+            for n in g.nodes.tolist():
+                other = hard.get(n)
+                if other is not None and other[0] != a.target:
+                    raise GenerateError(
+                        f"tet node {n} is held hard by {other[1]!r} (to {other[0]!r}) and by {a.name!r} (to {a.target!r}): "
+                        "one node cannot join two rigid bodies (docs/05 section 3 rule 4)")
+                hard.setdefault(n, (a.target, a.name))
+        else:
+            g.base_stiffness = float(a.stiffness.value)
+            share = np.zeros(len(mesh.nodes))
+            np.add.at(share, e.nodes[verts], weights[:, None] * embed.spread(e.bary[verts]))
+            g.stiffness = {int(n): g.base_stiffness * float(share[n]) for n in g.nodes}
+        groups.append(g)
+    spring_groups = [g for g in groups if g.kind == "spring"]
+    for g in spring_groups:
+        held = [n for n in g.stiffness if n in hard]
+        g.conflicts = len(held)
+        for n in held:
+            del g.stiffness[n]
+    for g in spring_groups:
+        others = set().union(*[set(o.stiffness) for o in spring_groups if o is not g])
+        g.shared = len(set(g.stiffness) & others)
+        if g.stiffness:
+            g.levels, g.level_of, g.max_level_error = _levels(g.stiffness, level_tolerance)
+
+    return groups, hard
+
+
 def build(scene_path, trajectory_path, *, delta: float | None = None,
           level_tolerance: float = SPRING_LEVEL_TOLERANCE) -> Model:
     """Read and check the scene and the trajectory, map the attachments and write the .feb text.
@@ -352,37 +389,7 @@ def build(scene_path, trajectory_path, *, delta: float | None = None,
             f"median tet edge ({limit:.3f} mm): the display mesh and the tet mesh do not fit together (docs/05 "
             "section 3 rule 5). Regenerate the tet mesh from this surface")
 
-    groups, hard = [], {}
-    for a in s.attachments:
-        w = np.array([[i, x] for i, x in a.weights if x > 0], dtype=float).reshape(-1, 2)
-        verts, weights = w[:, 0].astype(int), w[:, 1]
-        g = Group(a.name, a.kind, a.target, verts, weights, np.unique(e.nodes[verts]),
-                  int((e.bary[verts] < 0).sum()), float(e.distance_mm[verts].max()))
-        if a.kind == "hard":
-            for n in g.nodes.tolist():
-                other = hard.get(n)
-                if other is not None and other[0] != a.target:
-                    raise GenerateError(
-                        f"tet node {n} is held hard by {other[1]!r} (to {other[0]!r}) and by {a.name!r} (to {a.target!r}): "
-                        "one node cannot join two rigid bodies (docs/05 section 3 rule 4)")
-                hard.setdefault(n, (a.target, a.name))
-        else:
-            g.base_stiffness = float(a.stiffness.value)
-            share = np.zeros(len(mesh.nodes))
-            np.add.at(share, e.nodes[verts], weights[:, None] * embed.spread(e.bary[verts]))
-            g.stiffness = {int(n): g.base_stiffness * float(share[n]) for n in g.nodes}
-        groups.append(g)
-    spring_groups = [g for g in groups if g.kind == "spring"]
-    for g in spring_groups:
-        held = [n for n in g.stiffness if n in hard]
-        g.conflicts = len(held)
-        for n in held:
-            del g.stiffness[n]
-    for g in spring_groups:
-        others = set().union(*[set(o.stiffness) for o in spring_groups if o is not g])
-        g.shared = len(set(g.stiffness) & others)
-        if g.stiffness:
-            g.levels, g.level_of, g.max_level_error = _levels(g.stiffness, level_tolerance)
+    groups, hard = attachment_groups(s.attachments, mesh, e, level_tolerance)
 
     model = Model(s, scene_path, traj, k, fps, substeps, traj.frames, mesh, display, faces, e, h,
                   SPRING_OFFSET_EDGES * h * k if delta is None else float(delta), bodies, groups,
@@ -402,7 +409,8 @@ def build(scene_path, trajectory_path, *, delta: float | None = None,
     return model
 
 
-def _feb(m: Model) -> str:
+def allocate_nodes(m: Model):
+    """Assign bulk, stub and anchor rows in the prototype writer order."""
     n = len(m.mesh.nodes)
     k = m.k
     node_lines = [f'      <node id="{i + 1}">{_vec(p * k)}</node>' for i, p in enumerate(m.mesh.nodes)]
@@ -428,6 +436,13 @@ def _feb(m: Model) -> str:
                 next_id += 1
     m.springs = springs
     m.node_count = next_id - 1
+
+    return node_lines, bodies, springs, anchors_of
+
+
+def _feb(m: Model) -> str:
+    k = m.k
+    node_lines, bodies, springs, anchors_of = allocate_nodes(m)
 
     mat = m.scene.soft_tissues[0].material.params
     materials = [f"""    <material id="1" name="tissue" type="neo-Hookean">
