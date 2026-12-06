@@ -447,3 +447,152 @@ def test_a_numeric_edit_that_repeats_the_stored_value_is_still_an_event(world, t
     out = c.ok(c.cli("scene", "edit", world["rev"], "--store", store, "--patch",
                      patch(world, [{"op": "set_material", "id": world["tissue"], "field": "E_mpa", "value": t.E_BASE}])))
     assert len(c.events(store)) == events + 1 and out["parent_revision"] == world["rev"]
+
+
+# --- review follow-up (REVIEW_VERDICTS.md items 1 to 4; item 6 asks for these tests) -------------------------------------
+
+
+def top_face_node() -> int:
+    """1-based id of a tissue node on the top face (z = 10): held hard by the plate, so it must move exactly with it."""
+    nodes, _ = t.cs.box((10.0, 10.0, 10.0), (4, 4, 4))
+    (node,) = [i + 1 for i, p in enumerate(nodes) if p[2] > 10 - 1e-9 and abs(p[0] - 5.0) < 1e-9 and abs(p[1] - 5.0) < 1e-9]
+    return node
+
+
+def test_a_hard_held_node_that_drifts_publishes_nothing_even_when_every_volume_is_positive(world):
+    """Item 6, first bullet: check (b) fails (a node the plate holds moves 0.8 mm geometric against the plate) while
+    every element volume is positive, finite and inside [0.5, 2.0]. No results.json; the marker is there. (Checks b2 and
+    c cannot be made to fail by this stand-in: it moves no anchor and the fixture has no settled frame, c is None.)"""
+    moves = [{"node": top_face_node(), "from_step": 2, "vec": [0.4, 0.0, 0.0]}]
+    assert t.volume_truth(moves) == [], "the fixture must keep every volume ratio inside [0.5, 2.0] and positive"
+    proc = run(world, world["build"], {"move": moves}, "drift")
+    err = assert_no_publication(world, "drift", proc, {"invalid"})
+    assert err["at"] == "checks.json#/checks/b", err
+
+
+@pytest.fixture(scope="module")
+def published(world):
+    """A clean candidate run and a ratio-2.2 candidate run, both published and inspectable (never modified: the tests
+    copy them)."""
+    vec, _ = t.corner_move(1.0, 2.2)
+    clean = run(world, world["build"], None, "pub_clean")
+    ratio = run(world, world["build"], {"move": [{"node": 1, "from_step": 3, "vec": vec}]}, "pub_ratio")
+    assert clean.returncode == 0 and ratio.returncode == 0, clean.stderr + ratio.stderr
+    return {"clean": t.run_folder(clean), "ratio": t.run_folder(ratio)}
+
+
+def doctored(world, published, kind: str, mutate, name: str) -> Path:
+    copy = world["tmp"] / f"doctored_{name}" / published[kind].name
+    shutil.copytree(published[kind], copy)
+    t.reseal_checks(copy, mutate)
+    return copy
+
+
+def test_the_resealing_helper_alone_changes_nothing_a_reader_can_see(world, published):
+    """The positive control of the refusals below: the same re-sealing with nothing changed still inspects, for a
+    clean run and for the genuine volume-warning run. So the refusals come from the doctored value, not the helper."""
+    for kind in ("clean", "ratio"):
+        folder = doctored(world, published, kind, lambda checks: None, f"control_{kind}")
+        mf = c.ok(c.cli("results", "inspect", folder))
+        assert mf["status"]["execution"] == "complete"
+    assert c.ok(c.cli("results", "inspect", published["ratio"]))["status"]["plausibility_passed"] is False
+
+
+@pytest.mark.parametrize("item", ["b", "b2", "c"])
+def test_results_inspect_refuses_a_published_result_whose_checks_say_a_bone_or_sag_item_failed(world, published, item):
+    def fail(checks):
+        checks["checks"][item]["passed"] = False
+
+    folder = doctored(world, published, "clean", fail, f"item_{item}")
+    err = c.error(c.cli("results", "inspect", folder))
+    assert err["code"] == "invalid" and err["at"].startswith("checks.json"), err
+
+
+def test_results_inspect_refuses_a_failed_volume_item_whose_manifest_has_no_warning(world, published):
+    def strip(checks):
+        checks["warnings"] = []
+        checks["plausibility_passed"] = True
+
+    folder = doctored(world, published, "ratio", strip, "d_no_warning")
+    assert json.loads((folder / "checks.json").read_bytes())["checks"]["d"]["passed"] is False
+    err = c.error(c.cli("results", "inspect", folder))
+    assert err["code"] == "invalid" and err["at"].startswith("checks.json"), err
+
+
+def test_results_inspect_refuses_a_failed_volume_item_whose_only_warning_is_another_code(world, published):
+    def swap(checks):
+        checks["warnings"] = [{"code": "something_else", "object_id": world["tissue"], "element": 0, "frame": 3,
+                               "actual": 2.2, "expected": [0.5, 2.0]}]
+
+    folder = doctored(world, published, "ratio", swap, "d_other_warning")
+    err = c.error(c.cli("results", "inspect", folder))
+    assert err["code"] == "invalid" and err["at"].startswith("checks.json"), err
+
+
+def test_the_volume_warning_in_results_is_a_summary_not_one_entry_per_element_and_frame(world):
+    moves = t.growing_edges()
+    truth = t.volume_truth(moves)  # by hand: (frame, element, ratio), ordered by frame then element
+    assert len(truth) > 200 and all(r > 2.0 for _, _, r in truth), "the fixture is meant to be far above 100 pairs"
+    proc = run(world, world["build"], {"move": moves}, "summary")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    folder = t.run_folder(proc)
+    mf = c.ok(c.cli("results", "inspect", folder))
+    (warning,) = [w for w in mf["status"]["warnings"] if w["code"] == "volume_ratio_out_of_range"]
+    assert warning["count"] == len(truth)
+    top = max(r for _, _, r in truth)
+    last_frame = max(f for f, _, r in truth if r == top)
+    worst = warning["worst"]
+    assert set(worst) == {"object_id", "element", "frame", "ratio"}
+    assert worst["object_id"] == world["tissue"] and worst["frame"] == last_frame
+    assert worst["ratio"] == pytest.approx(top, rel=1e-6)
+    assert worst["element"] in {e for f, e, r in truth if f == last_frame and r == top}
+    examples = warning["examples"]
+    assert 1 <= len(examples) <= 100
+    assert all(set(e) == {"object_id", "element", "frame", "ratio"} and e["object_id"] == world["tissue"] for e in examples)
+    keys = [(e["frame"], e["element"]) for e in examples]
+    assert keys == sorted(keys) and len(set(keys)) == len(keys), "examples ordered by frame then element, no repeats"
+    by_pair = {(f, e): r for f, e, r in truth}
+    for e in examples:
+        assert by_pair[(e["frame"], e["element"])] == pytest.approx(e["ratio"], rel=1e-6), e
+    assert len(json.dumps(mf["status"]["warnings"])) < 40_000, "the manifest no longer grows with the element-frames"
+
+
+JUNK = ["Thumbs.db", "desktop.ini", ".DS_Store", "mesh/THUMBS.DB", "mesh/Desktop.INI", "deep/er/.ds_store"]
+
+
+def test_files_a_file_browser_leaves_in_the_build_folder_do_not_stop_a_run(world):
+    build = fresh_build(world, "b_junk")
+    for name in JUNK:
+        (build / name).parent.mkdir(parents=True, exist_ok=True)
+        (build / name).write_bytes(b"not part of the build")
+    proc = run(world, build, None, "junk")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert c.ok(c.cli("results", "inspect", t.run_folder(proc)))["status"]["execution"] == "complete"
+    assert all((build / name).read_bytes() == b"not part of the build" for name in JUNK), "the build was changed"
+
+
+def test_any_other_extra_file_in_the_build_folder_still_refuses_and_names_only_that_file(world):
+    build = fresh_build(world, "b_extra")
+    for name in ("Thumbs.db", "desktop.ini", "notes.txt"):
+        (build / name).write_bytes(b"x")
+    err = c.error(run(world, build, None, "extra"))
+    assert err["code"] == "invalid" and err["at"] == "build.json#/files", err
+    assert err["actual"] == ["notes.txt"], err
+    assert runs_made(world, "extra") == []
+
+
+def test_an_unexpected_exception_after_the_run_folder_exists_still_ends_with_the_no_results_line(world, tmp_path):
+    env = t.raising_env(tmp_path / "raiser", world["env"], "KeyError", "boom-t46")
+    proc = t.candidate_run(world["build"], world["motion"], world["tmp"] / "runs_boom", env, name="boom")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert proc.stdout.splitlines()[-1] == "run FAILED: no results written", proc.stdout
+    last = proc.stderr.strip().splitlines()[-1]
+    err = json.loads(last)  # the last word is the error object, not a traceback
+    assert set(err) == DRAFT_ERR and isinstance(err["code"], str) and err["code"], err
+    (folder,) = runs_made(world, "boom")
+    assert not (folder / "results.json").exists()
+    assert (folder / "results-required.json").is_file()
+    assert c.error(c.cli("results", "inspect", folder))["code"] == "missing"
+    diagnostics = proc.stderr + "".join(p.read_text(encoding="utf-8", errors="replace")
+                                        for p in folder.iterdir() if p.is_file() and p.suffix in (".json", ".txt"))
+    assert "KeyError" in diagnostics and "boom-t46" in diagnostics, "the exception's type and message are recorded"

@@ -284,3 +284,86 @@ def make_ring(folder: Path, weld=()) -> dict:
 
 SEAM_PROFILE = {"format": "asrp-build-profile/1", "implementation": "legacy-v1",
                 "mesh": {"default": {"source": "scene_preferred", "seam": "required"}, "overrides": {}}}
+
+
+# --- a published candidate result with a doctored checks.json, sealed again ---------------------------------------
+
+
+def reseal_checks(run: Path, mutate) -> dict:
+    """Apply `mutate(checks_dict)` to the run folder's checks.json and make results.json agree with the new bytes:
+    the evidence entry for checks.json gets the new sha256 and length, and status.plausibility_passed / warnings are
+    copied from the doctored checks.json when (and only when) the doctoring changed them. Everything is rewritten canonically (c.canonical, no trailing newline).
+    Returns the new manifest. With a `mutate` that changes nothing the folder must still inspect as before (the
+    positive control in the tests); only then does a refusal of a doctored one say anything."""
+    import hashlib
+
+    checks = json.loads((run / "checks.json").read_bytes())
+    before = (checks["plausibility_passed"], json.dumps(checks["warnings"]))
+    mutate(checks)
+    raw = c.canonical(checks)
+    (run / "checks.json").write_bytes(raw)
+    manifest = json.loads((run / "results.json").read_bytes())
+    (entry,) = [e for e in manifest["evidence"] if e["path"] == "checks.json"]
+    entry["sha256"], entry["bytes"] = hashlib.sha256(raw).hexdigest(), len(raw)
+    if before != (checks["plausibility_passed"], json.dumps(checks["warnings"])):  # only what the doctoring changed
+        manifest["status"]["plausibility_passed"] = checks["plausibility_passed"]
+        manifest["status"]["warnings"] = checks["warnings"]
+    (run / "results.json").write_bytes(c.canonical(manifest))
+    return manifest
+
+
+# --- many out-of-range element-frames: the volume warning summary fixture ---------------------------------------------
+
+
+def growing_edges(base: float = 0.3) -> list[dict]:
+    """The twelve nodes of the four vertical box edges in the lower half (z up to 5, away from the plate-held top cells), pushed
+    straight out along their own horizontal diagonal a little more at every step (a move entry per node and step,
+    each from that step on, so the displacement at frame f is f * step * unit and a tet volume, linear in it, grows
+    with the frame). The step sizes differ by node. FEBio units, 1-based node ids."""
+    nodes, _ = cs.box((10.0, 10.0, 10.0), (4, 4, 4))
+    edge = [i for i, p in enumerate(nodes) if p[2] < 5.0 + 1e-9 and all(abs(p[a] - 5.0) > 5.0 - 1e-9 for a in (0, 1))]
+    assert len(edge) == 12
+    moves = []
+    for rank, i in enumerate(edge):
+        outward = np.array([1.0 if nodes[i][0] > 5 else -1.0, 1.0 if nodes[i][1] > 5 else -1.0, 0.0])
+        unit = outward / np.sqrt(2) * base * (1.0 + 0.03 * rank)
+        moves += [{"node": i + 1, "from_step": s, "vec": unit.tolist()} for s in range(1, FRAMES)]
+    return moves
+
+
+def volume_truth(moves: list[dict]) -> list[tuple[int, int, float]]:
+    """Every (frame, element, ratio) with the deformed tet volume ratio outside [0.5, 2.0] for the box under the extra
+    `moves` of the stand-in (a uniform translation changes no volume), by hand-written signed volumes of the box's own
+    tets, ordered by frame then element. Asserts every volume stays positive."""
+    nodes, tets = cs.box((10.0, 10.0, 10.0), (4, 4, 4))
+    nodes = nodes * K
+
+    def vols(p):
+        a, b, d = (p[tets[:, k]] - p[tets[:, 0]] for k in (1, 2, 3))
+        return np.einsum("ij,ij->i", np.cross(a, b), d) / 6.0
+
+    rest = vols(nodes)
+    out = []
+    for frame in range(FRAMES):
+        p = nodes.copy()
+        for m in moves:
+            if frame >= m["from_step"]:
+                p[m["node"] - 1] += m["vec"]
+        ratio = vols(p) / rest
+        assert (ratio > 0).all(), (frame, ratio.min())
+        out += [(frame, int(e), float(ratio[e])) for e in np.flatnonzero((ratio < 0.5) | (ratio > 2.0))]
+    return out
+
+
+def raising_env(folder: Path, env: dict, name: str = "KeyError", message: str = "boom-t46") -> dict:
+    """`env` plus a PYTHONPATH whose sitecustomize makes `asrp_core.checks.evaluate` (the step of the candidate run that
+    reads the solver's positions and judges them) raise `name(message)`: an exception no code path maps. The ONLY
+    internal name the tests rely on is that function, called as `checks.evaluate(...)` after the run folder exists."""
+    import os
+
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "sitecustomize.py").write_text(
+        "import asrp_core.checks as _c\n\n\ndef _raise(*args, **kwargs):\n"
+        f"    raise {name}({message!r})\n\n\n_c.evaluate = _raise\n", encoding="utf-8")
+    existing = os.environ.get("PYTHONPATH")
+    return {**env, "PYTHONPATH": str(folder) + (os.pathsep + existing if existing else "")}
