@@ -1,0 +1,131 @@
+{
+  "attachments": [
+    {
+      "display_name": "zAttach1",
+      "envelope_weights": {
+        "blob": null,
+        "handling": [
+          "not_exported"
+        ],
+        "status": "not_exported",
+        "surface_id": "a24c8a9b-7218-4071-b4af-0b76797bde13"
+      },
+      "gradient": true,
+      "handling": [
+        "copied"
+      ],
+      "id": "a274fad0-6135-45c8-8cec-1fc788106a7a",
+      "source_surface_id": "a24c8a9b-7218-4071-b4af-0b76797bde13",
+      "source_weights": {
+        "blob": {
+          "bytes": 131,
+          "format": "asrp-weights/1",
+          "sha256": "76a03d67ee72efcd740150729c0f264f7a70c4507c25635dad15d699c82ea28a"
+        },
+        "default": 1.0,
+        "defaulted_count": 1,
+        "handling": [
+          "filled_default"
+        ],
+        "listed_count": 2,
+        "positive_count": 2,
+        "reference_sha256": "63b2c8b5f3970b05bd312adc3cd793cccea1ea2044c9ca9115146e69eea6a467",
+        "status": "present",
+        "surface_id": "a24c8a9b-7218-4071-b4af-0b76797bde13"
+      },
+      "target_object_id": "86ac50af-133f-4e80-84d3-1cca39648fbe",
+      "target_surface_id": "5251c7ba-cada-4d60-a24e-72c098071633",
+      "target_weights": {
+        "blob": null,
+        "handling": [
+          "not_exported"
+        ],
+        "status": "not_exported",
+        "surface_id": "5251c7ba-cada-4d60-a24e-72c098071633"
+      }
+    }
+  ],
+  "coordinates": {
+    "length_unit": "mm",
+    "space": "world",
+    "up": "Z",
+    "vertex_order": "source_rows_0_based"
+  },
+  "counts": {
+    "anchor": 0,
+    "attachments": 1,
+    "bone": 1,
+    "fibers": 0,
+    "gradient_attachments": 1,
+    "reference_only": 0,
+    "skin": 1,
+    "tissue": 0
+  },
+  "drivers": [],
+  "fibers": [],
+  "format": "asrp-scene-view/2",
+  "materials": [
+    {
+      "id": "f368282f-b5d0-42fe-b7e9-49f20d1e7ef8",
+      "model": "BaraffWitkinZiva"
+    }
+  ],
+  "objects": [
+    {
+      "display_name": "zBone1",
+      "driver_id": null,
+      "handling": [
+        "copied"
+      ],
+      "id": "86ac50af-133f-4e80-84d3-1cca39648fbe",
+      "material_ids": [],
+      "preferred_tet": null,
+      "role": "bone",
+      "surface_id": "5251c7ba-cada-4d60-a24e-72c098071633"
+    },
+    {
+      "display_name": "zCloth1",
+      "driver_id": null,
+      "handling": [
+        "copied"
+      ],
+      "id": "17ef4435-164d-427a-ab09-14da354e48ec",
+      "material_ids": [
+        "f368282f-b5d0-42fe-b7e9-49f20d1e7ef8"
+      ],
+      "preferred_tet": null,
+      "role": "skin",
+      "surface_id": "a24c8a9b-7218-4071-b4af-0b76797bde13"
+    }
+  ],
+  "revision": "e685e28ce1f050c21467c87b0c5d27d22c4280eac44fdc754568e7ee74e5e2fb",
+  "source_format": "asrp-scene/2",
+  "store_id": "a89da193-4c23-4da1-a78d-1f88be5b40c1",
+  "surfaces": [
+    {
+      "face_count": 1,
+      "id": "5251c7ba-cada-4d60-a24e-72c098071633",
+      "mesh": {
+        "bytes": 90,
+        "format": "asrp-rest-mesh/1",
+        "sha256": "08850dcdf2ac23a9890a3a986fdf82653051f5cdee8bcf1e69cdfb6d22da7e68"
+      },
+      "object_id": "86ac50af-133f-4e80-84d3-1cca39648fbe",
+      "reference_sha256": "3aef4789029c1c3b543d453d3a945ff93bbdb4a512b6fc964e2799590c323898",
+      "vertex_count": 3
+    },
+    {
+      "face_count": 1,
+      "id": "a24c8a9b-7218-4071-b4af-0b76797bde13",
+      "mesh": {
+        "bytes": 84,
+        "format": "asrp-rest-mesh/1",
+        "sha256": "b73e621a4cc9db325692e66b4fc0861891cf51ae4015dec1657a83bbb4a3e256"
+      },
+      "object_id": "17ef4435-164d-427a-ab09-14da354e48ec",
+      "reference_sha256": "63b2c8b5f3970b05bd312adc3cd793cccea1ea2044c9ca9115146e69eea6a467",
+      "vertex_count": 3
+    }
+  ],
+  "warnings": []
+}

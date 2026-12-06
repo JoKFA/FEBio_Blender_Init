@@ -266,7 +266,7 @@ def check_store(store: Path) -> dict:
       job records) is allowed and its contents are not checked here.
     """
     top = {p.name for p in store.iterdir()}
-    assert top <= {"store.json", "blobs", "scenes", "history", ".stage", "jobs"}, f"unexpected entries in the store: {sorted(top)}"
+    assert top <= {"store.json", "blobs", "scenes", "history", ".stage", "jobs", ".writer.lock"}, f"unexpected entries in the store: {sorted(top)}"
     assert "jobs" not in top or (store / "jobs").is_dir(), "jobs in the store is not a folder"
     raw = (store / "store.json").read_bytes()
     meta = strict_loads(raw)
