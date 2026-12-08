@@ -58,7 +58,7 @@
 | 导出与导入精度 | `.mb` 对 OBJ `≤ 0.001` 场景单位；换算系数与轴导入误差 `< 0.001 mm`；下颌前后 `150.0 mm` | `tools/check_lab_export.py` · `tests/test_asset.py` |
 | 场景校验、点缓存与静止嵌入 | 错字段/缺文件/坏哈希运行前停下；点缓存格式正确；静止嘴唇嵌入差 `7×10⁻¹⁴ mm` | `tests/test_scene.py` · `tests/test_playback.py` · `tests/test_generate.py` |
 | landmark 静止恒等与回放一致 | landmark 不动时最终=物理；Blender 回放误差 `< 0.001 mm` | `tests/test_simulate.py::test_landmarks_at_rest_give_a_final_that_is_the_physics_exactly` · `tools/check_playback.py` |
-| 同环境与跨环境复现 | 默认 4 线程同输入及拷贝目录重跑坐标差 `≤ 1e-9 mm`；`--threads 1` 回放逐位相同；跨 Windows 机容差先量再定（M5 / [T-14](tasks/T-14.md)） | `tests/test_prototype.py` · `tests/test_simulate.py` |
+| 同环境与跨环境复现 | 默认 4 线程同输入及拷贝目录重跑坐标差 `≤ 1e-9 mm`；`--threads 1` 回放逐位相同；跨 Windows 机容差先量再定（M5 / [T-14](tasks/T-14.md)） | `tests/test_generate.py`（同输入两次） · `tests/test_t46_real.py`（嘴唇默认线程：固定与给定零位移两次独立运行） · `tests/test_simulate.py` |
 
 ---
 
