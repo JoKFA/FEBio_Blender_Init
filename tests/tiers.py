@@ -168,6 +168,8 @@ RESOURCE_HEAVY = (
     "tests/test_t45_real.py",                # the whole-face capture
     "tests/test_tetmesh.py",                 # the saved lip mesh settling in FEBio
     "tests/test_render_prototype.py",        # Blender
+    "tests/test_t47_lips_real.py",           # a real lip session chain, its one-go input and a cold start
+    "tests/test_t47_baseline_root.py",       # the sealed lips-ours trajectory as one real session root
 )
 
 # Seconds each file took in a release run on the development machine (main c79f99a, 2026-12-08, one process).
@@ -187,6 +189,11 @@ SECONDS = {
     "tests/test_t46_build_objects.py": 6, "tests/test_skinning.py": 4, "tests/test_final_shape.py": 3,
     "tests/test_smooth_motion.py": 3, "tests/test_render_prototype.py": 3, "tests/test_lip_attachments.py": 3,
     "tests/test_febio.py": 2,
+    # T-47, measured on its branch after the last review round (2026-12-09, one process, ASRP_HEAVY=1 ASRP_SLOW=1).
+    "tests/test_t47_lips_real.py": 150, "tests/test_t47_review.py": 140, "tests/test_t47_transactions.py": 121,
+    "tests/test_t47_baseline_root.py": 64, "tests/test_t47_settings.py": 29, "tests/test_t47_bindings.py": 19,
+    "tests/test_t47_continuation_real.py": 14, "tests/test_t47_session.py": 5, "tests/test_t47_harness_real.py": 4,
+    "tests/test_t47_examples.py": 3,
 }
 
 # Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and

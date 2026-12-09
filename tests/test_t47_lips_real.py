@@ -15,6 +15,10 @@ test prints `NOT VERIFIED: <what>` and skips; the main session runs them.
    at frame 37, the largest over the motion; nothing inverts (smallest ratio 0.843). A child of the settled root that
    runs to frame 37 must publish, carry `volume_ratio_out_of_range` as a warning in its checks report, and report
    those numbers (E-25's stated values, three decimals).
+3. Acceptance 6, the real-lips leg: the chain's root (the sealed trajectory's frames 0..14 with its settle window)
+   against `asrp run --candidate-build` of the same input, same scene, same environment; every stream both publish,
+   frames 0..14, within 1e-9 mm. It reuses the chain's root state instead of solving that root again; the test refuses
+   to run when the settle window does not end at frame 14, because then the two would not be the same input.
 An inverted tet on the lips is not made here: real physics does not invert one on this motion (E-25: smallest
 ratio 0.843), and the stand-in solver cannot run a lips root without calibrating checks b2 and c to it. The rule
 is judged with known coordinates in the everyday tier (tests/test_t47_session.py,
@@ -274,3 +278,23 @@ def test_lips_e25_out_of_band_counts_recounted_from_the_raw_positions(lab, chain
     print(f"[{CASE}] frames {min(frames)}..{max(frames)}: {total} tet-frames, {len(unique)} tets out of band")
     assert frames == set(range(chain["settle"] + 1, end + 1))
     assert total == 122 and len(unique) == 7
+
+
+NEUTRAL_FRAMES = 15  # card acceptance 6: frames 0 to 14
+
+
+def test_lips_ours_session_root_equals_a_cold_start_for_frames_0_to_14(lab, chain):
+    """Card acceptance 6, the real-lips leg: the chain's root state against a cold start of the same root segment,
+    every stream both publish, frames 0..14, within 1e-9 mm (tests/t47_session.worst_against_cold)."""
+    if chain["settle"] != NEUTRAL_FRAMES - 1:
+        not_verified("a lips trajectory whose settle window ends at frame 14 (acceptance 6 compares frames 0..14)")
+    traj = lab["trajectory"]
+    doc = chain["docs"][0][1]
+    names = traj["landmarks"]["names"] if traj.get("landmarks") else []
+    drivers = {k: v[:NEUTRAL_FRAMES] for k, v in traj["drivers"].items()}  # the derived channels as sealed
+    cold = ts.cold_start(chain["revision"], chain["store"], "legacy-v1",
+                         dict(ts.trajectory_of_root(doc, names), drivers=drivers), chain["tmp"] / "cold", {},
+                         timeout=7200)
+    worst_mm, where = ts.worst_against_cold(chain["states"]["root"] / "results.json", cold, NEUTRAL_FRAMES)
+    print(f"[{CASE}] session root vs cold start, frames 0..{NEUTRAL_FRAMES - 1}: worst {worst_mm:.3e} mm at {where}")
+    assert worst_mm <= br.TOL
