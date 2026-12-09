@@ -542,7 +542,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
 
 **根段规则（`--parent root`）**：
 - 第 `0` 帧每个声明的直接刚体通道都必须是单位矩阵 `[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]`（省略的直接刚体通道整段取单位矩阵）。landmark 通道在第 `0` 帧和沉降窗内都可取任意值，可非零。
-- `kind: "gravity"`：从第 `0` 帧到第 `settle_until_frame` 帧（含两端），所有声明的刚体通道每帧都必须是单位矩阵；第 `settle_until_frame + 1` 帧起可以继续运动，所以一条根段可以走完沉降再走完整条轨迹。重力合理性检查 `c` 在 `settle_until_frame` 求值，是硬门：窗口短到组织还没落稳的 `gravity` 根段被拒绝，位置 `checks.json#/objects/<object_id>/checks/c`，消息提示加长窗口。根段可以少于 14 帧，但每个 `gravity` 根段都要过 `c`。“已沉稳”只是写进状态记录的一个标志，由真实静止检查决定，不是门槛。
+- `kind: "gravity"`：从第 `0` 帧到第 `settle_until_frame` 帧（含两端），所有声明的刚体通道每帧都必须是单位矩阵；第 `settle_until_frame + 1` 帧起可以继续运动，所以一条根段可以走完沉降再走完整条轨迹。重力合理性检查 `c` 在 `settle_until_frame` 求值，是硬门：下垂量不在估计带内的 `gravity` 根段被拒绝，位置 `checks.json#/objects/<object_id>/checks/c`，消息提示加长窗口。“已沉稳”（组织逐帧位移已经很小）只记录，不拒绝。`c` 不适用时（场景重力为零、没有不受粘连约束的顶点、算不出自由长度）记录原因，不拒绝。根段可以少于 14 帧，但每个 `gravity` 根段都要过 `c`。“已沉稳”只是写进状态记录的一个标志，由真实静止检查决定，不是门槛。
 - `kind: "non_neutral"`：没有纯重力沉降窗，段内至少要有一个声明的刚体通道离开单位姿态，否则拒绝，调用方应声明 `gravity`。检查 `c` 记为不适用并写明原因，状态永不标“已沉稳”。
 
 **子段规则（`--parent STATE`）**：
@@ -674,7 +674,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
 - `current.json`（`asrp-session-current/1`）：`session_id` 与当前状态 ID `state_id`（新建时为 `null`）。
 - `.writer.lock`：单写者锁文件，只在 `advance` 与 `clear-archive` 期间持有操作系统字节锁。
 - `states/<state_id>/`：已发布、不可变的状态目录：
-  - `state.json`（`asrp-session-state/1`）：身份记录 `identity`（八个字段，见下）和 `results.json` 的摘要；`cache` 为 `{"archive":{"path","bytes","sha256"},"plot":{"path","bytes","sha256"}}`，在发布时写一次，之后不再改写（清档也不改），两个路径固定为 `cache/state.dmp` 与 `cache/state.xplt`。
+  - `state.json`（`asrp-session-state/1`）：身份记录 `identity`（八个字段，见下）和 `cache`，不含 `results.json` 的摘要（摘要只单向引用：`results.json#/evidence` 按摘要列出 `state.json`，反过来没有；结果清单的摘要由 `session advance` 的输出报告，读者对文件本身计算）；`cache` 为 `{"archive":{"path","bytes","sha256"},"plot":{"path","bytes","sha256"}}`，在发布时写一次，之后不再改写（清档也不改），两个路径固定为 `cache/state.dmp` 与 `cache/state.xplt`。
   - `input.json`、`output_plan.json`：规范 JSON，分别是下面 `input_sha256`、`output_plan_sha256` 的原文。
   - `results.json`（`asrp-results/1`）、`checks.json`（逐对象 `b/b2/c/d` 与逐表面显示检查的报告，含 `applicable`、`passed`、`threshold`、`measurement`、`reason` 与警告明细）、`attempt.json`（含 `febio_args`）。
   - `segment.json`：首次被接受的原始段文件；`samples.json`（`asrp-segment-samples/1`）：封存的实际驱动样本，平动为 FEBio 长度（记 `febio_length`，除以 `physics_length_scale` 得几何 `mm`），转动为 `rad`，landmark 为几何 `mm`。
@@ -705,7 +705,7 @@ state_id = sha256(canonical({
 - `input_sha256` 是 `input.json` 字节的 SHA-256。`input.json` 记录有效输入：帧区间（`start_frame`、`end_frame`）；完整的 `initialization` 对象（含 `settle_until_frame`）；`interpolation`；每帧全部直接与派生刚体变换（无损，不论该刚体是否产生求解器曲线）；每帧全部已绑定的 landmark 控制值；实际送入 FEBio 的驱动曲线采样点和必达时间表。原始段文件只留作证据，不进入 `state_id`：调整 JSON 空白或键序、显式保持父末值还是省略通道、增删全零或全单位的未知通道，都不改变 `state_id`；改变 `settle_until_frame`，或移动一个没有求解器曲线的刚体面，则产生新的 `state_id`。
 - `settings_sha256` 是 `canonical({"solver_settings":…, "segment_settings":…})` 的 SHA-256，其中 `solver_settings` 是 `session.json#/solver_settings` 的整体（`values`、`sources` 与 `environment`，两个线程数都在内），`segment_settings` 是本段的插值方式与 `smooth_samples_per_substep`。
 - `output_plan_sha256` 是 `output_plan.json` 字节的 SHA-256，记录根段确定的输出节点和数据通道。普通会话只写显示和必做检查所需节点的位置，不写速度、应力和没人读的刚体桩；对照谱系由 `session create --comparison` 建的会话产生：根段起写全部节点的位置与速度和全部单元的应力，这个选择锁在 `session.json#/output_plan`（`ordinary` 或 `comparison`），所以两种谱系永不共享状态。
-- 浮点数按仓库的规范 JSON 写法写出。读者只用状态目录里的文件就能重算 `state_id`。
+- 浮点数按仓库的规范 JSON 写法写出。读者只用状态目录里的文件就能重算 `state_id`：`attempt.json#/settings` 原样保存整个 `{"solver_settings":…,"segment_settings":…}`，`settings_sha256` 就是它的规范 JSON 摘要。
 - 不进入 `state_id`：原始段文件字节、目录路径、尝试 UUID、时间戳、超时、当前指针、输出数组、日志，以及 `cache/`。
 
 **会话结果清单（`asrp-results/1`）**：键集不变：顶层仍是原来的 11 个键，`subject` 仍是 9 个键：`kind`、`id`（`session-state.<state_id>`）、`session_id`、`state_id`、`parent_state_id`、`build_id`、`continuable`、`absent_reason`、`recorded_run_id`（`null`）。段文件、锁定设置、样本和检查报告是 `evidence` 里按摘要列出的文件（`segment.json`、`samples.json`、`checks.json`、`attempt.json`、`state.json`）。数组流沿用 `array` 加 `header`（`asrp-display/2`）的写法。
