@@ -17,10 +17,15 @@ Constructed families (the real eye and forehead bindings are not on this machine
 - the tissue's own binding (lm_a, lm_b, lm_c), `base: "physics"`;
 - `eye_l`, a reference_only quad with channels eye_lid, eye_hold, `base: "rest"`;
 - `brow`, a reference_only quad with channels brow_l, brow_r, `base: "rest"`;
-- `patch`, a reference_only triangle with channel patch_pull, `base: "physics"`: never solved, so `final` is
-  unavailable with `object_not_solved` (and is never driven here: see the gap in the report).
-Readings: a stream "names its base" through a `base` member of its results.json entry or of its header; the build
-"carries" a binding when build.json names its surface, its skin blob and its base.
+- `patch`, a reference_only triangle with channel patch_pull, `base: "physics"`: never solved, so `final` and
+  `physics` are unavailable with `object_not_solved`, and a non-zero row on patch_pull is refused (G-19 (4)).
+Rulings G-19 (GAP_RULINGS.md, b1712bc): importers and migration write one binding, the solved tissue's, with
+`base: "physics"`; several bindings enter through the manifest format only (T-54 adds the importer path), so tests
+write revisions in the store layout; build.json lists each binding with surface id, skin sha256 and base; every
+published `final` stream record carries member `base`; a non-zero row on a landmark channel of a `base: "physics"`
+binding whose object is not solved is refused before solving at `<segment>#/landmarks/<key>/<row>` (message names
+`object_not_solved`), all zero or omitted publishes, and that surface's `final` and `physics` are then both
+unavailable with `object_not_solved`.
 """
 
 import copy
@@ -187,6 +192,16 @@ def test_the_hand_written_revision_is_read_like_an_imported_one_and_a_broken_blo
 # --- 1. the old single key is refused; build and session create carry every binding ---------------------------------
 
 
+def test_the_migration_writes_one_binding_on_the_solved_tissue_with_base_physics(world):
+    """G-19 (1): migrate-v1 writes `display_bindings` with exactly one entry, on the tissue's own surface, `base:
+    "physics"`, and no old `display_binding` key."""
+    w = world
+    m = manifest_of(w.store, w.revision)
+    assert "display_binding" not in m, "the migration still writes the old single key"
+    (tissue,) = [o for o in m["objects"] if o["role"] == "tissue"]
+    assert [(b["surface_id"], b["base"]) for b in m["display_bindings"]] == [(tissue["surface_id"], "physics")]
+
+
 def test_a_manifest_that_still_has_the_single_display_binding_key_is_refused_by_session_create_and_build(
         world, scene4, tmp_path):
     """scene-and-data.md section 1 and 2.9 (`session create` `invalid` row): an existing manifest with the old key is
@@ -278,7 +293,9 @@ def array(state: Path, stream: dict) -> np.ndarray:
 
 
 def named_base(stream: dict):
-    return stream.get("base", (stream.get("header") or {}).get("base"))
+    """G-19 (3): the published `final` stream record carries member `base`; nothing else counts."""
+    assert "base" in stream, f"the stream record has no member base: {sorted(stream)}"
+    return stream["base"]
 
 
 def want_final(rest: np.ndarray, w: np.ndarray, rows: list[list[float]], channel: int) -> np.ndarray:
@@ -327,9 +344,10 @@ def test_the_layer_rules_of_3_2_hold_in_every_state(scene4, bound, state):
         assert not s[sid, "physics"]["available"] and s[sid, "physics"]["reason"] == "display_only_surface", name
         assert s[sid, "final"]["available"] and named_base(s[sid, "final"]) == "rest", name
         assert array(d, s[sid, "final"]).shape == (frames, len(scene4[name]["rest"]), 3)
-    patch = scene4["patch"]["surface"]  # base physics on an object this build does not solve
-    assert not s[patch, "final"]["available"] and s[patch, "final"]["reason"] == "object_not_solved", s[patch, "final"]
-    assert s[patch, "final"]["array"] is None
+    patch = scene4["patch"]["surface"]  # base physics on an object this build does not solve (G-19 (4))
+    for layer in ("final", "physics"):
+        x = s[patch, layer]
+        assert not x["available"] and x["reason"] == "object_not_solved" and x["array"] is None, (layer, x)
     tissue = scene4["tissue_surface"]
     assert s[tissue, "physics"]["available"] and named_base(s[tissue, "final"]) == "physics"
     bones = [sid for (sid, layer), x in s.items() if layer == "physics" and x["producer"] == "rigid_transform"]
@@ -372,3 +390,43 @@ def test_returning_to_neutral_gives_frames_0_to_14_of_a_cold_start_within_1e_9_m
     off = ts.cold_start(w.revision, w.store, w.profile, other, tmp_path / "off", spec(w, "off"),
                         settings={"motion_between_frames": "linear"})
     assert ts.worst_against_cold(live, off, NEUTRAL_END + 1)[0] > 1e-7
+
+# --- G-19 (4): a driven channel of a base-physics binding whose object is not solved --------------------------------
+
+
+def patch_doc(rows) -> dict:
+    return ts.segment(ROOT_END, A_END, landmarks={"patch_pull": rows})
+
+
+def test_a_nonzero_row_on_an_unsolved_base_physics_channel_is_refused_before_solving_and_zeros_publish(
+        world, scene4, bound, tmp_path):
+    """G-19 (4) and 3.1: patch_pull belongs to the `base: "physics"` binding of `patch`, which this build does not
+    solve. Row 2 non-zero (rows 0 and 1 zero, so the seam holds) is refused before the solver starts: `invalid` at
+    `patch_bad.json#/landmarks/patch_pull/2`, the message names object_not_solved, the solver journal is empty and no
+    state is published. The same channel with every row zero publishes (the control), and the patch surface's final
+    and physics are both unavailable with object_not_solved."""
+    import test_t47_session as s2
+
+    w = world
+    session = bound["session"]
+    parent = bound["root"]["state_id"]
+    n = A_END - ROOT_END
+    rows = [[0.0, 0.0, 0.0]] * (n + 1)
+    bad = [list(r) for r in rows]
+    bad[2] = [0.0, 0.0, 0.25]
+    before = ts.published_states(session)
+    journal = tmp_path / "journal"
+    path = ts.write_segment(tmp_path, "patch_bad.json", patch_doc(bad))
+    err = c.error(ts.advance(session, parent, path, spec(w, "patch_bad", journal=str(journal))))
+    assert (err["code"], err["at"]) == ("invalid", "patch_bad.json#/landmarks/patch_pull/2"), err
+    assert "object_not_solved" in err["message"], err["message"]
+    assert s2.calls(journal) == [], "the solver ran"
+    assert ts.published_states(session) == before
+    good = ts.write_segment(tmp_path, "patch_zero.json", patch_doc(rows))
+    ran = tmp_path / "journal_zero"
+    out = c.ok(ts.advance(session, parent, good, spec(w, "patch_zero", journal=str(ran))))
+    assert len(s2.calls(ran)) == 1, "the journal does not record a run: the 'no solver run' check above proves nothing"
+    s = streams(ts.state_dir(session, out["state_id"]))
+    for layer in ("final", "physics"):
+        x = s[scene4["patch"]["surface"], layer]
+        assert not x["available"] and x["reason"] == "object_not_solved", (layer, x)
