@@ -141,6 +141,10 @@ HEAVY = {
     "tests/test_t47_harness_real.py": (*T46, *SOLVE, "tests/t47_session.py"),
     "tests/test_t47_baseline_root.py": (*T46, *SOLVE, "src/asrp_core/session", "tools/baseline.py",
                                         "tools/local_paths.py", "tests/t47_session.py"),
+    # T-47 slice 5: the session on the real lips (still, move, omit against one go; E-25's volume ratios as a warning).
+    # NOT VERIFIED without the sealed lips-ours baseline or FEBio.
+    "tests/test_t47_lips_real.py": (*T46, *SOLVE, "src/asrp_core/session", "tools/local_paths.py",
+                                    "tests/t47_session.py", "tests/test_t47_baseline_root.py"),
     # T-47 slices 1 to 3 on the synthetic scene and the stand-in solver: a few tests per file stay in the
     # everyday level (about 8 s) to show each slice runs end to end; the refusal cases, the parametrized
     # gates and the kill, lock and cache transactions (each starts the stand-in solver or the CLI many times,
@@ -194,6 +198,9 @@ HEAVY = {
     "tests/test_t47_bindings.py::test_the_candidate_entry_refuses_the_four_binding_build_as_unsupported_before_a_run": T47_SLOW,  # 2.0 s
     "tests/test_t47_bindings.py::test_a_sealed_build_whose_bindings_share_a_channel_is_refused_where_it_is_read": T47_SLOW,  # 2.9 s
     "tests/test_t47_bindings.py::test_a_driven_reference_surface_whose_final_stays_at_rest_fails_the_state_and_its_neighbour_publishes": T47_SLOW,  # 1.8 s plus the shared session
+    "tests/test_t47_bindings.py::test_a_driven_channel_whose_skin_column_is_all_zero_is_refused_before_solving_and_zero_rows_publish": T47_SLOW,  # 4.1 s: own session, root and two children
+    # test_t47_examples.py (the example agreement tests stay in the everyday level: no solver, 0.5 s)
+    "tests/test_t47_examples.py::test_export_state_accepts_a_relative_out_folder": T47_SLOW,  # 2.5 s, stand-in session
     # test_t47_settings.py
     "tests/test_t47_settings.py::test_the_build_names_its_own_revision_so_a_store_with_a_newer_one_does_not_change_the_settings": T47_SLOW,  # 3.6 s
     "tests/test_t47_settings.py::test_a_published_candidate_result_inspects_and_exports_the_same_after_the_store_and_the_build_are_gone": T47_SLOW,  # 2.9 s

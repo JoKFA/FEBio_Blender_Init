@@ -712,3 +712,48 @@ def test_a_driven_reference_surface_whose_final_stays_at_rest_fails_the_state_an
     got = array(d, streams(d)[eye["surface"], "final"])
     want = np.stack([eye["rest"] + np.outer(eye["W"][:, 0], r) for r in rows[1:]])
     assert got.shape == want.shape and np.abs(got - want).max() <= TOL
+
+
+def test_a_driven_channel_whose_skin_column_is_all_zero_is_refused_before_solving_and_zero_rows_publish(
+        world, scene4, tmp_path):
+    """G-21 (GAP_RULINGS.md) and store-and-results-interface.md 3.1 "没有权重的绑定通道": eye_l's skin is rewritten
+    with weights [0, 1] on every vertex, so eye_lid pushes no vertex. A child whose eye_lid rows are zero except row 2
+    (EYE_END; row 0 zero, so the seam holds) is refused before the solver starts: `invalid` at
+    `zero_bad.json#/landmarks/eye_lid/2`, the message says the channel has no weight, the solver journal is empty
+    and nothing is published. The legal neighbour, the same skin with eye_lid rows all zero, publishes and leaves the
+    eye's final at rest."""
+    import test_t47_session as s2
+
+    w = world
+    store = scene4["store"]
+    eye = scene4["eye_l"]
+    m = copy.deepcopy(scene4["manifest"])
+    lips = {k: v for k, v in m["display_bindings"][0].items() if k != "base"}
+    m["display_bindings"][1] = skin_entry(store, lips, "eye_l", eye["surface"], ["eye_lid", "eye_hold"],
+                                          np.array([[0.0, 1.0]] * len(EYE_V)), "rest")
+    revision = write_revision(store, m)
+    skin = json.loads((store / "blobs" / manifest_of(store, revision)["display_bindings"][1]["blob"]["sha256"])
+                      .read_bytes())
+    assert skin["names"][0] == "eye_lid" and all(j != 0 for row in skin["weights"] for j, _ in row)  # the premise
+    session = tmp_path / "s"
+    c.ok(ts.create(revision, store, session, w.env, profile=w.profile))
+    root = c.ok(ts.advance(session, "root", ts.write_segment(tmp_path, "root.json", root_doc()), spec(w, "zroot")))
+    n = A_END - ROOT_END
+    rows = [[0.0, 0.0, 0.0]] * (n + 1)
+    bad = [list(r) for r in rows]
+    bad[2] = list(EYE_END)
+    before = ts.published_states(session)
+    journal = tmp_path / "journal"
+    path = ts.write_segment(tmp_path, "zero_bad.json", ts.segment(ROOT_END, A_END, landmarks={"eye_lid": bad}))
+    err = c.error(ts.advance(session, root["state_id"], path, spec(w, "zero_bad", journal=str(journal))))
+    assert (err["code"], err["at"]) == ("invalid", "zero_bad.json#/landmarks/eye_lid/2"), err
+    assert re.search(r"weight", err["message"], re.I), err["message"]
+    assert s2.calls(journal) == [], "the solver ran"
+    assert ts.published_states(session) == before
+    ran = tmp_path / "journal_zero"
+    path = ts.write_segment(tmp_path, "zero_ok.json", ts.segment(ROOT_END, A_END, landmarks={"eye_lid": rows}))
+    out = c.ok(ts.advance(session, root["state_id"], path, spec(w, "zero_ok", journal=str(ran))))
+    assert len(s2.calls(ran)) == 1, "the journal does not record a run: the 'no solver run' check above proves nothing"
+    d = ts.state_dir(session, out["state_id"])
+    got = array(d, streams(d)[eye["surface"], "final"])
+    assert np.abs(got - eye["rest"][None]).max() <= TOL

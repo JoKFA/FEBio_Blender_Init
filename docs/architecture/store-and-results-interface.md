@@ -320,18 +320,11 @@ asrp session create REVISION --store STORE --profile PROFILE --out SESSION [--ex
 
 从 `STORE` 中指定的 `asrp-scene/2` 版本只读建造一次，把唯一一份 `build/`（`asrp-build/2` 与静止参考面）和锁定的会话求解设置写入 `SESSION`，并初始化 `SESSION/current.json`（`state_id` 为 `null`）。会话求解设置由 2.4 的同一个函数解析（`--settings` 的规则也见 2.4）：`values`、`sources`、`environment` 三部分，写进 `SESSION/session.json#/solver_settings`。锁定的环境是 FEBio 程序名与 SHA-256、请求线程数、实际线程数和传给子进程的线程环境变量；命令行固定项（如 `-noconfig`）不属于锁定环境，按次记在尝试记录的 `febio_args` 里。`SESSION` 须在 `STORE` 之外、尚未存在，且求解工作子目录的全路径为纯 ASCII。`PROFILE` 为 `legacy-v1` 或配置 JSON 文件；`--threads` 为正整数，默认 `4` 并按本机 CPU 数截顶。创建成功后，推进、清档、核验与导出都不再需要 `STORE`。
 
-```console
-.venv/Scripts/python.exe -m asrp_core.cli session create
-  <REVISION>
-  --store C:\lab\demo\store
-  --expect-store-id <STORE_ID>
-  --profile legacy-v1
-  --out C:\lab\demo\session_01
-  --threads 1
+```text
+# real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
+asrp session create dd70739bff4221a4df3995a5d49721fd35556bcefed6972d196f5ca855917734 --store store --expect-store-id 0cc3a5f2-e2b2-489b-885f-3f681ab57d87 --profile profile.json --out session_01 --threads 1
 # exit 0, stdout:
-{"build_id":"<BUILD_ID>","manifest":"session.json","revision":"<REVISION>","session_id":"<SESSION_ID>","store_id":"<STORE_ID>","warnings":[]}
-# refusal example (wrong store id, exit 1, stderr):
-{"actual":"<OTHER_STORE_ID>","at":"store.json#/store_id","code":"store_mismatch","expected":"<STORE_ID>","message":"Store ID does not match --expect-store-id"}
+{"build_id":"a6e6fd72ca17533ee1f53827705a0293519254bcfc6ef10713c8fc1d24c147e9","manifest":"session.json","revision":"dd70739bff4221a4df3995a5d49721fd35556bcefed6972d196f5ca855917734","session_id":"3b2ce55a-4049-4600-bbe6-860429d7e82e","store_id":"0cc3a5f2-e2b2-489b-885f-3f681ab57d87","warnings":[]}
 ```
 
 可能遇到的拒绝：
@@ -362,29 +355,22 @@ asrp session advance SESSION --parent {root|STATE} --segment FILE [--timeout SEC
 - 求解器输入在启动前按计划回核；结束后对全部原始文本记录（取整、去重与挑帧之前）做硬门核对。新续算档只在 FEBio 正常结束、最后收敛时刻等于计划末时、且日志在最后收敛步之后确有最终写档记录时才接受。
 - 全部适用的硬检查通过后，整目录原子发布到 `SESSION/states/<state_id>/`，再原子更新 `SESSION/current.json`。若唯一异常是有限正四面体体积比超出 `[0.5, 2.0]`，仍发布状态，并在 `checks.json` 记录明细，在 stdout 的 `warnings`（警告代码字符串的数组）里给出 `volume_ratio_out_of_range`。
 
-```console
-# 1. Root segment (gravity settle)
-.venv/Scripts/python.exe -m asrp_core.cli session advance
-  C:\lab\demo\session_01
-  --parent root
-  --segment C:\lab\demo\root_gravity.json
+```text
+# real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
+# 1. root segment (gravity settle, examples/t47/root_gravity.json)
+asrp session advance session_01 --parent root --segment root_gravity.json
 # exit 0, stdout:
-{"parent_state_id":null,"results":"states/<STATE_A>/results.json","results_sha256":"<RESULTS_SHA_A>","reused":false,"session_id":"<SESSION_ID>","state_id":"<STATE_A>","warnings":[]}
+{"parent_state_id":null,"results":"states/d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b/results.json","results_sha256":"d4a340d35841e3d1f9a3f9b1056328feb1ee728c6aa1cd1ff56c2f039dbd88c1","reused":false,"session_id":"3b2ce55a-4049-4600-bbe6-860429d7e82e","state_id":"d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b","warnings":[]}
 
-# 2. Child segment (continuing from the root state)
-.venv/Scripts/python.exe -m asrp_core.cli session advance
-  C:\lab\demo\session_01
-  --parent <STATE_A>
-  --segment C:\lab\demo\child_move.json
-  --timeout 600
+# 2. child segment from the root state (examples/t47/child_move.json)
+asrp session advance session_01 --parent d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b --segment child_move.json --timeout 600
 # exit 0, stdout:
-{"parent_state_id":"<STATE_A>","results":"states/<STATE_B>/results.json","results_sha256":"<RESULTS_SHA_B>","reused":false,"session_id":"<SESSION_ID>","state_id":"<STATE_B>","warnings":[]}
+{"parent_state_id":"d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b","results":"states/b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf/results.json","results_sha256":"90acbc8403d0e9d58ba395c3293a2d9976487c2da94af0625f4236b8d11210dd","reused":false,"session_id":"3b2ce55a-4049-4600-bbe6-860429d7e82e","state_id":"b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf","warnings":[]}
 
-# refusal example 1 (seam mismatch: a landmark channel pulled back to zero, exit 1, stderr):
-{"actual":[0.0,0.0,0.0],"at":"child_bad.json#/landmarks/oor_01/0","code":"invalid","expected":[0.0,0.0,0.5],"message":"Seam value for landmark channel 'oor_01' does not match parent end value"}
-
-# refusal example 2 (another writer holds the session lock, exit 1, stderr):
-{"actual":null,"at":".writer.lock","code":"session_busy","expected":null,"message":"Session is locked by another writer"}
+# refusal: the child's landmark channel pulled back to zero at the seam (examples/t47/child_bad.json)
+asrp session advance session_01 --parent b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf --segment child_bad.json
+# exit 1, stderr:
+{"actual":[0.0,0.0,0.0],"at":"child_bad.json#/landmarks/lm_a/0","code":"invalid","expected":[0.0,0.3,0.0],"message":"Seam mismatch for 'lm_a'"}
 ```
 
 可能遇到的拒绝：
@@ -411,14 +397,11 @@ asrp session clear-archive SESSION --state STATE
 
 在会话写锁下核验会话与目标状态身份，移除该状态的续算缓存（`cache/` 内的存档与配对 plot 文件）。清除不核对缓存文件的摘要：缓存损坏时，清除就是补救办法。目录里有任何东西被移除时返回 `removed: true`，缓存已空或已清过再次调用仍成功并返回 `removed: false`。操作不改 `results.json` 的任何字节、不改 `state_id`、不改 `state.json`，也不动 `current.json`。清理后该状态仍可 `results inspect`、`results export-playback` 与 `results export-state`；以它为 `--parent` 且没有已发布的同输入子状态时，`advance` 报 `recompute_required`。
 
-```console
-.venv/Scripts/python.exe -m asrp_core.cli session clear-archive
-  C:\lab\demo\session_01
-  --state <STATE_A>
+```text
+# real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
+asrp session clear-archive session_01 --state d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b
 # exit 0, stdout:
-{"removed":true,"session_id":"<SESSION_ID>","state_id":"<STATE_A>"}
-# refusal example (state not published in this session, exit 1, stderr):
-{"actual":"<UNKNOWN_STATE>","at":"--state","code":"missing","expected":null,"message":"State is not published in this session"}
+{"removed":true,"session_id":"3b2ce55a-4049-4600-bbe6-860429d7e82e","state_id":"d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b"}
 ```
 
 可能遇到的拒绝：
@@ -442,15 +425,11 @@ asrp results export-state RESULTS --out OUT [--expect-sha256 SHA]
 
 stdout 的 `results_sha256` 是新包自己的清单摘要，可直接交给 `results inspect OUT --expect-sha256`；`source_results_sha256` 是该状态的原清单摘要。导出一个状态包得到同样的包摘要，并原样重复最初的 `source_results_sha256`。
 
-```console
-.venv/Scripts/python.exe -m asrp_core.cli results export-state
-  C:\lab\demo\session_01\states\<STATE_B>\results.json
-  --out C:\lab\demo\exported_child
-  --expect-sha256 <RESULTS_SHA_B>
+```text
+# real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
+asrp results export-state session_01/states/b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf/results.json --out %CD%/exported_child --expect-sha256 90acbc8403d0e9d58ba395c3293a2d9976487c2da94af0625f4236b8d11210dd
 # exit 0, stdout:
-{"manifest":"results.json","results_sha256":"<PACKAGE_RESULTS_SHA>","source_results_sha256":"<RESULTS_SHA_B>","state_id":"<STATE_B>"}
-# refusal example (not a session results manifest, exit 1, stderr):
-{"actual":"candidate_cold_start","at":"results.json#/subject/kind","code":"unsupported_format","expected":"session_state or session_state_export","message":"Only session state results can be exported with export-state"}
+{"manifest":"results.json","results_sha256":"bb2716d424f0a8db05046bfd1a5098ac548ac5ec4e202420bf0e396b85c9d9dc","source_results_sha256":"90acbc8403d0e9d58ba395c3293a2d9976487c2da94af0625f4236b8d11210dd","state_id":"b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf"}
 ```
 
 可能遇到的拒绝：
