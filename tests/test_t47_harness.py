@@ -549,3 +549,56 @@ def test_the_slice_3_segments_are_legal_and_say_what_their_tests_claim():
     doc = s.child_a_doc()
     lid = ts.ramp(ts.EYE, ts.translation(0.0, 0.0, 0.3), s.A_END - s.ROOT_END)
     assert lid[0] == ts.EYE and lid[-1] != ts.EYE and len(lid) == len(doc["drivers"]["plate_drive"])
+
+
+def test_a_restart_from_a_12_decimal_archive_time_writes_one_record_per_must_point(tmp_path, root_run):
+    """Found by the implementer against real FEBio 4.13 (E:/audit/asrp_t47/tmp_sol/s2_real_same_xml): at 30 fps the
+    parent's frame-8 time is kept as 0.266666666667, so the restart's grid reaches frame 10 at 0.333333333334 while the
+    must point is 0.333333333333. Real FEBio writes exactly one record per must point (5 for frames 9..13); the
+    stand-in must merge a grid event with the must point it matches, not write both."""
+    d = tmp_path / "child"
+    d.mkdir()
+    parent = sti.read_archive(root_run / "s.dmp")
+    sti.write_archive(d / "parent.dmp", {**parent, "time": round(8 / 30, 12)})
+    (d / "model.xplt").write_bytes((root_run / "model.xplt").read_bytes())
+    must = [(f / 30, 1 / 60) for f in range(8, 14)]
+    doc = ('<?xml version="1.0" encoding="ISO-8859-1"?>\n<febio_restart version="4.0"><Archive>parent.dmp</Archive>'
+           "<LoadData>" + _lc(2, must, "STEP", "must_points")
+           + _lc(3, [(8 / 30, X_END * (8 / 30) / 0.3), (13 / 30, X_END * (13 / 30) / 0.3)])
+           + _lc(4, [(8 / 30, RW_END * (8 / 30) / 0.3), (13 / 30, RW_END * (13 / 30) / 0.3)])
+           + f'</LoadData><Step><step id="2">{control(steps=10, step_size=1 / 60)}</step></Step></febio_restart>\n')
+    (d / "model.feb").write_text(doc, encoding="iso-8859-1")
+    p = run(d, "-r", "model.feb", "-o", "model.log")
+    assert p.returncode == 0, p.stdout + p.stderr
+    times = [t for t, _ in ts.records(d / "positions.txt")]
+    assert len(times) == 5 and times == pytest.approx([f / 30 for f in range(9, 14)], abs=1e-9), times
+    assert len(ts.converged_times(d / "model.log")) == 10  # ten substeps, none doubled at a must point
+
+
+def test_an_all_element_stress_request_is_written_like_real_febio_and_carried_into_a_restart(tmp_path):
+    """The comparison lineage's output (G-15) on the stand-in: all nodes' x;y;z and vx;vy;vz, and an element_data with
+    no id list, which real FEBio 4.13 writes for every element it numbers (measured: E:/audit/asrp_t47/spike_stress):
+    the Mesh/Elements ids, then the springs numbered on; rigid and spring rows zero. A restart (no <Output>) writes the
+    same three files with the same ids, because the request comes from the root through the archive."""
+    root = tmp_path / "root"
+    root.mkdir()
+    ids = sorted({*TISSUE, *STUB_A, *STUB_B, *ANCHOR})
+    text = root_feb()
+    out = text[text.index("<Output>"):text.index("</Output>") + len("</Output>")]
+    (root / "model.feb").write_text(text.replace(out, ts.output_all(ids, velocity=True, stress=True)),
+                                    encoding="iso-8859-1")
+    assert ts.all_element_ids(ts.Input(root / "model.feb")) == [1, 2, 3, 4]  # 3 tets, then the one spring
+    p = run(root, "-i", "model.feb", "-o", "model.log", "-p", "model.xplt", "-dump=2", "s.dmp")
+    assert p.returncode == 0, p.stdout + p.stderr
+    d = child_folder(tmp_path, root)
+    p = run(d, "-r", "model.feb", "-o", "model.log")
+    assert p.returncode == 0, p.stdout + p.stderr
+    for folder, frames in ((root, [0.1, 0.2, 0.3]), (d, [0.4, 0.5])):
+        stress = ts.records(folder / "stress.txt")
+        assert [round(t, 9) for t, _ in stress] == frames
+        assert [round(t, 9) for t, _ in ts.records(folder / "velocity.txt")] == frames
+        for _t, rows in stress:
+            assert [r[0] for r in rows] == [1, 2, 3, 4] and all(len(r) == 7 for r in rows)
+            assert rows[0][1] != 0.0 and all(v == 0.0 for r in rows[1:] for v in r[1:])
+        for _t, rows in ts.records(folder / "velocity.txt"):
+            assert [r[0] for r in rows] == ids

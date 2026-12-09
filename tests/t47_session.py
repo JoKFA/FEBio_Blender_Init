@@ -542,6 +542,28 @@ def records(path: Path) -> list[tuple[float, list[tuple[int, float, float, float
     return out
 
 
+def all_element_ids(doc: "Input") -> list[int]:
+    """Every element id real FEBio 4.13 writes for an element_data with no id list, in order: the Mesh/Elements ids in
+    file order (tissue, then the rigid stubs), then each <delem> of each DiscreteSet numbered on from the largest.
+    Measured on this fixture (slice 3, E:/audit/asrp_t47/spike_stress): 384 tets + 3 stubs + 60 springs = ids 1..447."""
+    mesh = doc.root.find("Mesh")
+    ids = [int(e.get("id")) for el in mesh.iter("Elements") for e in el]
+    springs = sum(len(s) for s in mesh.iter("DiscreteSet"))
+    return ids + list(range(max(ids) + 1, max(ids) + 1 + springs))
+
+
+def output_items(doc: "Input") -> list[dict]:
+    """The text outputs a root input asks for: tag, data, file and the explicit id list (None: all)."""
+    out = doc.root.find("Output")
+    items = []
+    for item in out.iter() if out is not None else []:
+        if item.tag in ("node_data", "element_data"):
+            text = (item.text or "").strip()
+            items.append({"tag": item.tag, "data": item.get("data"), "file": item.get("file"),
+                          "ids": [int(x) for x in text.split(",")] if text else None})
+    return items
+
+
 def converged_times(log: Path) -> list[float]:
     return [float(x) for x in re.findall(r"^-+ converged at time\s*:\s*([0-9.eE+-]+)", Path(log).read_text(
         errors="replace"), re.M)]

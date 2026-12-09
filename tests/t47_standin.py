@@ -173,6 +173,18 @@ class Model:
         for load in root.iter("body_load"):
             comps = [load.find(a) for a in "xyz"]
             self.gravity = ([-float(c.text) for c in comps], int(comps[0].get("lc")))
+        # element numbering as real FEBio 4.13 writes it for an all-element element_data (measured, slice 3:
+        # E:/audit/asrp_t47/spike_stress): the Mesh/Elements ids in file order, then every <delem> of every
+        # DiscreteSet numbered on from the largest of them; rigid and discrete rows are all zero
+        self.element_ids, self.tissue_elements = [], set()
+        for el in root.find("Mesh").iter("Elements"):
+            ids = [int(e.get("id")) for e in el]
+            self.element_ids += ids
+            if domains.get(el.get("name")) not in self.centre:
+                self.tissue_elements |= set(ids)
+        top = max(self.element_ids, default=0)
+        for k, _ in enumerate(d for s in root.find("Mesh").iter("DiscreteSet") for d in s):
+            self.element_ids.append(top + 1 + k)
         self.outputs = []
         out = root.find("Output")
         for item in out.iter() if out is not None else []:
@@ -392,6 +404,10 @@ def main(argv: list[str]) -> int:
     if control["must_lc"] is not None and control["must_lc"] in curves:
         must = [p[0] for p in curves[control["must_lc"]]["points"] if t0 + 1e-12 < p[0] <= t_end + 1e-9]
     grid = [t0 + k * dt for k in range(1, control["time_steps"] + 1)]
+    # a grid event within 1e-9 of a must point IS that must point (FEBio lands the step on it): merge before rounding,
+    # or a 12-decimal archive time (0.266666666667) puts 0.333333333334 next to the must point 0.333333333333 and
+    # both get a record (found by the implementer against real FEBio 4.13, which writes one)
+    grid = [next((m for m in must if abs(t - m) < 1e-9), t) for t in grid]
     times = sorted({round(t, 12) for t in grid} | {round(t, 12) for t in must})
     if not restart and plot:
         Path(plot).write_bytes(b"XPLT stand-in\n")
@@ -478,8 +494,16 @@ def main(argv: list[str]) -> int:
             out.extend(",".join([str(r[0])] + [g12(v) for v in r[1:]]) for r in rows)
         Path(item["file"]).write_bytes(("\r\n".join(out) + ("\r\n" if out else "")).encode("ascii"))
     for item in outputs:
-        if item["tag"] == "element_data":
-            Path(item["file"]).write_bytes(b"")
+        if item["tag"] != "element_data":
+            continue
+        ids = item["ids"] if item["ids"] is not None else list(model.element_ids)
+        out = []
+        for k, (t, _) in enumerate(records, 1):
+            out += [f"*Step  = {k}", f"*Time  = {t:.9g}", f"*Data  = {item['name']}"]
+            for e in ids:  # a made-up but deterministic stress for tissue elements (MPa): sx = 1e-3 t + 1e-7 e
+                sx = 1e-3 * t + 1e-7 * e if e in model.tissue_elements else 0.0
+                out.append(",".join([str(e)] + [g12(v) for v in (sx, 0.0, 0.0, 0.0, 0.0, 0.0)]))
+        Path(item["file"]).write_bytes(("\r\n".join(out) + ("\r\n" if out else "")).encode("ascii"))
 
     if defect == "short_log":
         lines = lines[: len(lines) // 2]

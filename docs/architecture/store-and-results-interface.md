@@ -678,7 +678,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
   - `input.json`、`output_plan.json`：规范 JSON，分别是下面 `input_sha256`、`output_plan_sha256` 的原文。
   - `results.json`（`asrp-results/1`）、`checks.json`（逐对象 `b/b2/c/d` 与逐表面显示检查的报告，含 `applicable`、`passed`、`threshold`、`measurement`、`reason` 与警告明细）、`attempt.json`（含 `febio_args`）。
   - `segment.json`：首次被接受的原始段文件；`samples.json`（`asrp-segment-samples/1`）：封存的实际驱动样本，平动为 FEBio 长度（记 `febio_length`，除以 `physics_length_scale` 得几何 `mm`），转动为 `rad`，landmark 为几何 `mm`。
-  - 求解输入 `model.feb`、日志 `model.log`、原始位置文本 `positions.txt`、结果数组目录 `streams/`。
+  - 求解输入 `model.feb`、日志 `model.log`、原始位置文本 `positions.txt`、结果数组目录 `streams/`。对照谱系的状态另有 `velocities.txt` 和 `stresses.txt`：根段输入用这三个名字请求输出，续算段继承。“全部节点”是根段输入 `Mesh/Nodes` 的全部编号（含刚体桩和弹簧端点），“全部单元”是 FEBio 编号的全部单元（`Mesh/Elements` 按文件顺序在前，弹簧单元接着编号）；应力每行六个分量，单位 MPa，第 `0` 帧不写。
   - `cache/`：续算缓存，存档 `state.dmp` 与配对的 plot 文件 `state.xplt`，成对生效，可清理。
 - `work/`：活动或失败尝试的私有目录和进度文件 `work/active.json`。失败的尝试不进入 `states/`，也不会被当作已发布状态读取。
 

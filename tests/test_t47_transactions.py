@@ -1037,3 +1037,88 @@ def test_two_sessions_from_one_revision_with_other_thread_counts_share_the_build
         e = settings["environment"]
         assert e["threads_requested"] == n and e["threads_effective"] == n, e
         assert e["thread_env"]["OMP_NUM_THREADS"] == str(n), e
+
+
+# --- G-15: the comparison lineage (stand-in; the numbers against one go are judged on real FEBio in
+# tests/test_t47_continuation_real.py) ---------------------------------------------------------------------------------
+#
+# 3.2: "对照谱系由 `session create --comparison` 建的会话产生：根段起写全部节点的位置与速度和全部单元的应力，这个选择锁在
+# `session.json#/output_plan`（`ordinary` 或 `comparison`），所以两种谱系永不共享状态"; G-15: "A comparison session is
+# otherwise an ordinary session". Readings: "all nodes" is every Mesh/Nodes id of the root input; "all elements" is every
+# element real FEBio numbers (tests/t47_session.all_element_ids, measured); the request may list them or leave the list
+# out (FEBio then writes all); a state keeps every text-output file the root names, under that name (3.2 names only
+# positions.txt; the page does not name the velocity and stress files).
+
+STRESS = {"sx", "sy", "sz", "sxy", "syz", "sxz"}
+
+
+@pytest.fixture(scope="module")
+def comparison(world):
+    return session(world, "comparison", ("root", "a", "b"), more=("--comparison",))
+
+
+def plan_items(s: Session) -> dict:
+    doc = ts.Input(sd(s, "root") / "model.feb")
+    items = ts.output_items(doc)
+    position = [i for i in items if i["tag"] == "node_data" and i["data"] == "x;y;z"]
+    velocity = [i for i in items if i["tag"] == "node_data" and i["data"] == "vx;vy;vz"]
+    stress = [i for i in items if i["tag"] == "element_data" and set((i["data"] or "").split(";")) == STRESS]
+    return {"doc": doc, "items": items, "position": position, "velocity": velocity, "stress": stress}
+
+
+def test_a_comparison_session_locks_its_plan_and_its_root_asks_for_all_nodes_and_all_elements(world, comparison):
+    assert json.loads((comparison.path / "session.json").read_bytes())["output_plan"] == "comparison"
+    assert json.loads((world.main.path / "session.json").read_bytes())["output_plan"] == "ordinary"
+    p = plan_items(comparison)
+    nodes, elements = p["doc"].node_ids(), ts.all_element_ids(p["doc"])
+    assert len(p["position"]) == len(p["velocity"]) == len(p["stress"]) == 1 and len(p["items"]) == 3, p["items"]
+    for item in p["position"] + p["velocity"]:
+        assert item["ids"] is None or item["ids"] == nodes, item
+    assert p["stress"][0]["ids"] is None or p["stress"][0]["ids"] == elements
+    assert len({i["file"] for i in p["items"]}) == 3
+    ordinary = plan_items(world.main)
+    assert ordinary["velocity"] == [] and ordinary["stress"] == [], "the ordinary root asks for velocity or stress"
+    for name in ("a", "b"):  # 3.2: the output plan comes from the root; a restart input carries no <Output>
+        assert ts.Input(sd(comparison, name) / "model.feb").root.find("Output") is None, name
+
+
+@pytest.mark.parametrize("name, frames", [("root", range(1, ROOT_END + 1)), ("a", range(ROOT_END + 1, A_END + 1)),
+                                          ("b", range(A_END + 1, B_END + 1))])
+def test_each_comparison_state_keeps_position_velocity_and_stress_of_everything_at_its_own_frames(
+        comparison, name, frames):
+    p = plan_items(comparison)
+    nodes, elements = p["doc"].node_ids(), ts.all_element_ids(p["doc"])
+    want = [f / ts.FPS for f in frames]
+    for item, ids in ((p["position"][0], nodes), (p["velocity"][0], nodes), (p["stress"][0], elements)):
+        path = sd(comparison, name) / item["file"]
+        assert path.is_file(), f"{name}: the state does not keep {item['file']}"
+        recs = ts.records(path)
+        assert [t for t, _ in recs] == pytest.approx(want, abs=1e-8), (name, item["file"])
+        for t, rows in recs:
+            assert [r[0] for r in rows] == ids, (name, item["file"], t)
+            assert all(len(r) == 1 + len(item["data"].split(";")) for r in rows)
+
+
+def test_the_two_lineages_never_share_a_state_and_differ_only_in_the_plan(world, comparison):
+    """Same revision, same root segment, same locked settings: the comparison root differs from the ordinary root in
+    output_plan_sha256 (and session_id) only; every comparison state carries its root's plan; the published arrays
+    are the same (an otherwise ordinary session); and a state of one lineage is no parent in the other."""
+    w, mine, theirs = world, comparison, world.main
+    a, b = identity(mine, "root"), identity(theirs, "root")
+    assert mine.states["root"] != theirs.states["root"]
+    assert a["output_plan_sha256"] != b["output_plan_sha256"] and a["session_id"] != b["session_id"]
+    same = ("input_sha256", "settings_sha256", "build_id", "parent_state_id", "policy", "version")
+    assert {k: a[k] for k in same} == {k: b[k] for k in same}
+    assert (sd(mine, "root") / "output_plan.json").read_bytes() != (sd(theirs, "root") / "output_plan.json").read_bytes()
+    for name in ("a", "b"):
+        assert identity(mine, name)["output_plan_sha256"] == a["output_plan_sha256"], name
+        assert (sd(mine, name) / "output_plan.json").read_bytes() == (sd(mine, "root") / "output_plan.json").read_bytes()
+    for name in ("root", "a", "b"):
+        pm, om = manifest(sd(mine, name)), manifest(sd(theirs, name))
+        c.ok(c.cli("results", "inspect", sd(mine, name)))
+        for layer in ("physics", "final"):
+            assert tissue_stream(pm, w, layer)["array"]["sha256"] == tissue_stream(om, w, layer)["array"]["sha256"]
+    proc, journal = advance(w, theirs, mine.states["a"], w.seg["b"], "cross_lineage")
+    err = c.error(proc)
+    assert err["code"] == "missing" and err["at"] == "--parent", err
+    assert calls(journal) == []

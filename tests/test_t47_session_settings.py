@@ -184,6 +184,18 @@ def test_session_create_takes_each_setting_from_the_file_then_the_scene_and_copi
         assert (out / "settings.json").read_bytes() == path.read_bytes()  # the copy the pointers name
 
 
+def test_a_hand_written_settings_file_in_any_key_order_and_spacing_is_accepted_and_copied_as_written(world, tmp_path):
+    """2.4 (as of 68e4629): the file is written by hand, key order and white space are free; strict JSON is required."""
+    w = world
+    raw = b'{\n  "format": "asrp-session-settings/1",\n  "substeps_per_frame": 3\n}\n'
+    path = ts.settings_file(tmp_path, "hand.json", raw=raw)
+    out = fresh(w, "hand_written")
+    c.ok(ts.create(w.revision, w.store, out, w.env, profile=w.profile, more=("--settings", path)))
+    assert locked(out)["values"]["substeps_per_frame"] == 3
+    assert locked(out)["sources"]["substeps_per_frame"] == settings_source("substeps_per_frame")
+    assert (out / "settings.json").read_bytes() == raw
+
+
 def test_a_scene_without_rhoi_gets_the_default_and_says_so(world, tmp_path):
     t.make_v1(tmp_path / "v1")
     store = tmp_path / "store"
