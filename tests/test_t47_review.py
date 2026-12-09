@@ -32,7 +32,6 @@ import pytest
 import t46_scene as t46
 import t47_session as ts
 import test_t47_session as s2
-import test_t47_transactions as tx
 
 from asrp_core import session_records, trajectory
 from asrp_core.revision_store import RevisionError
@@ -43,52 +42,32 @@ TURN = math.atan2(SI, CO)  # the angle of that pose: about 179.9000188 degrees
 GUARD = "retired reader requested by the test"
 
 
-class World:
-    pass
-
-
-def _world(tmp, *, corner=True) -> World:
-    w = World()
-    w.tmp = tmp
-    w.counter = 0
-    w.v1 = ts.make_v1(w.tmp / "v1", holds="hanging", corner=corner)
-    w.store = w.tmp / "store"
-    w.revision = ts.migrate(w.v1["folder"], w.store)
-    w.profile = ts.write_profile(w.tmp)
-    w.env = ts.standin(w.tmp / "standin")
-    w.sag_mm = ts.expected_sag_mm(w.v1)
-    w.sag = w.sag_mm * ts.K
-    w.ids = ts.objects(w.revision, w.store)
-    w.seg = {"root": ts.write_segment(w.tmp / "segments", "root.json", s2.root_doc())}
-    return w
-
-
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
-    return _world(tmp_path_factory.mktemp("t47rv"))
+    return ts.shared_world(tmp_path_factory)
 
 
 @pytest.fixture(scope="module")
 def plain(tmp_path_factory):
     """The same hanging cube without the derived `corner` (no blend: a blend cannot scale a half turn)."""
-    return _world(tmp_path_factory.mktemp("t47rvp"), corner=False)
+    return ts.make_world(tmp_path_factory.mktemp("t47rvp"), corner=False)
 
 
 # --- helpers ------------------------------------------------------------------------------------------------------------
 
 
-def fresh(w, tag: str) -> tx.Session:
-    return tx.session(w, tag, chain=())
+def fresh(w, tag: str) -> ts.Session:
+    return ts.session(w, tag, chain=())
 
 
-def rooted(w, tag: str) -> tx.Session:
-    return tx.session(w, tag, chain=("root",))
+def rooted(w, tag: str) -> ts.Session:
+    return ts.session(w, tag, chain=("root",))
 
 
 def go(w, s, parent: str, doc, tag: str, **spec):
     """(process, segment file name, solver journal folder)."""
-    path = tx.seg(w, tag, doc)
-    proc, journal = tx.advance(w, s, parent, path, tag, **spec)
+    path = ts.seg(w, tag, doc)
+    proc, journal = ts.advance_in(w, s, parent, path, tag, **spec)
     return proc, path.name, journal
 
 
@@ -168,7 +147,7 @@ def test_g22_a_non_neutral_root_whose_effective_pose_never_moves_is_refused(worl
                                                            initialization={"kind": "non_neutral"}), f"g22a_{index}")
     err = refused(proc, "invalid", f"{name}#/initialization")
     assert "gravity" in err["message"], err
-    assert tx.names(s) == [] and tx.calls(journal) == []
+    assert ts.names(s) == [] and ts.calls(journal) == []
 
 
 def test_g22_rows_that_differ_only_in_their_last_row_are_one_state(world):
@@ -176,7 +155,7 @@ def test_g22_rows_that_differ_only_in_their_last_row_are_one_state(world):
     request whose rows 1..n carry a last row of 1e-7 rounding is the same state (reused, no solver)."""
     s = fresh(world, "g22b")
     exact = moving_root()
-    out, _ = tx.advance_ok(world, s, "root", tx.seg(world, "g22b_exact", exact), "g22b_exact")
+    out, _ = ts.advance_ok(world, s, "root", ts.seg(world, "g22b_exact", exact), "g22b_exact")
     rounded = json.loads(json.dumps(exact))
     for row in rounded["drivers"]["plate_drive"][1:]:
         row[12], row[15] = 3e-7, 1.0000004
@@ -184,7 +163,7 @@ def test_g22_rows_that_differ_only_in_their_last_row_are_one_state(world):
     assert proc.returncode == 0, proc.stderr
     again = json.loads(proc.stdout)
     assert again["state_id"] == out["state_id"] and again["reused"] is True, again
-    assert tx.calls(journal) == []
+    assert ts.calls(journal) == []
 
 
 # --- G-23: the rotation FEBio receives ------------------------------------------------------------------------------------
@@ -231,7 +210,7 @@ def test_g23_a_frame_step_across_the_half_turn_is_refused_at_its_row(plain):
     proc, name, journal = go(plain, s, "root", ts.segment(0, 2, initialization={"kind": "non_neutral"},
                                                           drivers={"plate_drive": rows}), "g23c")
     refused(proc, "invalid", f"{name}#/drivers/plate_drive/2")
-    assert tx.names(s) == [] and tx.calls(journal) == []
+    assert ts.names(s) == [] and ts.calls(journal) == []
 
 
 def test_g23_a_half_turn_in_one_frame_from_rest_is_refused_at_its_row(plain):
@@ -286,7 +265,7 @@ def test_g23_a_blend_whose_reference_reaches_a_half_turn_in_a_root_is_refused_at
     proc, name, journal = go(world, s, "root", ts.segment(0, 2, initialization={"kind": "non_neutral"},
                                                           drivers={"plate_drive": rows}), "g23e")
     refused(proc, "invalid", f"{name}#/drivers/plate_drive/2")
-    assert tx.names(s) == [] and tx.calls(journal) == []
+    assert ts.names(s) == [] and ts.calls(journal) == []
 
 
 def test_g23_a_blend_whose_base_reaches_a_half_turn_in_a_child_points_at_the_row_the_child_wrote(world):
@@ -299,15 +278,15 @@ def test_g23_a_blend_whose_base_reaches_a_half_turn_in_a_child_points_at_the_row
     parent = ts.segment(0, 2, initialization={"kind": "non_neutral"},
                         drivers={"head": [ts.EYE, about_pivot(rz(R2, R2), ts.HEAD_PIVOT),
                                           about_pivot(rz(0.0, 1.0), ts.HEAD_PIVOT)]})
-    out, _ = tx.advance_ok(world, s, "root", tx.seg(world, "g23f_root", parent), "g23f_root")
-    before = tx.names(s)
+    out, _ = ts.advance_ok(world, s, "root", ts.seg(world, "g23f_root", parent), "g23f_root")
+    before = ts.names(s)
     child = ts.segment(2, 4, drivers={"head": [about_pivot(rz(0.0, 1.0), ts.HEAD_PIVOT),
                                                about_pivot(rz(-R2, R2), ts.HEAD_PIVOT),
                                                about_pivot(HALF_Z, ts.HEAD_PIVOT)]})
     proc, name, journal = go(world, s, out["state_id"], child, "g23f_child")
     err = refused(proc, "invalid")
     assert err["at"] == f"{name}#/drivers/head/2", err
-    assert tx.names(s) == before and tx.calls(journal) == []
+    assert ts.names(s) == before and ts.calls(journal) == []
 
 
 @pytest.fixture(scope="module")
@@ -317,7 +296,7 @@ def minus_half(plain):
     side a half turn gets with nothing to go by."""
     s = fresh(plain, "g23g")
     rows = [ts.EYE, about_pivot(MINUS_QUARTER_X), about_pivot(HALF_X)]
-    out, _ = tx.advance_ok(plain, s, "root", tx.seg(plain, "g23g_root", ts.segment(
+    out, _ = ts.advance_ok(plain, s, "root", ts.seg(plain, "g23g_root", ts.segment(
         0, 2, initialization={"kind": "non_neutral"}, drivers={"plate_drive": rows})), "g23g_root")
     root = ts.Input(ts.state_dir(s.path, out["state_id"]) / "model.feb")
     return s, out["state_id"], root
@@ -340,7 +319,7 @@ def test_g23_a_child_of_a_half_turn_continues_from_the_sign_its_parent_sent(plai
     about x, whose principal vector is (-3pi/4, 0, 0): the step from -pi is pi/4 < pi, accepted, sent as -3pi/4."""
     s, root_id, root = minus_half
     child = ts.segment(2, 3, drivers={"plate_drive": [about_pivot(HALF_X), about_pivot(second)]})
-    out, _ = tx.advance_ok(plain, s, root_id, tx.seg(plain, "g23g_" + label[:6], child), "g23g_child")
+    out, _ = ts.advance_ok(plain, s, root_id, ts.seg(plain, "g23g_" + label[:6], child), "g23g_child")
     sent = ts.Input(ts.state_dir(s.path, out["state_id"]) / "model.feb")
     for f, angle in ((2, -PI), (3, want)):
         w = rotation_at(sent, "plate", f, root.rigid_bcs())
@@ -351,11 +330,11 @@ def test_g23_a_child_that_turns_to_the_other_side_of_its_parents_half_turn_is_re
     """+135 degrees about x has the principal vector (3pi/4, 0, 0); from the parent's sent (-pi, 0, 0) the step is
     7pi/4, not below pi: refused `invalid` at the child's row 1, before any solver."""
     s, root_id, _ = minus_half
-    before = tx.names(s)
+    before = ts.names(s)
     child = ts.segment(2, 3, drivers={"plate_drive": [about_pivot(HALF_X), about_pivot(rx(-R2, R2))]})
     proc, name, journal = go(plain, s, root_id, child, "g23g_other")
     refused(proc, "invalid", f"{name}#/drivers/plate_drive/1")
-    assert tx.names(s) == before and tx.calls(journal) == []
+    assert ts.names(s) == before and ts.calls(journal) == []
 
 
 # --- G-24: complete integrity reads ---------------------------------------------------------------------------------------
@@ -365,7 +344,7 @@ def test_g23_a_child_that_turns_to_the_other_side_of_its_parents_half_turn_is_re
 def kept(world, tmp_path_factory):
     """One rooted session and an export of its root, for the manifest edits below (each test puts the bytes back)."""
     s = rooted(world, "g24")
-    live = tx.sd(s, "root")
+    live = ts.sd(s, "root")
     package = tmp_path_factory.mktemp("g24pkg") / "pkg"
     c.ok(c.cli("results", "export-state", live, "--out", package))
     return s, live, package
@@ -443,14 +422,14 @@ def test_g24_reuse_verifies_the_state_with_the_same_complete_reader(world, kept)
     """G-24: `session advance` reusing a published state runs the same verifier: a live root whose manifest lost its
     streams is not reused (2.9: a damaged state with the same identity is refused, never computed over)."""
     s, live, _ = kept
-    before = tx.pointer(s)
+    before = ts.pointer(s)
     original = rewrite(live / "results.json", _drop_streams)
     try:
-        proc, _ = tx.advance(world, s, "root", world.seg["root"], "g24_reuse")
+        proc, _ = ts.advance_in(world, s, "root", world.seg["root"], "g24_reuse")
     finally:
         (live / "results.json").write_bytes(original)
     assert proc.returncode != 0, proc.stdout
-    assert tx.pointer(s) == before
+    assert ts.pointer(s) == before
 
 
 # --- G-25: stored policy and formats before action -----------------------------------------------------------------------
@@ -462,7 +441,7 @@ def test_g25_advance_refuses_a_session_pinned_to_a_policy_it_does_not_know(world
     rewrite(s.path / "session.json", lambda m: m.update(policy="asrp-session-checks/999"))
     proc, _, journal = go(world, s, "root", moving_root(), "g25a")
     refused(proc, "unsupported", "session.json#/policy")
-    assert tx.names(s) == [] and tx.calls(journal) == []
+    assert ts.names(s) == [] and ts.calls(journal) == []
 
 
 @pytest.mark.parametrize("member, folder_of", [("state.json", "state"), ("build.json", "build")])
@@ -470,11 +449,11 @@ def test_g25_clear_archive_checks_the_formats_before_it_removes_anything(world, 
     """Review finding 4: clear-archive checks the session, build and state formats before it removes anything
     (2.9 `clear-archive`); the cache stays."""
     s = rooted(world, f"g25_{folder_of}")
-    state = tx.sd(s, "root")
+    state = ts.sd(s, "root")
     folder = state if folder_of == "state" else s.path / "build"
     fmt = json.loads((folder / member).read_bytes())["format"]
     rewrite(folder / member, lambda m: m.update(format=re.sub(r"/\d+$", "/999", fmt)))
-    proc = tx.clear(s, "root")
+    proc = ts.clear(s, "root")
     err = c.error(proc)
     assert err["code"] in ("unsupported_format", "digest_mismatch"), err
     if member == "state.json":
@@ -504,7 +483,7 @@ def test_g26_a_record_time_is_accepted_only_at_its_printed_value(world, token, o
         assert proc.returncode == 0, proc.stderr
     else:
         refused(proc, "invalid", "positions.txt#/records/0/time")
-        assert tx.names(s) == []
+        assert ts.names(s) == []
 
 
 @pytest.mark.parametrize("token, ok", [("100000.033", True), ("100000.0334", True), ("100000.034", False)])
@@ -538,7 +517,7 @@ def test_g26_a_segment_whose_neighbouring_frames_print_one_time_is_refused_befor
     doc = ts.segment(0, 300000001, initialization={"kind": "gravity", "settle_until_frame": 1})
     proc, name, journal = go(world, s, "root", doc, "g26far", timeout=60)
     refused(proc, "unsupported", f"{name}#/end_frame")
-    assert tx.names(s) == [] and tx.calls(journal) == []
+    assert ts.names(s) == [] and ts.calls(journal) == []
 
 
 # --- G-27: the full rigid BC operation in the read-back check -------------------------------------------------------------
@@ -570,11 +549,11 @@ def test_g27_a_written_input_whose_rigid_bc_operation_differs_is_refused_before_
             "    return _write(self, data)\n"
             "pathlib.Path.write_bytes = write_bytes\n")
     s = fresh(world, "g27")
-    path = tx.seg(world, "g27", moving_root())
-    env, journal = tx.journal_env(world, "g27")
+    path = ts.seg(world, "g27", moving_root())
+    env, journal = ts.journal_env(world, "g27")
     proc = hooked(hook, "session", "advance", s.path, "--parent", "root", "--segment", path, env=env)
     refused(proc, "invalid", "model.feb")
-    assert tx.names(s) == [] and tx.calls(journal) == []
+    assert ts.names(s) == [] and ts.calls(journal) == []
 
 
 # --- G-28: a portable state is recognised before kind dispatch ------------------------------------------------------------
@@ -606,9 +585,9 @@ def test_g29_recovering_a_state_published_by_a_killed_writer_clears_its_progress
     the old pointer and the dead writer's work/active.json (phase publishing). The same request reuses the state,
     moves the pointer, and removes the progress file under the lock (3.2 "进度文件")."""
     s = rooted(world, "g29")
-    old = tx.pointer(s)
+    old = ts.pointer(s)
     doc = ts.segment(s2.ROOT_END, s2.ROOT_END + 3)
-    out, _ = tx.advance_ok(world, s, s.states["root"], tx.seg(world, "g29_child", doc), "g29_child")
+    out, _ = ts.advance_ok(world, s, s.states["root"], ts.seg(world, "g29_child", doc), "g29_child")
     (s.path / "current.json").write_bytes(old)
     active = s.path / "work" / "active.json"
     active.parent.mkdir(exist_ok=True)
@@ -617,8 +596,8 @@ def test_g29_recovering_a_state_published_by_a_killed_writer_clears_its_progress
     proc, _, journal = go(world, s, s.states["root"], doc, "g29_again")
     assert proc.returncode == 0, proc.stderr
     again = json.loads(proc.stdout)
-    assert again["reused"] is True and again["state_id"] == out["state_id"] and tx.calls(journal) == []
-    assert json.loads(tx.pointer(s))["state_id"] == out["state_id"]
+    assert again["reused"] is True and again["state_id"] == out["state_id"] and ts.calls(journal) == []
+    assert json.loads(ts.pointer(s))["state_id"] == out["state_id"]
     assert not active.exists(), active.read_text(encoding="utf-8")
 
 
@@ -647,4 +626,4 @@ def test_g30_minus_zero_is_zero_in_the_state_identity(world, label, change):
     assert proc.returncode == 0, proc.stderr
     again = json.loads(proc.stdout)
     assert again["state_id"] == s.states["root"] and again["reused"] is True, (label, again)
-    assert tx.calls(journal) == []
+    assert ts.calls(journal) == []

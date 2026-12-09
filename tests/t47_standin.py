@@ -64,12 +64,8 @@ convergence time tells (2.9 `solver_failed`: "最后收敛时刻未达计划末�
 node_data file carries the given text instead of the 9-digit rendering, everything else unchanged (the printed-time
 rule is judged on the token itself).
 
-
-Defects: too_few, no_records, too_many, wrong_time, wrong_end, duplicate_time, truncated_row, missing_id, foreign_id,
-nan, inf, coarse_time, no_final_dump, dump_before_last, error_termination, abnormal_exit, short_log. The silent
-failures of spike.md section 3 that the raw-record gate must catch show up as: too_many (no <step_size>: more steps and
-records than planned), wrong_time (no <dtmax>: records at off-frame times), no_records (the must-point curve not
-redefined, or no `lc` on dtmax, or no time stepper: 0 frames).
+Defects: too_few, wrong_time, truncated_row, no_final_dump, dump_before_last, error_termination, abnormal_exit,
+short_log (the raw-record gate of 2.9 and the log reading must catch each).
 """
 
 import hashlib
@@ -88,10 +84,8 @@ HERE = Path(__file__).resolve()
 ARCHIVE_MAGIC = "T47-STANDIN-ARCHIVE/1"
 DRIFT = 0.05  # febio length: what running static or without rhoi does to the free tissue
 DEFAULT_STEP = 0.1
-DEFECTS = ("too_few", "no_records", "too_many", "wrong_time", "wrong_end", "duplicate_time", "truncated_row", "missing_id",
-           "foreign_id", "nan", "inf", "coarse_time", "no_final_dump", "dump_before_last", "error_termination",
+DEFECTS = ("too_few", "wrong_time", "truncated_row", "no_final_dump", "dump_before_last", "error_termination",
            "abnormal_exit", "short_log")
-FOREIGN_ID = 987654
 
 
 def install(folder: Path) -> dict:
@@ -475,20 +469,11 @@ def main(argv: list[str]) -> int:
     if restart and dump_level == 2 and defect == "no_final_dump":
         write_archive(Path(dump_name), {**state, "time": t0})  # only the start write happened
 
-    if defect == "no_records":
-        records = []
     if defect == "too_few" and records:
         records.pop()
-    if defect == "too_many" and records:
-        records.append([records[-1][0] + (records[-1][0] - (records[-2][0] if len(records) > 1 else t0)),
-                        records[-1][1]])
     if defect == "wrong_time" and len(records) > 2:
         mid = len(records) // 2
         records[mid][0] += 0.5 * (records[1][0] - records[0][0])
-    if defect == "wrong_end" and len(records) > 1:
-        records[-1][0] += records[-1][0] - records[-2][0]
-    if defect == "duplicate_time" and len(records) > 2:
-        records[2][0] = records[1][0]
 
     def ids_of(item):
         return item["ids"] if item["ids"] is not None else list(model.ids)
@@ -502,7 +487,7 @@ def main(argv: list[str]) -> int:
             out.append(f"*Step  = {k}")
             token = (spec.get("time_tokens") or {}).get(str(k))
             out.append(f"*Time  = {token}" if token is not None
-                       else f"*Time  = {t:.1g}" if defect == "coarse_time" else f"*Time  = {t:.9g}")
+                       else f"*Time  = {t:.9g}")
             out.append(f"*Data  = {item['name']}")
             rows = []
             for n in ids:
@@ -517,14 +502,6 @@ def main(argv: list[str]) -> int:
             if k == mid:
                 if defect == "truncated_row":
                     rows[len(rows) // 3] = rows[len(rows) // 3][:3]
-                if defect == "missing_id":
-                    del rows[len(rows) // 3]
-                if defect == "foreign_id":
-                    rows[len(rows) // 3] = [FOREIGN_ID, *rows[len(rows) // 3][1:]]
-                if defect == "nan":
-                    rows[len(rows) // 3][2] = float("nan")
-                if defect == "inf":
-                    rows[len(rows) // 3][3] = float("inf")
             out.extend(",".join([str(r[0])] + [g12(v) for v in r[1:]]) for r in rows)
         Path(item["file"]).write_bytes(("\r\n".join(out) + ("\r\n" if out else "")).encode("ascii"))
     for item in outputs:

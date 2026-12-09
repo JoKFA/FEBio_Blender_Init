@@ -1,23 +1,12 @@
-"""Synthetic scene, segment files, hand arithmetic and readers for the T-47 slice 2 judge tests (nothing here is a lab value).
+"""Synthetic scene, segment files, hand arithmetic and readers for the T-47 judge tests (nothing here is a lab value).
 
-Written before the session code, by someone who does not write it. Expected values come from the segment files written
-here and arithmetic on them (docs/architecture/store-and-results-interface.md 3.1, 3.2; RULINGS R-7, R-15; spike.md), never
-from the code under test. Nothing here imports the session code; the only product modules used are the ones that existed
-before slice 2, to make the v1 scene folder (asrp_core.scene, tetmesh, skinning: the same helpers tests/t46_scene.py uses).
-
-The scene (a v1 folder, migrated with `asrp scene migrate-v1`) is built so that nothing about it looks like the lips:
-- the soft tissue is called `orbicularis`, not `tissue`;
-- a 10 mm cube cut into 4x4x4 hexes (6 tets each, 125 nodes), geometric mm x physics length scale K = 0.5;
-- THREE prescribed rigid bodies, each the target of an attachment, so each is a solver body with its own six curves:
-  `skull` follows driver `head` (a hinge whose pivot is (2, 3, -4), off the origin; the tests turn it about z),
-  `plate` follows `plate_drive` (pivot (5, -10, 10)), the tissue's top face is held HARD to it,
-  `corner` follows `corner_drive`, a DERIVED (blend) driver: half of `plate_drive` relative to `head`;
-- springs: bottom face to the skull, the x = 0 face to the plate, the y = 0 face to the corner (so there are measured
-  spring anchors on two bodies);
-- three landmarks (`lm_a`, `lm_b`, `lm_c`) with a dense skin, so landmark channels exist;
-- 30 frames per second, TWO substeps per frame, numerical damping rhoi 0.25 (neither is a project default);
-- the build profile numbers FEBio nodes from START_ID = 1001, so node ids do not start at 1, and the rigid stubs sit
-  between the tissue nodes and the spring anchors, so the ids an ordinary session writes are not contiguous.
+Expected values come from the segment files written here and arithmetic on them (store-and-results-interface.md 3.1, 3.2;
+RULINGS R-7, R-15; spike.md), never from the code under test. The v1 scene folder is built with the helpers of
+tests/t46_scene.py and migrated with `asrp scene migrate-v1`; it looks nothing like the lips: a 10 mm cube of 4x4x4 hexes
+(125 nodes), K = 0.5, tissue `orbicularis`, three prescribed rigid bodies (`skull` on `head`, pivot (2, 3, -4); `plate` on
+`plate_drive`, the tissue top held HARD; `corner` on the derived `corner_drive`, half of the plate seen from the head),
+springs to each body, three landmarks with a dense skin, 30 fps, TWO substeps, rhoi 0.25 (neither a project default), FEBio
+node ids from START_ID = 1001 so the ids an ordinary session writes are not contiguous.
 """
 
 import dataclasses
@@ -25,7 +14,6 @@ import hashlib
 import json
 import math
 import re
-import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -60,7 +48,6 @@ LOCKED = {"analysis": "dynamic", "substeps_per_frame": SUBSTEPS, "numerical_damp
 LIMIT_POSITION_MM = 1e-5
 LIMIT_VELOCITY_MM_S = 1e-4
 LIMIT_STRESS_MPA = 1e-6
-SEAM_TOLERANCE = 1e-9
 
 
 # --- the scene ------------------------------------------------------------------------------------------------------
@@ -70,11 +57,6 @@ def skin_weights(vertices: int) -> np.ndarray:
     w = np.random.default_rng(23).uniform(0.05, 1.0, size=(vertices, 3))
     w[::4, 1] = 0.0
     return w / w.sum(axis=1, keepdims=True)
-
-
-def _triangle(path: Path, offset) -> None:
-    ox, oy, oz = offset
-    cs._obj(path, [[ox, oy, oz], [ox + 1.0, oy, oz], [ox, oy + 1.0, oz]], [[0, 1, 2]])
 
 
 BONE_REST = {"skull": [[0.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 1.0, -1.0]],
@@ -585,10 +567,6 @@ def converged_times(log: Path) -> list[float]:
         encoding="utf-8", errors="replace"), re.M)]
 
 
-def copy_tree(src: Path, dst: Path) -> Path:
-    shutil.copytree(src, dst)
-    return dst
-
 
 # --- one whole input from the files a session sealed (outcome 7) ---------------------------------------------------
 
@@ -809,3 +787,218 @@ def cold_start(revision: str, store: Path, profile, trajectory_doc: dict, folder
     assert proc.returncode == 0, proc.stdout[-800:] + proc.stderr[-800:]
     (results,) = (folder / "runs").rglob("results.json")
     return results
+
+
+
+# --- the session tests' chain root -> A -> B (tests/test_t47_session.py, _transactions.py, _review.py) ---------------
+# The root settles under gravity until SETTLE, then screws the plate to PLATE_A and turns the head (off-origin hinge) to
+# HEAD_A; A moves the plate on to PLATE_B, omits the head (held turned), returns lm_a to zero explicitly, starts lm_b and
+# omits lm_c (held at its non-zero rest, allowed at a root: 3.1); B names no channel.
+
+ROOT_END, A_END, B_END = 8, 13, 16
+SETTLE = 3
+PLATE_A = mat(translation(0.6, -0.3, 0.45)) @ mat(turn_z(0.15, PLATE_PIVOT))
+PLATE_B = mat(translation(1.0, -0.5, 0.2)) @ mat(turn_z(0.25, PLATE_PIVOT))
+HEAD_A = 0.12  # rad about z through HEAD_PIVOT
+LM_A_END = [0.0, 0.0, 0.5]
+LM_C_REST = [0.1, 0.0, 0.0]
+
+
+def rows(m) -> list[float]:
+    return [float(x) for x in np.asarray(m).ravel()]
+
+
+def screw_ramp(target: np.ndarray, n: int, start: np.ndarray | None = None) -> list[list[float]]:
+    """n + 1 rigid rows from `start` (identity) to `target` along the screw between them (every row exactly rigid)."""
+    a = np.eye(4) if start is None else start
+    rel = np.linalg.inv(a) @ target
+    return [rows(a @ se3_power(rel, i / n)) for i in range(n + 1)]
+
+
+def root_doc() -> dict:
+    still = [EYE] * (SETTLE + 1)
+    moving = ROOT_END - SETTLE
+    plate = still + screw_ramp(PLATE_A, moving)[1:]
+    head = still + turn_ramp(0.0, HEAD_A, moving, HEAD_PIVOT)[1:]
+    lm_a = [[0.0, 0.0, 0.0]] * (SETTLE + 1) + lm_rows([0, 0, 0], LM_A_END, moving)[1:]
+    return segment(0, ROOT_END, initialization={"kind": "gravity", "settle_until_frame": SETTLE},
+                   drivers={"plate_drive": plate, "head": head},
+                   landmarks={"lm_a": lm_a, "lm_c": [LM_C_REST] * (ROOT_END + 1)})
+
+
+def child_a_doc() -> dict:
+    n = A_END - ROOT_END
+    lm_a = [LM_A_END, [0.0, 0.0, 0.2], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    return segment(ROOT_END, A_END, drivers={"plate_drive": screw_ramp(PLATE_B, n, PLATE_A)},
+                   landmarks={"lm_a": lm_a, "lm_b": lm_rows([0, 0, 0], [0.2, 0.2, 0.0], n)})
+
+
+def child_b_doc() -> dict:
+    return segment(A_END, B_END)
+
+
+def probe_doc(tag: int) -> dict:
+    """A child of the root like A with its own plate end: never the same request as another tag (no reuse)."""
+    target = PLATE_B @ mat(translation(0.0, 0.0, 0.01 * tag))
+    return segment(ROOT_END, A_END, drivers={"plate_drive": screw_ramp(target, A_END - ROOT_END, PLATE_A)})
+
+
+def root_variant(tag: int) -> dict:
+    """The root with its own plate end, for the same reason."""
+    doc = root_doc()
+    target = PLATE_A @ mat(translation(0.01 * tag, 0.0, 0.0))
+    doc["drivers"] = {**doc["drivers"], "plate_drive": [EYE] * (SETTLE + 1) + screw_ramp(target, ROOT_END - SETTLE)[1:]}
+    return doc
+
+
+CHAIN = [root_doc(), child_a_doc(), child_b_doc()]
+
+
+# --- the session kit: one scene per test module, sessions made from it, advances with a solver journal ---------------
+
+
+class World:
+    pass
+
+
+class Session:
+    def __init__(self, path: Path, created: dict):
+        self.path, self.created, self.states = Path(path), created, {}
+
+    @property
+    def id(self) -> str:
+        return self.created["session_id"]
+
+
+def make_world(tmp: Path, **v1) -> World:
+    """The hanging cube (`v1` passes on to make_v1), its store, profile and stand-in, and the chain's segment files."""
+    w = World()
+    w.tmp, w.counter = tmp, 0
+    w.v1 = make_v1(tmp / "v1", holds="hanging", **v1)
+    w.store = tmp / "store"
+    w.revision = migrate(w.v1["folder"], w.store)
+    w.profile = write_profile(tmp)
+    w.env = standin(tmp / "standin")
+    w.sag_mm = expected_sag_mm(w.v1)
+    w.sag = w.sag_mm * K  # febio length: the stand-in sags the free tissue by exactly what check (c) expects
+    w.ids = objects(w.revision, w.store)
+    w.seg = {name: write_segment(tmp / "segments", f"{name}.json", doc)
+             for name, doc in zip(("root", "a", "b"), CHAIN, strict=True)}
+    return w
+
+
+def journal_env(w, tag: str, base: dict | None = None, **spec) -> tuple[dict, Path]:
+    """The stand-in's environment with a spec (`spec` keys) and a fresh journal folder of its calls."""
+    w.counter += 1
+    name = f"{w.counter:03d}_{tag}"
+    folder = w.tmp / "journals" / name
+    return spec_env(base or w.env, w.tmp / "specs", {"journal": str(folder), "sag": w.sag, **spec}, name), folder
+
+
+def calls(folder: Path) -> list[dict]:
+    if not Path(folder).is_dir():
+        return []
+    return [json.loads((p / "call.json").read_text(encoding="utf-8")) for p in sorted(Path(folder).iterdir())]
+
+
+def seg(w, tag: str, doc) -> Path:
+    w.counter += 1
+    return write_segment(w.tmp / "segments", f"{w.counter:03d}_{tag}.json", doc)
+
+
+def advance_in(w, s: Session, parent: str, segment_path: Path, tag: str, *more, base=None, timeout=600, **spec):
+    """`session advance` on `s` with a journal; (process, journal folder)."""
+    env, folder = journal_env(w, tag, base=base, **spec)
+    return advance(s.path, parent, segment_path, env, *more, timeout=timeout), folder
+
+
+def advance_ok(w, s: Session, parent: str, segment_path: Path, tag: str, *more, **kw):
+    proc, folder = advance_in(w, s, parent, segment_path, tag, *more, **kw)
+    assert proc.returncode == 0, (tag, proc.stdout, proc.stderr)
+    assert proc.stderr == ""
+    return c.ok(proc), folder
+
+
+def session(w, tag: str, chain=("root", "a"), *, store: Path | None = None, env: dict | None = None,
+            threads: int = 1, more=()) -> Session:
+    """A new session of w's revision, advanced along `chain` (names of w.seg)."""
+    w.counter += 1
+    path = w.tmp / "s" / f"{w.counter:03d}"  # short: 2.9 refuses an --out longer than 100 characters
+    s = Session(path, c.ok(create(w.revision, store or w.store, path, env or w.env, profile=w.profile,
+                                  threads=threads, more=more)))
+    parent = "root"
+    for name in chain:
+        out, _ = advance_ok(w, s, parent, w.seg[name], f"{tag}_{name}")
+        s.states[name] = parent = out["state_id"]
+    return s
+
+
+def sd(s: Session, state: str) -> Path:
+    return state_dir(s.path, s.states.get(state, state))
+
+
+def names(s: Session) -> list[str]:
+    return published_states(s.path)
+
+
+def pointer(s: Session) -> bytes:
+    return (s.path / "current.json").read_bytes()
+
+
+def clear(s: Session, state: str, env: dict | None = None):
+    return c.cli("session", "clear-archive", s.path, "--state", s.states.get(state, state), extra_env=env)
+
+
+def settings_sha256(session_path: Path, interpolation: str) -> str:
+    """3.2 / G-8: sha256(canonical({"solver_settings": session.json#/solver_settings, "segment_settings": ...}))."""
+    solver = json.loads((Path(session_path) / "session.json").read_bytes())["solver_settings"]
+    return sha(c.canonical({"solver_settings": solver,
+                            "segment_settings": {"interpolation": interpolation, "smooth_samples_per_substep": 4}}))
+
+
+def rigid_set_nodes(root_input: "Input") -> set[int]:
+    """Every node a rigid boundary condition of the root input holds (the hard-attached tissue nodes among them)."""
+    sets = {s.get("name"): {int(x) for x in s.text.split(",")} for s in root_input.root.iter("NodeSet")}
+    out = set()
+    for bc in root_input.root.find("Boundary"):
+        if bc.get("type") == "rigid":
+            out |= sets[bc.get("node_set")]
+    return out
+
+
+def node_of_display(w) -> list[int]:
+    """FEBio node id of each display vertex, found by coordinates in the root input (geometric mm x K)."""
+    nodes = {}
+    for n in w.root_input.root.find("Mesh/Nodes"):
+        nodes[tuple(round(float(x) / K, 9) for x in n.text.split(","))] = int(n.get("id"))
+    tissue, _ = w.root_input.element_node_sets()
+    out = []
+    for p in np.asarray(w.v1["display"]):
+        key = tuple(round(float(x), 9) for x in p)
+        assert key in nodes and nodes[key] in tissue
+        out.append(nodes[key])
+    return out
+
+
+def expected_physics(w, f: int) -> np.ndarray:
+    """The stand-in's rule (w needs root_input and effective): every tissue node follows the plate; a node in no rigid
+    set also sags by the stand-in's sag along -z once the run has started (frame 0 is the rest pose)."""
+    rest = np.asarray(w.v1["display"])
+    m = w.effective["plate_drive"][f]
+    moved = rest @ m[:3, :3].T + m[:3, 3]
+    if f > 0:
+        held = rigid_set_nodes(w.root_input)
+        moved[np.array([n not in held for n in node_of_display(w)]), 2] -= w.sag_mm
+    return moved
+
+
+_WORLDS: dict = {}
+
+
+def shared_world(factory, **v1) -> World:
+    """One scene per pytest run for the same `make_world` arguments: modules that only add sessions under their own
+    folder names and never change the store share it instead of each paying the migrate and the object listing."""
+    key = tuple(sorted(v1.items()))
+    if key not in _WORLDS:
+        _WORLDS[key] = make_world(factory.mktemp(f"t47w{len(_WORLDS)}"), **v1)
+    return _WORLDS[key]
