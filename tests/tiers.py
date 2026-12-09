@@ -148,6 +148,9 @@ HEAVY = {
     # test_t47_transactions.py
     "tests/test_t47_transactions.py::test_the_session_sequence_runs_with_the_eight_v1_modules_unimportable_and_readers_are_strict": T47_SLOW,  # 7.7 s
     "tests/test_t47_transactions.py::test_a_time_out_is_solver_failed_kills_the_solver_and_changes_nothing": T47_SLOW,  # 7.5 s
+    # The two fixtures below cost 3-4 s each; slice 2's end-to-end chain in test_t47_session.py stays fast.
+    "tests/test_t47_transactions.py::test_the_same_parent_and_input_is_reused_without_the_solver_and_moves_the_pointer": T47_SLOW,
+    "tests/test_t47_transactions.py::test_each_comparison_state_keeps_position_velocity_and_stress_of_everything_at_its_own_frames": T47_SLOW,
     "tests/test_t47_transactions.py::test_a_second_writer_is_refused_at_once_readers_go_on_and_a_killed_writers_lock_blocks_nothing": T47_SLOW,  # 11.2 s
     "tests/test_t47_transactions.py::test_a_cache_with_a_file_missing_and_one_with_other_bytes_are_told_apart_and_a_damaged_cache_can_be_cleared": T47_SLOW,  # 6.3 s
     "tests/test_t47_transactions.py::test_clear_archive_keeps_the_results_and_the_id_refuses_continuing_and_can_run_twice": T47_SLOW,  # 5.4 s

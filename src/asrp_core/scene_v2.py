@@ -12,6 +12,8 @@ REST = "asrp-rest-mesh/1"
 WEIGHTS = "asrp-weights/1"
 TET = "asrp-tetmesh/1"
 SKIN = "asrp-skin/1"
+# what a display binding's `final` is laid on: the surface's `physics` layer, or its rest shape
+BASES = ("physics", "rest")
 MATERIAL_PARAMS = {"neo-Hookean": ("E_mpa", "nu", "density_t_per_mm3")}
 ROLES = ("tissue", "skin", "bone", "anchor", "reference_only")
 HANDLING = (
@@ -88,7 +90,7 @@ def valid_channel(value):
 class Scene:
     def __init__(self, kind, origin_digest, coordinates):
         self.manifest = dict(format_version=FORMAT, origin=dict(kind=kind, sha256=origin_digest),
-                             coordinates=dict(COORDINATES, **coordinates), source_to_id={}, display_binding=None,
+                             coordinates=dict(COORDINATES, **coordinates), source_to_id={}, display_bindings=[],
                              solver={}, session_defaults={}, simplifications=[], warnings=[], **{table: [] for table in KINDS})
         self.payloads = {}
 
@@ -285,8 +287,8 @@ def descriptors(manifest):
     for row in manifest["attachments"]:
         if row["source_weights"]["blob"] is not None:
             yield row["source_weights"]["blob"]
-    if manifest["display_binding"] is not None:
-        yield manifest["display_binding"]["blob"]
+    for row in manifest["display_bindings"]:
+        yield row["blob"]
 
 
 def _blob(value, fmt, at):
@@ -333,8 +335,11 @@ def validate(manifest, *, admit=True):
     if isinstance(manifest, dict) and isinstance(manifest.get("solver"), dict):
         # First, so a revision from before the three session settings left `solver` is refused at that key.
         _keys(manifest["solver"], at + "/solver", (), FIELD_NAMES["solver"].split())
+    if isinstance(manifest, dict) and "display_binding" in manifest:
+        # ADR-62: the single binding became the list `display_bindings`; a revision with the old key is not read.
+        invalid(at + "/display_binding", "The single display_binding key is no longer read; import the scene again")
     _keys(manifest, at, (*KINDS, "format_version", "origin", "coordinates", "source_to_id",
-                         "display_binding", "solver", "session_defaults", "simplifications", "warnings"))
+                         "display_bindings", "solver", "session_defaults", "simplifications", "warnings"))
     _shape(manifest["origin"], dict(kind=_one_of("ziva_static", "scene_v1"), sha256=digest), at + "/origin")
     capture = manifest["origin"]["kind"] == "ziva_static"
     coord = manifest["coordinates"]
@@ -463,11 +468,15 @@ def validate(manifest, *, admit=True):
             _link(row["blend"]["relative_to"], drivers, path + "/blend/relative_to", nullable=True)
             factor = row["blend"]["factor"]["value"]
             require(not admit or number(factor) and 0 <= factor <= 1, path + "/blend/factor/value")
-    binding = manifest["display_binding"]
-    if binding is not None:
-        path = at + "/display_binding"
-        _shape(binding, dict(surface_id=None, blob=BLOB, rest_positions_mm=PARAM, **EVIDENCE), path)
+    require(isinstance(manifest["display_bindings"], list), at + "/display_bindings", "Expected an array")
+    bound = set()
+    for i, binding in enumerate(manifest["display_bindings"]):
+        path = at + pointer("display_bindings", i)
+        _shape(binding, dict(surface_id=None, blob=BLOB, rest_positions_mm=PARAM, base=_one_of(*BASES), **EVIDENCE),
+               path)
         _link(binding["surface_id"], surfaces, path + "/surface_id")
+        require(binding["surface_id"] not in bound, path + "/surface_id", "A surface takes one display binding")
+        bound.add(binding["surface_id"])
         _blob(binding["blob"], SKIN, path + "/blob")
         _shape(binding["rest_positions_mm"]["value"], [_vec3], path + "/rest_positions_mm/value")
 

@@ -199,10 +199,38 @@ def _physical(solver):
     return dict(values=values, sources=sources)
 
 
+def _bindings(manifest, blobs, embeddings):
+    """Every display binding of the scene by surface: its base and its skin bytes. A binding the results could not
+    honour is refused here: `rest` under a surface that has a `physics` layer of its own, a binding on a rigid
+    surface (no `final` there), and a landmark channel that two bindings name (one segment key, two surfaces)."""
+    surfaces = {row["id"]: row for row in manifest["surfaces"]}
+    roles = {row["id"]: row["role"] for row in manifest["objects"]}
+    out, owner = {}, {}
+    for i, binding in enumerate(manifest["display_bindings"]):
+        at = f"scene.json#/display_bindings/{i}"
+        row = surfaces[binding["surface_id"]]
+        if roles[row["object_id"]] in ("bone", "anchor"):
+            raise RevisionError("unsupported", "A rigid surface takes no display binding: it has no final layer",
+                                at, actual=row["id"])
+        if binding["base"] == "rest" and row["id"] in embeddings:
+            raise RevisionError("unsupported", "A solved tissue surface has a physics layer; its binding cannot "
+                                "declare base rest", at, "physics", "rest")
+        data = blobs[binding["blob"]["sha256"]]
+        skin = _read_skin(data, at + "/blob", row["vertex_count"])
+        positions = np.asarray(binding["rest_positions_mm"]["value"])
+        v2.require(positions.shape == skin.rest_world[:, :3, 3].shape and
+                   np.allclose(skin.rest_world[:, :3, 3], positions, rtol=0, atol=1e-9), at + "/rest_positions_mm",
+                   "Landmark rest positions differ from the binding")
+        for name in skin.names:
+            v2.require(owner.setdefault(name, i) == i and skin.names.count(name) == 1, at + "/blob",
+                       f"Landmark channel {name!r} is named twice across the display bindings", actual=name)
+        out[row["id"]] = binding["base"], data
+    return out
+
+
 def _seal_surfaces(root, manifest, payloads, blobs, embeddings):
     out = []
-    binding = manifest["display_binding"]
-    v2.require(binding is None or binding["surface_id"] in embeddings, "scene.json#/display_binding")
+    bindings = _bindings(manifest, blobs, embeddings)
     for row in manifest["surfaces"]:
         raw = blobs[row["mesh"]["sha256"]]
         v2.read_surface(root, row, raw)
@@ -216,14 +244,10 @@ def _seal_surfaces(root, manifest, payloads, blobs, embeddings):
                                      **{key: array_file(payloads, f"{base}/{key}.npy", dtype, getattr(e, key))
                                         for key, dtype in (("tet", "<i8"), ("nodes", "<i8"), ("bary", "<f8"),
                                                            ("distance_mm", "<f8"))})
-            if binding is not None and binding["surface_id"] == row["id"]:
-                data = blobs[binding["blob"]["sha256"]]
-                skin = _read_skin(data, "scene.json#/display_binding", row["vertex_count"])
-                positions = np.asarray(binding["rest_positions_mm"]["value"])
-                v2.require(positions.shape == skin.rest_world[:, :3, 3].shape and
-                           np.allclose(skin.rest_world[:, :3, 3], positions, rtol=0, atol=1e-9),
-                           "scene.json#/display_binding")
-                info["display_binding"] = member(payloads, f"{base}/binding.json", v2.SKIN, data)
+        if row["id"] in bindings:
+            declared, data = bindings[row["id"]]
+            info["display_binding"] = dict(surface_id=row["id"], base=declared,
+                                           skin=member(payloads, f"{base}/binding.json", v2.SKIN, data))
         out.append(info)
     return out
 
@@ -315,7 +339,7 @@ def _make(root, revision, store_id, manifest, profile_argument):
         if item["embedding"]:
             refs.extend(ref for ref in item["embedding"].values() if isinstance(ref, dict))
         if item["display_binding"]:
-            refs.append(item["display_binding"])
+            refs.append(item["display_binding"]["skin"])
     record["files"] = sorted(refs, key=lambda ref: ref["path"])
     record["build_id"] = store.sha256(store.canonical(record))
     payloads[NAME] = store.canonical(record)
@@ -335,6 +359,7 @@ class Snapshot:
     skins: dict[str, dict[str, skinning.Skin]]
     attachments_by_id: dict
     stiffness_by_edge: dict
+    bases: dict[str, str]  # bound surface ID -> the base its binding declares ("physics" or "rest")
 
 
 def load(root, *, sealed=None):
@@ -439,7 +464,7 @@ def _decode(record, payloads, refs):
                AT + "/physical")
     for field, value in physical["values"].items():
         v2.require(v2.VALUE_CHECKS[field](value), AT + v2.pointer("physical", "values", field))
-    rests, skins, embeddings, selected, surface_objects = {}, {}, {}, [], {}
+    rests, skins, embeddings, selected, surface_objects, bases, channels = {}, {}, {}, [], {}, {}, set()
     body_ids = {row["object_id"] for row in record["bodies"]}
     for i, surface in enumerate(record["surfaces"]):
         identity, oid = surface["surface_id"], surface["object_id"]
@@ -468,9 +493,17 @@ def _decode(record, payloads, refs):
                        np.array_equal(mesh.tets[embedding.tet], embedding.nodes) and np.all(embedding.distance_mm >= 0)
                        and np.allclose(embedding.bary.sum(axis=1), 1.0, rtol=0, atol=1e-9), at + "/embedding")
             embeddings.setdefault(oid, {})[identity] = embedding
-        if ref := surface["display_binding"]:
-            v2.require(e is not None, at + "/display_binding")
-            skins.setdefault(oid, {})[identity] = _read_skin(get(ref), ref["path"], count)
+        if bound := surface["display_binding"]:
+            # `physics` under an object without a mesh here is legal: its final is unavailable (object_not_solved)
+            v2.require(set(bound) == {"surface_id", "base", "skin"} and bound["surface_id"] == identity
+                       and bound["base"] in v2.BASES and oid not in body_ids
+                       and (bound["base"] == "physics" or e is None), at + "/display_binding")
+            skin = _read_skin(get(bound["skin"]), bound["skin"]["path"], count)
+            v2.require(len(set(skin.names)) == len(skin.names) and channels.isdisjoint(skin.names),
+                       at + "/display_binding", "Landmark channel is named twice across the display bindings")
+            channels.update(skin.names)
+            skins.setdefault(oid, {})[identity] = skin
+            bases[identity] = bound["base"]
     v2.require(set(embeddings) == set(meshes) and record["result_seed"] == _result_seed(scene, selected),
                AT + "/result_seed")
     bodies, drivers = record["bodies"], record["drivers"]
@@ -535,7 +568,7 @@ def _decode(record, payloads, refs):
     stiffness_by_edge = {row["id"]: {level["id"]: (level, stiffness) for level, stiffness in
                          zip(row["discrete"], row["group"]["levels"], strict=True)} for row in attachment_rows}
     return Snapshot(record, payloads, meshes, embeddings, rests, groups, hard, anchors, skins,
-                    attachments_by_id, stiffness_by_edge)
+                    attachments_by_id, stiffness_by_edge, bases)
 
 
 def create(root, revision, profile_argument, out, expected_store_id=None):

@@ -140,6 +140,12 @@ def _start(build_dir, motion_path, store_root, runs, proposed_name, exe, args):
                           tissues[1]["object_id"])
     (tissue,) = tissues
     oid = tissue["object_id"]
+    extra = [sid for sid in snapshot.bases if sid not in snapshot.embeddings[oid]]
+    if len(snapshot.bases) > 1 or extra:
+        # this entry shows one binding, on the solved tissue; a session shows the rest
+        raise RevisionError("unsupported", "The candidate run takes at most one display binding, on the solved "
+                            "tissue; use a session for this build", "build.json#/surfaces",
+                            actual=sorted(snapshot.bases))
     (surface,) = (row for row in snapshot.record["result_seed"]["surfaces"] if row["object_id"] == oid and row["tissue"])
     skin = snapshot.skins.get(oid, {}).get(surface["surface_id"])
     raw = results.read_member(motion_path.parent, motion_path.name)

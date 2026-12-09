@@ -102,12 +102,15 @@ def evaluate(snapshot, effective, frames, columns, positions, node_frames, track
             item["worst"]["frame"] = frames[item["worst"]["frame"]]
             item["last"]["frame"] = frames[-1]
             health[layer] = item
-        if "final" in streams:
-            binding = snapshot.skins[oid][sid]
+        if binding := snapshot.skins.get(oid, {}).get(sid):
+            # every bound surface, whichever base: controls that should move it must have moved its `final` off the
+            # base the binding declares. A missing `final` passes only when nothing drives it (object_not_solved).
             start = 0 if root else 1
             controls = np.stack([effective["landmarks"][k][start:] for k in binding.names], axis=1)
-            expected_change = binding.weights @ controls
-            scene_v2.require(not np.any(expected_change) or np.any(streams["final"] != streams["physics"]),
+            base = streams.get("physics") if snapshot.bases[sid] == "physics" else np.asarray(rest["vertices_mm"])
+            driven = np.any(binding.weights @ controls)
+            final = streams.get("final")
+            scene_v2.require(not driven or (final is not None and base is not None and np.any(final != base)),
                              f"checks.json#/surfaces/{sid}/layers/final", "Landmark controls had no display effect")
         report["surfaces"][sid] = dict(object_id=oid, layers=health)
     return report

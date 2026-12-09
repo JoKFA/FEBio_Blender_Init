@@ -33,7 +33,7 @@ def _initialization(doc, first, last, root, at):
     return init
 
 
-def _tracks(doc, field, declared, forbidden, size, prior, at):
+def _tracks(doc, field, declared, forbidden, size, prior, at, unsolved=()):
     group = doc.get(field)
     prefix = at + "/" + field
     v2.require(isinstance(group, dict), prefix, "Expected a channel object")
@@ -57,6 +57,9 @@ def _tracks(doc, field, declared, forbidden, size, prior, at):
                     raise RevisionError("invalid", str(exc), row) from exc
             if key not in declared:
                 v2.require(value == neutral, row, f"Unknown channel {key!r} is non-neutral")
+            if key in unsolved:
+                v2.require(value == neutral, row, f"Landmark channel {key!r} drives a base physics binding whose "
+                           "object this build does not solve (object_not_solved)")
         if key not in declared:
             ignored.append(key)
             continue
@@ -90,10 +93,17 @@ def resolve(raw, filename, snapshot, parent):
     drivers = snapshot.record["drivers"]
     direct = {d["channel"] for d in drivers if d["blend"] is None}
     derived = {d["channel"] for d in drivers if d["blend"] is not None}
-    names = {name for surfaces in snapshot.skins.values() for skin in surfaces.values() for name in skin.names}
+    names, unsolved = set(), set()
+    for oid, surfaces in snapshot.skins.items():
+        for sid, skin in surfaces.items():
+            names.update(skin.names)
+            if snapshot.bases[sid] == "physics" and oid not in snapshot.meshes:
+                # a bound channel like any other (seam, identity), but there is nothing its surface could show
+                unsolved.update(skin.names)
     size = last - first + 1
     rigid, ignored_d = _tracks(doc, "drivers", direct, derived, size, None if root else parent["drivers"], at)
-    landmarks, ignored_l = _tracks(doc, "landmarks", names, (), size, None if root else parent["landmarks"], at)
+    landmarks, ignored_l = _tracks(doc, "landmarks", names, (), size, None if root else parent["landmarks"], at,
+                                   unsolved)
     if root:
         until = init.get("settle_until_frame", 0)
         for channel, track in rigid.items():

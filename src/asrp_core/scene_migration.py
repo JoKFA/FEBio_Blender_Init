@@ -93,10 +93,10 @@ def _binding(scene, tree, files, surfaces):
         require(all(abs(a - b) <= 1e-9 for a, b in zip(actual, declared, strict=True)),
                 path + "#" + pointer("rest_world", i), "Binding landmark rest position differs")
     require(len(skin.weights) == surface["vertex_count"], path + "#/weights")
-    scene.manifest["display_binding"] = dict(
-        surface_id=surface["id"], blob=scene.blob(v2.SKIN, data),
+    scene.manifest["display_bindings"] = [dict(
+        surface_id=surface["id"], blob=scene.blob(v2.SKIN, data), base="physics",
         rest_positions_mm=_param(positions, "landmarks", "rest_positions_mm"),
-        source=[source(FILE, "landmarks"), source(path)], handling=["legacy_exact"])
+        source=[source(FILE, "landmarks"), source(path)], handling=["legacy_exact"])]
 
 
 def adopt(root):

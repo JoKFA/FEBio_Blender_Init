@@ -188,7 +188,7 @@
     "up": "Z",
     "vertex_order": "source_rows_0_based"
   },
-  "display_binding": null,
+  "display_bindings": [],
   "drivers": [],
   "fibers": [],
   "format_version": "asrp-scene/2",

@@ -44,6 +44,26 @@ def file_ref(folder, name, fmt):
     return dict(path=name, format=fmt, bytes=size, sha256=sha)
 
 
+def surfaces_of(record):
+    """The surfaces a session state publishes, in the build's sealed order: the solved and rigid ones the build's
+    `result_seed` names, then every other surface that carries a display binding (an eye, a brow: no solver in it)."""
+    seed = record["result_seed"]["surfaces"]
+    solved = {row["surface_id"] for row in seed}
+    bound = [dict({key: row[key] for key in ("object_id", "surface_id", "reference_sha256", "rest", "order_scope",
+                                             "vertex_count")}, tissue=False, landmark=True)
+             for row in record["surfaces"] if row["display_binding"] and row["surface_id"] not in solved]
+    return [*seed, *bound]
+
+
+def _reason(snapshot, sid, layer):
+    """Why a surface has no such layer (3.1): a rest-based binding has no `physics`; a physics-based binding on an
+    object this build does not solve has neither layer; an unbound surface has no `final`."""
+    base = snapshot.bases.get(sid)
+    if layer == "physics":
+        return "display_only_surface" if base == "rest" else "object_not_solved"
+    return "no_display_processing" if base is None else "object_not_solved"
+
+
 def project(snapshot, effective, tracks, plan, raw):
     root = effective["initialization"] is not None
     offset = 0 if root else 1
@@ -64,18 +84,21 @@ def project(snapshot, effective, tracks, plan, raw):
         measured = np.broadcast_to(rest, (len(positions), *rest.shape)).copy()
         measured[:, local] = positions[:, [columns[ids[i]] for i in local]]
         nodes[oid] = np.concatenate((rest[None], measured)) if root else measured
-    for row in snapshot.record["result_seed"]["surfaces"]:
+    for row in surfaces_of(snapshot.record):
         oid, sid = row["object_id"], row["surface_id"]
+        rest = np.asarray(snapshot.rests[sid]["vertices_mm"], dtype=float)
+        streams = {}
         if oid in bodies:
-            rest = np.asarray(snapshot.rests[sid]["vertices_mm"])
             matrices = np.asarray(bodies[oid]).reshape(-1, 4, 4)
-            physics = rest @ matrices[:, :3, :3].transpose(0, 2, 1) + matrices[:, None, :3, 3]
-        else:
-            physics = np.stack([embed.apply(snapshot.embeddings[oid][sid], n) for n in nodes[oid]])
-        streams = {"physics": physics}
-        if binding := snapshot.skins.get(oid, {}).get(sid):
+            streams["physics"] = rest @ matrices[:, :3, :3].transpose(0, 2, 1) + matrices[:, None, :3, 3]
+        elif oid in nodes:
+            streams["physics"] = np.stack([embed.apply(snapshot.embeddings[oid][sid], n) for n in nodes[oid]])
+        # the base a binding declares: the surface's own physics layer (absent when its object is not solved here,
+        # and then there is no final either, never the rest shape in its place), or the rest shape
+        base = streams.get("physics") if snapshot.bases.get(sid) == "physics" else rest
+        if (binding := snapshot.skins.get(oid, {}).get(sid)) and base is not None:
             controls = np.stack([effective["landmarks"][key][offset:] for key in binding.names], axis=1)
-            streams["final"] = skinning.deform(physics, binding.weights, controls)
+            streams["final"] = skinning.deform(base, binding.weights, controls)
         layers[oid, sid] = streams
     return frames, bodies, columns, positions, nodes, layers
 
@@ -86,7 +109,7 @@ def publish_manifest(folder, snapshot, ident, frames, bodies, layers, warnings, 
     fps = record["physical"]["values"]["fps"]
     timeline = dict(fps=fps, absolute_frames=frames, seconds=[f / fps for f in frames])
     surfaces, streams, rigid_tracks = [], [], []
-    for row in record["result_seed"]["surfaces"]:
+    for row in surfaces_of(record):
         oid, sid = row["object_id"], row["surface_id"]
         pair = dict(object_id=oid, surface_id=sid)
         surfaces.append(dict(**pair, rest=dict(base="session_build", **row["rest"]),
@@ -96,7 +119,7 @@ def publish_manifest(folder, snapshot, ident, frames, bodies, layers, warnings, 
             rigid_tracks.append(dict(**pair, producer="rigid_transform", transforms=bodies[oid]))
         for layer in ("physics", "final"):
             values = layers[oid, sid].get(layer)
-            stream = dict(**pair, layer=layer, available=values is not None, reason="no_display_processing",
+            stream = dict(**pair, layer=layer, available=values is not None, reason=_reason(snapshot, sid, layer),
                           producer=None, header=None, array=None, dtype=None, first_row=None, shape=None)
             if values is not None:
                 # Surface IDs are unique in a scene; the candidate results use the same layout. A second
@@ -112,7 +135,7 @@ def publish_manifest(folder, snapshot, ident, frames, bodies, layers, warnings, 
                               shape=list(values.shape), coordinates=results.COORDINATES, array=array,
                               timeline_sha256=digest(timeline))
                 if layer == "final":
-                    stream["base"] = header["base"] = "physics"
+                    stream["base"] = header["base"] = snapshot.bases[sid]
                 put(folder, path + ".json", header)
                 stream.update(available=True, reason=None, producer=producer, dtype="float64", first_row=0,
                               shape=list(values.shape), array=array, header=file_ref(folder, path + ".json", header["format"]))
@@ -191,7 +214,7 @@ def verify_live(folder, manifest):
     record = results.read_json_member(session / "build", "build.json")
     if record["build_id"] != identity["build_id"] or digest({k: v for k, v in record.items() if k != "build_id"}) != record["build_id"]:
         raise RevisionError("digest_mismatch", "Different session build", "build.json#/build_id")
-    refs = {(s["object_id"], s["surface_id"]): s for s in record["result_seed"]["surfaces"]}
+    refs = {(s["object_id"], s["surface_id"]): s for s in surfaces_of(record)}
     for s in manifest["surfaces"]:
         sealed = refs.get((s["object_id"], s["surface_id"]))
         v2.require(sealed and s["rest"] == dict(base="session_build", **sealed["rest"])
