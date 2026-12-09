@@ -158,7 +158,7 @@ asrp run BUILD MOTION --candidate-build --store STORE [--expect-store-id UUID] -
 
 | 键 | 取值 | 来源记为 |
 |---|---|---|
-| `analysis` | `dynamic` | `default` |
+| `analysis` | 场景 `solver.analysis` 声明了就用场景的（只接受 `dynamic`），否则 `dynamic` | `scene` 或 `default` |
 | `substeps_per_frame` | 场景 `solver.substeps_per_frame`，场景必须声明，没有默认值 | `scene` |
 | `numerical_damping_rhoi` | 场景声明了就用场景的，否则 `0.0` | `scene` 或 `default` |
 | `max_retries` | `8`（一步不收敛后最多重试几次） | `default` |
@@ -169,6 +169,14 @@ asrp run BUILD MOTION --candidate-build --store STORE [--expect-store-id UUID] -
 `solver_settings` 有三部分：`values`（上表）、`sources`（每个值的来源；来自场景的带场景字段指针）、`environment`（FEBio 程序名和 SHA-256、请求线程数、实际线程数、线程环境变量）。
 
 **段设置**写在同一份记录的 `segment_settings`：`interpolation`（`linear` 或 `smooth`）和 `smooth_samples_per_substep`（`4`）。候选运行没有段文件，取场景的 `solver.motion_between_frames`，没声明就是 `linear`；会话只认段文件里写的插值方式。
+
+候选运行开始前的拒绝（此时还没有运行目录，求解器没有启动，库没有被写）：
+- `usage`：缺 `--store`（退出 `2`）。
+- `missing`：`--store` 目录不存在，或库里没有建造记录封存的那个场景版本。
+- `store_mismatch`：库标识与建造记录不符，或与 `--expect-store-id` 不符。
+- `digest_mismatch`：库里那个版本的清单字节与版本号不符，或建造成员与记录摘要不符。
+- `unsupported_format`：`BUILD` 是旧的 `asrp-build/1`（位置 `build.json#/format`）。
+- `invalid`：`--runs-dir` 在库内或就是库目录（位置 `--runs-dir`），运动帧率与建造的 `fps` 不符（位置 `<motion>#/fps`），或场景没有声明 `substeps_per_frame`（建造时就会拒绝）。
 
 执行和合理性检查通过后原子发布 `results.json`。若唯一异常是有限正体积的比值超出 `[0.5, 2.0]`，发布清单并记录 `volume_ratio_out_of_range`。倒置、文本记录缺损、超时或取消会留下诊断和 `results-required.json`。候选清单引用原序 float64 数组和实际驱动样本（`samples.json`：平移曲线是 FEBio 坐标，单位记 `febio_length`，等于几何毫米乘顶层 `physics_length_scale`；转动为 `rad`）。可以用 `results inspect` 验证，用 `export-playback` 导出可用的 `physics` 或 `final`。无 landmark 位移输入时，带绑定的组织缺少 `final` 层。骨表面公开 `physics` 和刚体变换。
 

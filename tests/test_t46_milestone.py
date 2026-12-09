@@ -65,7 +65,8 @@ def pipeline(world, revision: str, tag: str) -> dict:
     tmp, store = world["tmp"], world["store"]
     built = t.build(revision, store, tmp / f"build_{tag}")
     before = tree_digest(tmp / f"build_{tag}")
-    proc = t.candidate_run(tmp / f"build_{tag}", world["motion"], tmp / f"runs_{tag}", world["env"], name=tag)
+    proc = t.candidate_run(tmp / f"build_{tag}", world["motion"], tmp / f"runs_{tag}", world["env"], store=store,
+                           name=tag)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     run = t.run_folder(proc)
     inspected = c.cli("results", "inspect", run)
@@ -104,7 +105,7 @@ def test_the_build_record_is_written_with_its_identity_and_the_run_never_changes
     assert set(built) == {"build_id", "manifest", "revision", "store_id", "warnings"}
     assert built["manifest"] == "build.json" and built["revision"] == world["rev1"] and built["warnings"] == []
     record = json.loads((m1["build_dir"] / "build.json").read_text(encoding="utf-8"))
-    assert record["format"] == "asrp-build/1" and record["build_id"] == built["build_id"]
+    assert record["format"] == "asrp-build/2" and record["build_id"] == built["build_id"]
     assert record["scene"]["revision"] == world["rev1"] and record["scene"]["store_id"] == built["store_id"]
     # build_id = SHA-256 of the canonical bytes of the record without its build_id (draft section 2)
     rest = {k: v for k, v in record.items() if k != "build_id"}
