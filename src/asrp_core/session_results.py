@@ -4,6 +4,7 @@ import hashlib
 import os
 import shutil
 from contextlib import suppress
+from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
@@ -263,6 +264,9 @@ def export_state(target, out, expect_sha256=None):
     """Copy one verified state (live, or already exported) into a folder that needs nothing else to be read: the
     results, the five evidence files, the stream headers and arrays and the rest surfaces. No restart cache, no solver
     file, no build. `out` appears whole by one rename, or an identical one is left as it is."""
+    # A relative OUT is taken from the working folder. The members are checked as resolved paths under OUT, so OUT
+    # itself must be absolute; its last name is kept as given (a link there is refused, not followed).
+    out = Path(os.path.abspath(out))
     read = results.inspect(target)
     if expect_sha256 is not None and read.sha256 != expect_sha256:
         raise RevisionError("digest_mismatch", "The results manifest differs from the expected digest", str(target),
