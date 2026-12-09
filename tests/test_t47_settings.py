@@ -106,6 +106,11 @@ def points(feb: ET.Element, lc: int) -> list[tuple[float, float]]:
     return [tuple(float(v) for v in p.text.split(",")) for p in controller.iter("pt")]
 
 
+def flat(points) -> list[float]:
+    """The numbers of a list of points, one after the other; pytest.approx does not take nested tuples."""
+    return [float(v) for p in points for v in p]
+
+
 def plate_x(feb: ET.Element) -> list[tuple[float, float]]:
     (bc,) = [x for x in feb.find("Rigid") if x.get("type") == "rigid_displacement" and x.findtext("rb") == "rb_plate"
              and x.findtext("dof").strip() == "x"]
@@ -135,8 +140,8 @@ def check_model(feb: ET.Element, spec: dict) -> None:
     else:
         assert "damping" not in loads
     (must,) = [x for x in feb.iter("load_controller") if x.get("name") == "must_points"]
-    assert [tuple(float(v) for v in p.text.split(",")) for p in must.iter("pt")] == pytest.approx(
-        [(f / fps, dt) for f in range(t.FRAMES)], abs=1e-12)
+    assert flat(tuple(float(v) for v in p.text.split(",")) for p in must.iter("pt")) == pytest.approx(
+        flat((f / fps, dt) for f in range(t.FRAMES)), abs=1e-12)
 
 
 def check_plate_curve(feb: ET.Element, spec: dict) -> None:
@@ -150,17 +155,18 @@ def check_plate_curve(feb: ET.Element, spec: dict) -> None:
     ramp = [K * t.OFFSET[0] * min(1.0, f / t.RAMP) for f in range(t.FRAMES)]
     curve = plate_x(feb)
     if spec["interpolation"] == "linear":
-        assert curve == pytest.approx([(f / fps, v) for f, v in enumerate(ramp)], abs=1e-12)
+        assert all(len(p) == 2 for p in curve)
+        assert flat(curve) == pytest.approx(flat((f / fps, v) for f, v in enumerate(ramp)), abs=1e-12)
         return
     assert len(curve) == (t.FRAMES - 1) * per + 1
     times = [p[0] for p in curve]
     assert all(a < b_ for a, b_ in zip(times, times[1:], strict=False))
     for f, v in enumerate(ramp):
-        assert curve[f * per] == pytest.approx((f / fps, v), abs=1e-12)
+        assert list(curve[f * per]) == pytest.approx([f / fps, v], abs=1e-12)
     midway = per // 2
     for f, v in ((0, 0.125), (3, 0.90625), (4, 1.0)):
-        assert curve[f * per + midway] == pytest.approx(((f + 0.5) / fps, v), abs=1e-12)
-    assert curve[3 * per + per // 8] == pytest.approx(((3 + 1 / 8) / fps, 0.78466796875), abs=1e-12)
+        assert list(curve[f * per + midway]) == pytest.approx([(f + 0.5) / fps, v], abs=1e-12)
+    assert list(curve[3 * per + per // 8]) == pytest.approx([(3 + 1 / 8) / fps, 0.78466796875], abs=1e-12)
 
 
 # --- hand expectations on what is recorded ---------------------------------------------------------------------------
@@ -410,7 +416,8 @@ def refuse(case: dict, tmp_path: Path, *, store="case", build=None, motion=None,
     proc = c.cli(*args, "--runs-dir", runs, "--name", "r", "--threads", "1", *more, extra_env=env)
     err = c.error(proc, exit_code)
     assert err["code"] == code, err
-    assert not runs.exists() or not any(runs.iterdir()), f"the refused run left {sorted(runs.rglob('*'))}"
+    if watch is None or Path(runs) != Path(watch):
+        assert not runs.exists() or not any(runs.iterdir()), f"the refused run left {sorted(runs.rglob('*'))}"
     assert not marker.exists(), "the solver was started although the command had to be refused"
     if before is not None:
         assert c.snapshot(watch) == before, "the refusal changed the store"
@@ -491,7 +498,7 @@ def test_a_scene_that_does_not_declare_its_substeps_is_refused_and_nothing_is_de
 def test_the_store_is_read_only_for_a_good_run(two):
     """Asserted in the `two` fixture: its snapshot of the store (every file but .stage) before the two runs equals the
     one after. Here the same fact is checked against the files a run could have left."""
-    assert not (two["store"] / "runs").exists() and not (two["store"] / ".writer.lock").exists()
+    assert not (two["store"] / "runs").exists() and not list(two["store"].glob("**/model.feb"))
 
 
 # --- 4. the published result no longer needs the store -----------------------------------------------------------------------

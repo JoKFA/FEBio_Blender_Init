@@ -23,7 +23,7 @@ def decode_motion(raw, path, record, skin):
     if doc.get("format_version") != trajectory.FORMAT_VERSION:
         raise RevisionError("unsupported_format", "Unsupported trajectory format", at + "/format_version",
                             trajectory.FORMAT_VERSION, doc.get("format_version"))
-    values = record["solver_defaults"]["values"]
+    values = record["physical"]["values"]
     fps, count, channels = doc.get("fps"), doc.get("frames"), doc.get("drivers")
     v2.require(v2._positive(fps) and fps == values["fps"], at + "/fps", "Motion FPS differs from build")
     v2.require(v2.count(count) and count >= 2, at + "/frames", "A cold start needs at least two frames")
@@ -190,13 +190,13 @@ def load_controller(identity, name, points, interpolation="LINEAR", extension=""
 
 
 def dynamic_control(steps, dt, *, plot, output, retries, opt_iter, dtmin, solver_settings,
-                    dtmax_controller=None, plot_range=None):
+                    dtmax_controller=None, plot_range=None, analysis="DYNAMIC"):
     """Write a dynamic solid Control block, with the caller's time and solver settings."""
     controller = "" if dtmax_controller is None else f' lc="{dtmax_controller}"'
     plot_span = "" if plot_range is None else f"    <plot_range>{plot_range}</plot_range>\n"
     settings = "\n".join(f"      {line}" for line in solver_settings)
     return f"""  <Control>
-    <analysis>DYNAMIC</analysis>
+    <analysis>{analysis}</analysis>
     <time_steps>{steps}</time_steps>
     <step_size>{_num(dt)}</step_size>
 {plot_span}    <plot_level>{plot}</plot_level>
@@ -274,20 +274,23 @@ def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
     return rigid, curves
 
 
-def write_cold_start(record, meshes, spring_levels, anchor_positions, motion, *, node_ids, start_time):
-    """Serialize each solved object and the motion using the sealed FEBio IDs."""
+def write_cold_start(record, settings, segment, meshes, spring_levels, anchor_positions, motion, *, node_ids,
+                     start_time):
+    """Serialize each solved object and the motion using the sealed FEBio IDs.
+
+    `settings`: the resolved session solver settings' values (solver_settings.resolve); `segment`: the segment settings
+    (interpolation, smooth_samples_per_substep). Gravity, mass damping and the frame rate come from the build."""
     k = record["physics_length_scale"]
-    numbering, solver = record["numbering"], record["solver_defaults"]
-    values, bodies = solver["values"], record["bodies"]
-    fps, substeps = float(values["fps"]), int(values["substeps_per_frame"])
+    numbering, values, bodies = record["numbering"], record["physical"]["values"], record["bodies"]
+    fps, substeps = float(values["fps"]), int(settings["substeps_per_frame"])
     dt_frame = 1.0 / fps
     dt = dt_frame / substeps
     times = [start_time + f * dt_frame for f in range(motion.frames)]
-    smooth = values["motion_between_frames"] == "smooth"
+    smooth = segment["interpolation"] == "smooth"
     tracks = _body_motion(record, motion)
     body_rows = {row["object_id"]: row for row in numbering["body_rows"]}
     rigid, curves = _rigid_motion(bodies, body_rows, tracks, k, times,
-                                  substeps * solver["smooth_samples_per_substep"] if smooth else 0)
+                                  substeps * segment["smooth_samples_per_substep"] if smooth else 0)
     gravity_id, must_points_id = numbering["gravity_controller"], numbering["must_points_controller"]
     load_lines = [
         load_controller(gravity_id, f"lc{gravity_id}", [(times[0], 1.0), (times[-1], 1.0)]),
@@ -353,9 +356,10 @@ def write_cold_start(record, meshes, spring_levels, anchor_positions, motion, *,
 
     control = dynamic_control(
         (motion.frames - 1) * substeps, dt, plot="PLOT_MUST_POINTS", output="OUTPUT_MUST_POINTS",
-        retries=solver["max_retries"], opt_iter=solver["opt_iter"], dtmin=dt * solver["dtmin_fraction"],
-        dtmax_controller=must_points_id,
-        solver_settings=('<qn_method type="BFGS"/>', f"<rhoi>{_num(values['numerical_damping_rhoi'])}</rhoi>"))
+        retries=settings["max_retries"], opt_iter=settings["opt_iter"], dtmin=dt * settings["dtmin_fraction"],
+        dtmax_controller=must_points_id, analysis=settings["analysis"].upper(),
+        solver_settings=(f'<qn_method type="{_x(settings["qn_method"])}"/>',
+                         f"<rhoi>{_num(settings['numerical_damping_rhoi'])}</rhoi>"))
     gravity = [f'<{axis} lc="{gravity_id}">{_num(FEBIO_GRAVITY_SIGN * g)}</{axis}>'
                for axis, g in zip("xyz", values["gravity_mm_per_s2"])]
     loads = [body_load("const", gravity, name="gravity")]

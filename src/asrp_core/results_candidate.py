@@ -230,7 +230,7 @@ def _derive(root, data, need, snapshot):
                and execution["build_id"] == record["build_id"]
                and isinstance(execution["recorded_run_id"], str) and bool(execution["recorded_run_id"]),
                AT + "/subject")
-    v2.require(v2.count(frames) and frames >= 2 and fps == record["solver_defaults"]["values"]["fps"], AT + "/timeline")
+    v2.require(v2.count(frames) and frames >= 2 and fps == record["physical"]["values"]["fps"], AT + "/timeline")
     timeline = _timeline(frames, fps)
     motion = store.strict_json(data[MOTION], MOTION)
     v2.require(motion["frames"] == frames and abs(motion["fps"] - fps) <= 1e-9
@@ -240,6 +240,9 @@ def _derive(root, data, need, snapshot):
                and v2.number(samples.get("physics_length_scale"))
                and samples["physics_length_scale"] == record["physics_length_scale"],
                AT + "/evidence")
+    v2.require(samples["substeps_per_frame"] == execution["solver_settings"]["values"]["substeps_per_frame"],
+               RUN + "#/solver_settings/values/substeps_per_frame",
+               "The run record's substeps differ from the samples sent to the solver")
     v2.require(execution["status"] == "complete" and check["publish"] is True and
                check["build_id"] == record["build_id"] and check["attempt_uuid"] == execution["attempt_uuid"],
                AT + "/status")

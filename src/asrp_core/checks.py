@@ -187,7 +187,7 @@ def _physics_checks(snapshot, tissue, motion, tracks, rest, node_frames, display
     checks, record, mesh = {}, snapshot.record, snapshot.meshes[tissue]
     mesh_record = next(row for row in record["meshes"] if row["object_id"] == tissue)
     k, delta = record["physics_length_scale"], mesh_record["spring_offset_febio"]
-    gravity = record["solver_defaults"]["values"]["gravity_mm_per_s2"]
+    gravity = record["physical"]["values"]["gravity_mm_per_s2"]
     moved = np.linalg.norm(display - rest[None], axis=2)
     at = int(np.argmax(moved.max(axis=1)))
     report["motion"] = {"max_display_distance_mm": float(moved[at].max()), "frame": at}
