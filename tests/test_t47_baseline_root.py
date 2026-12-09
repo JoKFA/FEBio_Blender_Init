@@ -95,3 +95,45 @@ def test_lips_ours_as_one_session_root_matches_the_sealed_arrays(tmp_path):
         maximum, worst = sealed_tool.worst_difference(old, new)
         print(f"[{CASE}] session root {layer}: max |new - sealed| = {maximum:.3e} mm  worst {worst}")
         assert np.isfinite(maximum) and maximum <= TOL, (layer, maximum, worst)
+
+
+NEUTRAL_FRAMES = 15  # card acceptance 6: frames 0 to 14
+
+
+def test_lips_ours_session_root_equals_a_cold_start_for_frames_0_to_14(tmp_path):
+    """Card acceptance 6, the real-lips leg (the main session runs it; NOT VERIFIED without the sealed inputs or
+    FEBio): the first 15 frames of the sealed trajectory (its settle window cut to at most frame 14) as a session root
+    and as `asrp run --candidate-build`, same scene, same environment; every stream both publish, frames 0..14,
+    within 1e-9 mm."""
+    root = local_paths.baselines()
+    if root is None or not (root / CASE / "baseline.json").is_file():
+        not_verified(f"the sealed baseline {CASE}")
+    try:
+        doctor.febio_exe()
+    except FileNotFoundError:
+        not_verified("FEBio 4.13 (febio4.exe)")
+    inputs = root / CASE / "inputs"
+    full = json.loads((inputs / "trajectory.json").read_text(encoding="utf-8"))
+    cut = dict(full, frames=NEUTRAL_FRAMES, drivers={k: v[:NEUTRAL_FRAMES] for k, v in full["drivers"].items()})
+    if full.get("landmarks"):
+        cut["landmarks"] = dict(full["landmarks"], translations_mm=full["landmarks"]["translations_mm"][:NEUTRAL_FRAMES])
+    if full.get("settle_until_frame"):
+        cut["settle_until_frame"] = min(int(full["settle_until_frame"]), NEUTRAL_FRAMES - 1)
+    scene = sc.load(inputs / "scene.json")
+    derived = {d.name for d in scene.drivers if d.blend is not None}
+    doc = segment_from_trajectory(cut, derived)
+    if doc["initialization"]["kind"] != "gravity":
+        not_verified("a lips trajectory with a settle window (the cold reference needs one for the same input)")
+    store = tmp_path / "store"
+    revision = c.imported(c.cli("scene", "migrate-v1", inputs, "--store", store, timeout=3600))["revision"]
+    session = tmp_path / "session"
+    c.ok(c.cli("session", "create", revision, "--store", store, "--profile", "legacy-v1", "--out", session,
+               "--threads", "1", timeout=3600))
+    out = c.ok(c.cli("session", "advance", session, "--parent", "root", "--segment",
+                     ts.write_segment(tmp_path, "root.json", doc), timeout=7200))
+    names = cut["landmarks"]["names"] if cut.get("landmarks") else []
+    traj = dict(ts.trajectory_of_root(doc, names), drivers=cut["drivers"])  # the derived channels as sealed
+    cold = ts.cold_start(revision, store, "legacy-v1", traj, tmp_path / "cold", {}, timeout=7200)
+    worst, where = ts.worst_against_cold(Path(session) / out["results"], cold, NEUTRAL_FRAMES)
+    print(f"[{CASE}] session root vs cold start, frames 0..{NEUTRAL_FRAMES - 1}: worst {worst:.3e} mm at {where}")
+    assert worst <= TOL

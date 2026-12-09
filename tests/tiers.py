@@ -154,6 +154,7 @@ HEAVY = {
     "tests/test_t47_transactions.py::test_a_killed_advance_publishes_nothing_changes_nothing_and_the_next_write_succeeds": T47_SLOW,  # 9.6 s
     "tests/test_t47_transactions.py::test_a_finished_request_is_reused_after_the_parents_cache_was_cleared": T47_SLOW,  # 4.4 s
     "tests/test_t47_transactions.py::test_a_failed_must_do_check_publishes_nothing_and_changes_nothing": T47_SLOW,  # 4.2 s
+    "tests/test_t47_transactions.py::test_a_run_whose_log_fails_while_its_restart_files_are_complete_is_solver_failed_and_publishes_nothing": T47_SLOW,  # 3.4 s each
     "tests/test_t47_transactions.py::test_two_inputs_on_one_parent_give_two_children_that_touch_neither_each_other_nor_the_parent": T47_SLOW,  # 4.1 s
     "tests/test_t47_transactions.py::test_a_state_published_while_the_pointer_could_not_move_is_complete_and_the_same_request_moves_it": T47_SLOW,  # 4.1 s
     "tests/test_t47_transactions.py::test_a_bad_record_in_a_comparison_childs_stress_file_is_refused_at_that_file_and_publishes_nothing": T47_SLOW,  # 7.6 s
@@ -178,6 +179,8 @@ HEAVY = {
     "tests/test_t47_transactions.py::test_what_must_not_change_a_state_id": T47_SLOW,  # 2.3 s
     "tests/test_t47_transactions.py::test_export_state_prints_the_packages_own_digest_and_the_live_one": T47_SLOW,  # 0.8 s
     "tests/test_t47_transactions.py::test_session_create_onto_an_existing_folder_is_a_conflict_and_leaves_it_as_it_was": T47_SLOW,  # 0.4 s
+    # test_t47_bindings.py
+    "tests/test_t47_bindings.py::test_returning_to_neutral_gives_frames_0_to_14_of_a_cold_start_within_1e_9_mm": T47_SLOW,  # 6.3 s
     # test_t47_settings.py
     "tests/test_t47_settings.py::test_the_build_names_its_own_revision_so_a_store_with_a_newer_one_does_not_change_the_settings": T47_SLOW,  # 3.6 s
     "tests/test_t47_settings.py::test_a_published_candidate_result_inspects_and_exports_the_same_after_the_store_and_the_build_are_gone": T47_SLOW,  # 2.9 s

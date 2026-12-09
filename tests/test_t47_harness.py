@@ -649,3 +649,30 @@ def test_a_stress_defect_spoils_one_record_of_the_stress_file_only(tmp_path, def
         assert abs(bad[1][0] - ok[1][0] - 0.5 / 30) < 1e-9 and bad[1][1] == ok[1][1]
     else:
         assert bad[1][0] == ok[1][0] and sorted(len(r) for r in bad[1][1]) == [4, 7]
+
+
+@pytest.mark.parametrize("how", ["control", "error_termination", "log_ends_early"])
+def test_a_restart_that_ends_in_error_or_short_of_its_end_still_leaves_complete_restart_files(tmp_path, root_run, how):
+    """The case 2.9's `solver_failed` row must catch from the log alone: the records and the final archive are those
+    of a good run (archive time = the planned end 0.5, "Restart point created" after the last convergence, exit 0),
+    and only the log says the run failed: ERROR TERMINATION, or a last convergence one step (0.05) short of 0.5."""
+    good = child_folder(tmp_path, root_run, name="good")
+    assert run(good, "-r", "model.feb", "-o", "model.log").returncode == 0
+    d = child_folder(tmp_path, root_run, name="bad")
+    spec = {} if how == "control" else ({"defect": how} if how in sti.DEFECTS else {how: True})
+    p = run(d, "-r", "model.feb", "-o", "model.log", spec={**spec, "fail_on": "restart"})
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (d / "positions.txt").read_bytes() == (good / "positions.txt").read_bytes()
+    assert sti.read_archive(d / "s.dmp")["time"] == pytest.approx(0.5)
+    log = (d / "model.log").read_text(encoding="utf-8")
+    assert log.count("Restart point created. Archive name is s.dmp.") == 2
+    assert log.rindex("Restart point created") > log.rindex("converged at time")
+    last = ts.converged_times(d / "model.log")[-1]
+    assert ts.converged_times(good / "model.log")[-1] == pytest.approx(0.5, abs=1e-9)
+    normal, error = "N O R M A L   T E R M I N A T I O N" in log, "E R R O R   T E R M I N A T I O N" in log
+    if how == "control":
+        assert normal and not error and last == pytest.approx(0.5, abs=1e-9)
+    elif how == "error_termination":
+        assert error and not normal and last == pytest.approx(0.5, abs=1e-9)
+    else:
+        assert normal and not error and last == pytest.approx(0.45, abs=1e-9)

@@ -1188,3 +1188,48 @@ def test_a_session_folder_of_exactly_100_characters_runs_a_root_and_a_child(worl
     c.ok(c.cli("results", "inspect", sd(s, "a")))
     deepest = max(len(str(p)) for p in path.rglob("*"))
     assert deepest <= 259, deepest
+
+
+# --- closing the slice-3 mutation survivors 5b and 9 --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("spec", [{"defect": "error_termination"}, {"log_ends_early": True}],
+                         ids=["error_termination", "last_convergence_short_of_the_end"])
+def test_a_run_whose_log_fails_while_its_restart_files_are_complete_is_solver_failed_and_publishes_nothing(world, spec):
+    """2.9 `solver_failed` (`model.log`): "日志出现错误终止" and "最后收敛时刻未达计划末时". The stand-in leaves the
+    records and the final archive of a good run (tests/test_t47_harness.py proves it), so only the log tells: the
+    command must say solver_failed at model.log, publish nothing, keep the pointer, and the same request without the
+    fault must then run (the control)."""
+    w = world
+    s = session(w, "log_fails", ("root",))
+    snaps, ptr, listing = snapshot(s)
+    segment = seg(w, "log_fails", s2.probe_doc(8))
+    proc, journal = advance(w, s, s.states["root"], segment, "log_fails", fail_on="restart", **spec)
+    err = c.error(proc)
+    assert err["code"] == "solver_failed" and err["at"] == "model.log", err
+    assert len(calls(journal)) == 1, "the stand-in did not run"
+    unchanged(s, snaps, ptr, listing)
+    out, _ = advance_ok(w, s, s.states["root"], segment, "log_fails_again")
+    assert out["reused"] is False and ts.current(s.path) == out["state_id"]
+
+
+def test_a_package_whose_stream_array_has_other_bytes_is_refused_by_inspect_at_that_array(world, tmp_path):
+    """2.10 / 2.9: an exported package is read as strictly as a live state; one stream array with the same size and one
+    bit flipped is refused as digest_mismatch at that member's path, while an untouched copy of the same package
+    inspects. The live state it came from is untouched."""
+    w = world
+    live = sd(w.main, "a") / "results.json"
+    good, bad = tmp_path / "good", tmp_path / "bad"
+    c.ok(c.cli("results", "export-state", live, "--out", good))
+    shutil.copytree(good, bad)
+    m = manifest(bad)
+    arrays = [x["array"]["path"] for x in m["streams"] if x["available"]]
+    assert arrays, "the package has no available stream to damage"
+    target = arrays[len(arrays) // 2]
+    size = (bad / target).stat().st_size
+    _flip(bad / target)
+    assert (bad / target).stat().st_size == size
+    c.ok(c.cli("results", "inspect", good / "results.json"))
+    err = c.error(c.cli("results", "inspect", bad / "results.json"))
+    assert err["code"] == "digest_mismatch" and err["at"] == target, err
+    c.ok(c.cli("results", "inspect", live))

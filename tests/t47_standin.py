@@ -54,6 +54,12 @@ the implementer's t47stress_647 runs in the system temp folder, one folder per v
 - `stress_defect` (`"truncated_row"` or `"wrong_time"`, with `fail_on`): one bad record in the element_data file only
   (record index len // 2: a row cut short, or its time moved half a frame), for the `<file>#/records/<i>` pointers.
 
+`log_ends_early` (true, with `fail_on`): the log's last convergence is one step before the planned end (that step's
+two lines are left out), and everything else is as in a good run: the records, the final archive at the planned end,
+the "Restart point created" line after the last convergence, NORMAL TERMINATION, exit 0. Only the log's last
+convergence time tells (2.9 `solver_failed`: "最后收敛时刻未达计划末时"). Kept out of DEFECTS on purpose, like
+`stress_defect`, so slice 2's gate table stays exact.
+
 
 Defects: too_few, no_records, too_many, wrong_time, wrong_end, duplicate_time, truncated_row, missing_id, foreign_id,
 nan, inf, coarse_time, no_final_dump, dump_before_last, error_termination, abnormal_exit, short_log. The silent
@@ -447,6 +453,10 @@ def main(argv: list[str]) -> int:
         if any(abs(t - m) < 1e-9 for m in must):
             records.append([t, positions(model, curves, t, spec, control)])
     last = times[-1] if times else t0
+    log_ends_early = spec.get("log_ends_early") and (
+        not spec.get("fail_on") or spec["fail_on"] == ("restart" if restart else "root"))
+    if log_ends_early and len(times) >= 2:
+        del lines[-2:]  # the planned end's step is not in the log: its last convergence is one step short
 
     state = {"time": last, "model": model_text, "curves": {str(k): v for k, v in curves.items()},
              "outputs": outputs, "dump_name": dump_name, "dump_level": dump_level, "plot": plot}

@@ -551,6 +551,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
 - **回零**：合法回零要显式给出该通道，第 `0` 行等于父状态末值，从第 `1` 行起回到单位姿态或 `[0,0,0]`。父状态末值非零时把显式通道第 `0` 行写成单位姿态或 `[0,0,0]`，是接头不符，直接拒绝。
 - **派生（blend）刚体通道**：不得在 `drivers` 中显式给出（一律拒绝）。它们按继承后的有效直接轨道计算；父段移动过某个参考驱动而子段省略它时，派生通道仍按父段保持的有效位姿算。
 - **未知通道**：键名不在当前建造声明中的通道，仍须满足数组长度和格式。每一行都精确为单位矩阵（`drivers`）或精确为 `[0,0,0]`（`landmarks`）的忽略，并在状态记录中留痕，不进入 `state_id`；任何一行非单位或非零就拒绝，指向首个非法行并写出通道名。
+- **未求解对象上的绑定通道**：属于 `base: "physics"` 绑定、而所属对象未在本建造中求解的 landmark 通道，任何一行非零就在求解前拒绝（`invalid`，位置 `<段文件>#/landmarks/<键>/<行>`，消息写 `object_not_solved`）；全零或省略照常，这张表面的 `final` 与 `physics` 都不可用，原因 `object_not_solved`。
 
 **插值**：
 - `linear`（默认）：相邻整数帧之间按时间线性插值。
@@ -713,7 +714,7 @@ state_id = sha256(canonical({
 - 状态包：`subject.kind` 为 `"session_state_export"`，`continuable` 为 `false`，`absent_reason` 为 `"exported_state"`。静止参考面复制进包，路径改为包内相对路径。
 - 数组：每个 `(object, surface, layer)` 一个小端 float64 `.npy`，形状 `[frames, vertices, 3]`，几何 `mm`、世界坐标、Z 向上、顶点按原始行序。不写也不引用派生 `.pc2`。
 - 绝对帧归属：根状态发布 `0..end_frame`；子状态发布 `parent_end_frame + 1 .. end_frame`。向子状态要父末帧 `parent_end_frame` 属于越界。
-- 层与基底：公开层名只有 `physics` 与 `final`。带显示绑定的表面在场景 `display_bindings` 里显式声明 `base: "physics"` 或 `"rest"`。`base: "physics"`：`final = physics + W @ T`；所属对象未在本建造中求解时 `final` 不可用，原因 `object_not_solved`，绝不改用静止面。`base: "rest"`：纯参考面，`final = rest + W @ T`，没有 `physics` 层（`display_only_surface`）。刚体表面不论是否参与有限元求解，都由封存的驱动变换产生 `physics`，没有 `final`（`no_display_processing`）。每个已发布的 `final` 流都注明所用基底。
+- 层与基底：公开层名只有 `physics` 与 `final`。带显示绑定的表面在场景 `display_bindings` 里显式声明 `base: "physics"` 或 `"rest"`。`base: "physics"`：`final = physics + W @ T`；所属对象未在本建造中求解时 `final` 不可用，原因 `object_not_solved`，绝不改用静止面。`base: "rest"`：纯参考面，`final = rest + W @ T`，没有 `physics` 层（`display_only_surface`）。刚体表面不论是否参与有限元求解，都由封存的驱动变换产生 `physics`，没有 `final`（`no_display_processing`）。每个已发布的 `final` 流都注明所用基底（流记录的成员 `base`，值为 `"physics"` 或 `"rest"`）。
 
 ## 4. 调用方可依赖的保证
 

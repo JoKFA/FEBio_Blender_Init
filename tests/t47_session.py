@@ -741,3 +741,66 @@ def run_febio(folder: Path, args: list[str], *, timeout: float = 1800):
     env = {**os.environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
     return subprocess.run([str(exe), *args, "-noconfig", "-silent"], cwd=folder, env=env, capture_output=True,
                           text=True, timeout=timeout)
+
+
+# --- slice 4: return to neutral against a cold start (card acceptance 6; the cold reference is `--candidate-build`) ---
+
+
+def trajectory_of_root(doc: dict, landmark_names: list[str]) -> dict:
+    """The asrp-trajectory/1 a cold start gets for the same input as a root segment (3.1): every frame 0..end_frame,
+    the segment's driver channels as given (an omitted one is absent and means rest, as at a root), the landmarks per
+    name in `landmark_names` order (an omitted one is zero at every frame, as at a root), and the gravity window as
+    the trajectory's settle_until_frame. Written from the two pages, not from either command's code."""
+    frames = doc["end_frame"] - doc["start_frame"] + 1
+    assert doc["start_frame"] == 0 and doc["initialization"]["kind"] == "gravity", "a gravity root only"
+    zero = [[0.0, 0.0, 0.0]] * frames
+    per_name = [doc["landmarks"].get(name, zero) for name in landmark_names]
+    return {"format_version": "asrp-trajectory/1", "fps": doc["fps"], "frames": frames,
+            "drivers": {k: [list(map(float, r)) for r in v] for k, v in doc["drivers"].items()},
+            "landmarks": {"names": list(landmark_names),
+                          "translations_mm": [[list(map(float, rows[f])) for rows in per_name] for f in range(frames)]},
+            "settle_until_frame": doc["initialization"]["settle_until_frame"], "source": "tests/t47_session.py"}
+
+
+def results_arrays(results: Path) -> dict[tuple[str, str, str], np.ndarray]:
+    """{(object_id, surface_id, layer): array} of every available stream of a results.json (live state or run)."""
+    m = json.loads(Path(results).read_bytes())
+    return {(s["object_id"], s["surface_id"], s["layer"]): np.load(Path(results).parent / s["array"]["path"],
+                                                                     allow_pickle=False)
+            for s in m["streams"] if s["available"]}
+
+
+def worst_against_cold(session_results: Path, cold_results: Path, frames: int) -> tuple[float, tuple]:
+    """The largest coordinate difference (mm) between a session root and a cold start over frames 0..frames-1 of every
+    stream both publish; both must publish the same available streams, each with at least `frames` rows."""
+    a, b = results_arrays(session_results), results_arrays(cold_results)
+    assert set(a) == set(b), (sorted(set(a) - set(b)), sorted(set(b) - set(a)))
+    assert any(k[2] == "final" for k in a) and any(k[2] == "physics" for k in a), sorted(a)
+    worst, where = 0.0, None
+    for key in a:
+        assert a[key].shape[0] >= frames and b[key].shape[0] >= frames, (key, a[key].shape, b[key].shape)
+        d = float(np.abs(a[key][:frames] - b[key][:frames]).max())
+        if d > worst or where is None:
+            worst, where = max(worst, d), key
+    return worst, where
+
+
+def cold_start(revision: str, store: Path, profile, trajectory_doc: dict, folder: Path, env: dict, *,
+               settings: dict | None = None, timeout: float = 600) -> Path:
+    """`asrp build` then `asrp run BUILD MOTION --candidate-build` (2.4) on `trajectory_doc`; returns the run's
+    results.json. The old run command prints no JSON, so only its exit code is checked."""
+    build = folder / "build"
+    c.ok(c.cli("build", revision, "--store", store, "--profile", profile, "--out", build, extra_env=env,
+               timeout=timeout))
+    motion = folder / "motion.json"
+    motion.write_text(json.dumps(trajectory_doc), encoding="utf-8")
+    more = []
+    if settings is not None:
+        path = folder / "settings.json"
+        path.write_bytes(c.canonical({"format": "asrp-session-settings/1", **settings}))
+        more = ["--settings", path]
+    proc = c.cli("run", build, motion, "--candidate-build", "--store", store, "--runs-dir", folder / "runs", "--name",
+                 "cold", "--threads", "1", *more, extra_env=env, timeout=timeout)
+    assert proc.returncode == 0, proc.stdout[-800:] + proc.stderr[-800:]
+    (results,) = (folder / "runs").rglob("results.json")
+    return results
