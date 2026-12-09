@@ -131,6 +131,13 @@ HEAVY = {
     "tests/test_t46_without_v1.py": (*T46, "tests/test_import_direction.py"),
     # ADR-63 point 3: the build record per object ID, one tissue under legacy-v1, the run reading it.
     "tests/test_t46_build_objects.py": T46,
+    # T-47 slice 2 on the real FEBio: a session chain against one whole input (synthetic scene), the whole-input builder
+    # itself (runs today, without the session code), and the sealed lips-ours baseline as one session root
+    # (NOT VERIFIED without the sealed baselines or FEBio).
+    "tests/test_t47_continuation_real.py": (*T46, *SOLVE, "src/asrp_core/session", "tests/t47_session.py"),
+    "tests/test_t47_harness_real.py": (*T46, *SOLVE, "tests/t47_session.py"),
+    "tests/test_t47_baseline_root.py": (*T46, *SOLVE, "src/asrp_core/session", "tools/baseline.py",
+                                        "tools/local_paths.py", "tests/t47_session.py"),
 }
 
 # Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and

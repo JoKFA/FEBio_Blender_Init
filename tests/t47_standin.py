@@ -1,0 +1,470 @@
+"""A stand-in for FEBio 4.13 that can play a restart, for the T-47 slice 2 judge tests that must not start a real solver.
+
+It is SYNTHETIC and imports nothing from `src/`. It solves nothing: it reads the input it is given with an XML parser,
+evaluates the load curves written there and moves the nodes by hand-chosen rules, so the expected numbers are known by
+hand. What it copies from real FEBio 4.13 is the outside: the command line, the file formats and the restart protocol,
+as measured in spike/t47 (spike.md; RULINGS R-15, A-1, A-6) and on this machine:
+
+- command line: `-i model.feb` (a root) or `-r input` (a restart), `-o log`, `-p plot`, `-dump[=N] [archive name]`,
+  `-noconfig`, `-silent`; any order;
+- `positions.txt` and the other `logfile` files: CRLF records `*Step  = n`, `*Time  = t` (9 significant digits, as real
+  FEBio writes them), `*Data  = name`, then `id,x,y,z` rows with 12 significant digits. Frame 0 is never written;
+  a record is written only at a must point (OUTPUT_MUST_POINTS) of the `dtmax lc=` curve after the start time;
+  step numbers restart at 1 after a restart;
+- the log: `===== beginning time step i : t =====`, `------- converged at time : t` (6 significant digits, as real
+  FEBio writes them), the boxed `* Restart point created. Archive name is NAME.` line each time an archive is written,
+  and the normal-termination banner;
+- `-dump=2`: a root writes its archive once, at its end; a restart writes it twice, at its start and at its end, to
+  the name the archive remembers (not to the `<Archive>` name it was loaded from);
+- a restart loads the archive named in `<Archive>` from its own folder (return code 1 if it is missing or damaged),
+  needs the plot file the root wrote in its folder (`FATAL ERROR: Failed reopening plot database`, return code 1),
+  refuses `<Output>` (return code 1: the output plan is fixed by the root) and refuses a step without a `<solver>`
+  block (return code 1); its `<LoadData>` replaces the archived curves with the same id and keeps the others;
+- what a missing Control item does is copied from FEBio's defaults: no `<analysis>` (or not DYNAMIC) runs static and
+  no `<rhoi>` uses FEBio's default: both shift the free tissue (DRIFT, febio length) so the result is visibly off; no
+  `<step_size>` steps by 0.1; no `dtmax lc=` (or no time stepper) writes no record at all; a moving curve that the
+  restart does not redefine is held at its last archived value (a load curve is constant past its last point).
+
+Motion rules (febio length; c is a rigid body's `center_of_mass`):
+- a node of a rigid body (its stub elements, or a `<bc type="rigid">` node set) moves rigidly with that body:
+  x = c + d(t) + R(w(t)) (X - c), d from the body's x, y, z curves and w (a rotation vector, rad) from Ru, Rv, Rw;
+- a tissue node in no rigid node set moves rigidly with the body that holds tissue nodes hard (the first rigid node
+  set with tissue nodes), plus SAG x the gravity curve value along the gravity direction (minus the body load
+  vector, which the writer writes with its sign flipped) when the spec gives `sag`;
+- `push` (spec) adds a fixed vector to chosen node ids from a time on (febio length), to make a check fail on purpose.
+
+The spec is JSON in the file named by ASRP_T47_SPEC. Keys: `defect` (one name, list below), `sag`, `push`
+(`{"from_time": t, "nodes": {"id": [dx, dy, dz]}}`), `journal` (a folder: each start writes there what it was given:
+its arguments, the files in its working folder with their sha256 before it ran, and a copy of its input), `fail_on`
+(`"root"` or `"restart"`: apply the defect only to that kind of run).
+
+Defects: too_few, no_records, too_many, wrong_time, wrong_end, duplicate_time, truncated_row, missing_id, foreign_id,
+nan, inf, coarse_time, no_final_dump, dump_before_last, error_termination, abnormal_exit, short_log. The silent
+failures of spike.md section 3 that the raw-record gate must catch show up as: too_many (no <step_size>: more steps and
+records than planned), wrong_time (no <dtmax>: records at off-frame times), no_records (the must-point curve not
+redefined, or no `lc` on dtmax, or no time stepper: 0 frames).
+"""
+
+import hashlib
+import json
+import math
+import os
+import shutil
+import stat
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+SPEC_ENV = "ASRP_T47_SPEC"
+HERE = Path(__file__).resolve()
+ARCHIVE_MAGIC = "T47-STANDIN-ARCHIVE/1"
+DRIFT = 0.05  # febio length: what running static or without rhoi does to the free tissue
+DEFAULT_STEP = 0.1
+DEFECTS = ("too_few", "no_records", "too_many", "wrong_time", "wrong_end", "duplicate_time", "truncated_row", "missing_id",
+           "foreign_id", "nan", "inf", "coarse_time", "no_final_dump", "dump_before_last", "error_termination",
+           "abnormal_exit", "short_log")
+FOREIGN_ID = 987654
+
+
+def install(folder: Path) -> dict:
+    """Write the .cmd wrapper into `folder`; return the environment that points ASRP_FEBIO at it (no spec)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    wrapper = folder / "febio_t47_standin.cmd"
+    wrapper.write_text(f'@"{sys.executable}" "{HERE}" %*\r\n', encoding="ascii", newline="")
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    return {"ASRP_FEBIO": str(wrapper)}
+
+
+# --- small numerics --------------------------------------------------------------------------------------------------
+
+
+def _floats(text: str) -> list[float]:
+    return [float(x) for x in text.split(",")]
+
+
+def evaluate(points, t: float, interpolate: str = "LINEAR") -> float:
+    ts = [p[0] for p in points]
+    vs = [p[1] for p in points]
+    if t <= ts[0]:
+        return vs[0]
+    for k in range(1, len(ts)):
+        if t <= ts[k] + (1e-12 if interpolate == "STEP" else 0.0):
+            if interpolate == "STEP":
+                return vs[k] if t >= ts[k] - 1e-12 else vs[k - 1]
+            return vs[k - 1] + (vs[k] - vs[k - 1]) * (t - ts[k - 1]) / (ts[k] - ts[k - 1])
+    return vs[-1]
+
+
+def rodrigues(w) -> list[list[float]]:
+    a = math.sqrt(sum(x * x for x in w))
+    if a < 1e-300:
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    x, y, z = (v / a for v in w)
+    c, s = math.cos(a), math.sin(a)
+    t = 1 - c
+    return [[t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+            [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+            [t * x * z - s * y, t * y * z + s * x, t * z * z + c]]
+
+
+def g12(x: float) -> str:
+    if x != x:
+        return "nan"
+    if math.isinf(x):
+        return "inf" if x > 0 else "-inf"
+    return f"{x:.12g}"
+
+
+# --- the model -------------------------------------------------------------------------------------------------------
+
+
+class Model:
+    """Everything the stand-in needs from a root input: rest nodes, which nodes belong to which rigid body, the rigid
+    curve ids, the body load, the output request."""
+
+    def __init__(self, text: str):
+        root = ET.fromstring(text.encode("iso-8859-1"))
+        self.ids, self.rest = [], {}
+        for n in root.find("Mesh/Nodes"):
+            i = int(n.get("id"))
+            self.ids.append(i)
+            self.rest[i] = _floats(n.text)
+        mats = {m.get("name"): m for m in root.find("Material")}
+        self.centre = {name: _floats(m.findtext("center_of_mass")) for name, m in mats.items()
+                       if m.get("type") == "rigid body"}
+        domains = {d.get("name"): d.get("mat") for d in root.find("MeshDomains")}
+        sets = {s.get("name"): [int(x) for x in s.text.split(",")] for s in root.iter("NodeSet")}
+        self.body_of: dict[int, str] = {}
+        self.tissue: set[int] = set()
+        for el in root.find("Mesh").iter("Elements"):
+            mat = domains.get(el.get("name"))
+            nodes = {int(x) for e in el for x in e.text.split(",")}
+            if mat in self.centre:
+                for n in nodes:
+                    self.body_of[n] = mat
+            else:
+                self.tissue |= nodes
+        self.hard_body = None
+        boundary = root.find("Boundary")
+        for bc in boundary if boundary is not None else []:
+            if bc.get("type") != "rigid":
+                continue
+            body, nodes = bc.findtext("rb").strip(), sets[bc.get("node_set")]
+            for n in nodes:
+                self.body_of[n] = body
+            if self.hard_body is None and set(nodes) & self.tissue:
+                self.hard_body = body
+        self.dofs: dict[str, dict[str, int]] = {}
+        rigid = root.find("Rigid")
+        for bc in rigid if rigid is not None else []:
+            if bc.get("type") in ("rigid_displacement", "rigid_rotation"):
+                self.dofs.setdefault(bc.findtext("rb").strip(), {})[bc.findtext("dof").strip()] = \
+                    int(bc.find("value").get("lc"))
+        self.gravity = None
+        for load in root.iter("body_load"):
+            comps = [load.find(a) for a in "xyz"]
+            self.gravity = ([-float(c.text) for c in comps], int(comps[0].get("lc")))
+        self.outputs = []
+        out = root.find("Output")
+        for item in out.iter() if out is not None else []:
+            if item.tag in ("node_data", "element_data"):
+                ids = [int(x) for x in item.text.split(",")] if item.text and item.text.strip() else None
+                self.outputs.append({"tag": item.tag, "data": item.get("data"), "file": item.get("file"),
+                                     "name": item.get("name"), "ids": ids})
+
+
+def read_curves(root: ET.Element) -> dict[int, dict]:
+    out = {}
+    for lc in root.iter("load_controller"):
+        out[int(lc.get("id"))] = {"interpolate": (lc.findtext("interpolate") or "LINEAR").strip(),
+                                  "points": [_floats(p.text) for p in lc.iter("pt")]}
+    return out
+
+
+def read_control(ctl: ET.Element | None) -> dict:
+    """What FEBio would use, with its defaults for anything left out."""
+    if ctl is None:
+        return {"analysis": "STATIC", "time_steps": 10, "step_size": DEFAULT_STEP, "must_lc": None, "solver": False,
+                "rhoi": None}
+    stepper = ctl.find("time_stepper")
+    dtmax = stepper.find("dtmax") if stepper is not None else None
+    solver = ctl.find("solver")
+    return {"analysis": (ctl.findtext("analysis") or "STATIC").strip().upper(),
+            "time_steps": int(ctl.findtext("time_steps") or 10),
+            "step_size": float(ctl.findtext("step_size")) if ctl.findtext("step_size") else DEFAULT_STEP,
+            "must_lc": int(dtmax.get("lc")) if dtmax is not None and dtmax.get("lc") else None,
+            "solver": solver is not None,
+            "rhoi": float(solver.findtext("rhoi")) if solver is not None and solver.findtext("rhoi") else None}
+
+
+def positions(model: Model, curves: dict, t: float, spec: dict, control: dict) -> dict[int, list[float]]:
+    def value(lc):
+        c = curves[lc]
+        return evaluate(c["points"], t, c["interpolate"])
+
+    poses = {}
+    for body, centre in model.centre.items():
+        dofs = model.dofs.get(body, {})
+        d = [value(dofs[k]) if k in dofs else 0.0 for k in ("x", "y", "z")]
+        w = [value(dofs[k]) if k in dofs else 0.0 for k in ("Ru", "Rv", "Rw")]
+        poses[body] = (centre, d, rodrigues(w))
+
+    def move(body, x):
+        c, d, r = poses[body]
+        rel = [x[a] - c[a] for a in range(3)]
+        return [c[a] + d[a] + sum(r[a][b] * rel[b] for b in range(3)) for a in range(3)]
+
+    sag = [0.0, 0.0, 0.0]
+    if spec.get("sag") and model.gravity:
+        g, lc = model.gravity
+        norm = math.sqrt(sum(x * x for x in g)) or 1.0
+        sag = [spec["sag"] * value(lc) * x / norm for x in g]
+    drift = DRIFT if (control["analysis"] != "DYNAMIC" or control["rhoi"] is None) else 0.0
+    out = {}
+    for n in model.ids:
+        x = model.rest[n]
+        if n in model.body_of:
+            out[n] = move(model.body_of[n], x)
+        elif model.hard_body:
+            p = move(model.hard_body, x)
+            out[n] = [p[0] + sag[0] + drift, p[1] + sag[1], p[2] + sag[2]]
+        else:
+            out[n] = list(x)
+    push = spec.get("push")
+    if push and t >= push["from_time"] - 1e-12:
+        for key, vec in push["nodes"].items():
+            n = int(key)
+            out[n] = [out[n][a] + vec[a] for a in range(3)]
+    return out
+
+
+# --- the archive -----------------------------------------------------------------------------------------------------
+
+
+def write_archive(path: Path, doc: dict) -> None:
+    body = json.dumps(doc, sort_keys=True)
+    path.write_text(json.dumps({"magic": ARCHIVE_MAGIC, "sha256": hashlib.sha256(body.encode()).hexdigest(),
+                                "body": body}), encoding="utf-8")
+
+
+def read_archive(path: Path) -> dict | None:
+    try:
+        outer = json.loads(path.read_text(encoding="utf-8"))
+        if outer.get("magic") != ARCHIVE_MAGIC or hashlib.sha256(outer["body"].encode()).hexdigest() != outer["sha256"]:
+            return None
+        return json.loads(outer["body"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+# --- the run ---------------------------------------------------------------------------------------------------------
+
+
+def parse_args(argv: list[str]) -> dict:
+    out = {"dump_level": None, "dump_name": None}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-i", "-r", "-o", "-p"):
+            out[a] = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("-dump") and not a.startswith("-dump_stride"):
+            out["dump_level"] = int(a.split("=")[1]) if "=" in a else 1
+            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                out["dump_name"] = argv[i + 1]
+                i += 1
+        i += 1
+    return out
+
+
+BOX = "*" * 75
+
+
+def dump_lines(name: str) -> list[str]:
+    text = f" * Restart point created. Archive name is {name}."
+    return [" " + BOX, text + " " * max(0, 75 - len(text)) + "*", " " + BOX]
+
+
+def journal(spec: dict, argv: list[str], inputs: list[Path]) -> None:
+    folder = spec.get("journal")
+    if not folder:
+        return
+    root = Path(folder)
+    root.mkdir(parents=True, exist_ok=True)
+    k = len([p for p in root.iterdir() if p.is_dir()])
+    d = root / f"{k:03d}"
+    d.mkdir()
+    cwd = Path.cwd()
+    files = {p.relative_to(cwd).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(cwd.rglob("*")) if p.is_file()}
+    (d / "call.json").write_text(json.dumps({"argv": argv, "cwd": str(cwd), "files": files,
+                                             "env_threads": os.environ.get("OMP_NUM_THREADS")}, indent=1),
+                                 encoding="utf-8")
+    for p in inputs:
+        if p.is_file():
+            shutil.copyfile(p, d / ("input_" + p.name))
+
+
+def fatal(log: Path | None, message: str) -> int:
+    if log is not None:
+        log.write_text(f" FEBio version 4.13.0 (stand-in)\n FATAL ERROR: {message}\n", encoding="ascii")
+    return 1
+
+
+def main(argv: list[str]) -> int:
+    spec = json.loads(Path(os.environ[SPEC_ENV]).read_text(encoding="utf-8")) if os.environ.get(SPEC_ENV) else {}
+    args = parse_args(argv)
+    log = Path(args["-o"]) if "-o" in args else None
+    restart = "-r" in args
+    source = Path(args["-r"] if restart else args["-i"])
+    journal(spec, argv, [source])
+    defect = spec.get("defect")
+    if defect and spec.get("fail_on") and spec["fail_on"] != ("restart" if restart else "root"):
+        defect = None
+    assert defect is None or defect in DEFECTS, defect
+    text = source.read_text(encoding="iso-8859-1")
+    root = ET.fromstring(text.encode("iso-8859-1"))
+
+    if restart:
+        if root.tag != "febio_restart":
+            return fatal(log, "the restart file is not a febio_restart document")
+        name = (root.findtext("Archive") or "").strip()
+        archive = read_archive(Path(name)) if name else None
+        if archive is None:
+            return fatal(log, f"failed restoring archive {name!r}")
+        if not Path(archive["plot"]).is_file():
+            return fatal(log, "Failed reopening plot database")
+        if root.find("Output") is not None:
+            return fatal(log, "Output section is not allowed in a restart file")
+        steps = root.findall("Step/step")
+        if len(steps) != 1:
+            return fatal(log, "a restart needs exactly one step")
+        control = read_control(steps[0].find("Control"))
+        if not control["solver"]:
+            return fatal(log, "the step has no solver")
+        model_text = archive["model"]
+        curves = {int(k): v for k, v in archive["curves"].items()}
+        curves.update(read_curves(root))
+        dump_name, plot = archive["dump_name"], archive["plot"]
+        dump_level = archive["dump_level"]
+        outputs = archive["outputs"]
+        t0 = archive["time"]
+    else:
+        if root.tag != "febio_spec":
+            return fatal(log, "the input file is not a febio_spec document")
+        control = read_control(root.find("Control"))
+        model_text = text
+        curves = read_curves(root)
+        dump_name = args["dump_name"] or source.with_suffix(".dmp").name
+        dump_level = args["dump_level"]
+        plot = args.get("-p", source.with_suffix(".xplt").name)
+        outputs = None
+        t0 = 0.0
+    model = Model(model_text)
+    if outputs is None:
+        outputs = model.outputs
+
+    dt = control["step_size"]
+    t_end = t0 + control["time_steps"] * dt
+    must = []
+    if control["must_lc"] is not None and control["must_lc"] in curves:
+        must = [p[0] for p in curves[control["must_lc"]]["points"] if t0 + 1e-12 < p[0] <= t_end + 1e-9]
+    grid = [t0 + k * dt for k in range(1, control["time_steps"] + 1)]
+    times = sorted({round(t, 12) for t in grid} | {round(t, 12) for t in must})
+    if not restart and plot:
+        Path(plot).write_bytes(b"XPLT stand-in\n")
+
+    lines = [" FEBio version 4.13.0 (stand-in)", ""]
+    if restart and dump_level == 2:
+        lines += dump_lines(dump_name)
+    records = []
+    for i, t in enumerate(times, 1):
+        lines.append(f"===== beginning time step {i} : {t:g} =====")
+        lines.append(f"------- converged at time : {t:g}")
+        if any(abs(t - m) < 1e-9 for m in must):
+            records.append([t, positions(model, curves, t, spec, control)])
+    last = times[-1] if times else t0
+
+    state = {"time": last, "model": model_text, "curves": {str(k): v for k, v in curves.items()},
+             "outputs": outputs, "dump_name": dump_name, "dump_level": dump_level, "plot": plot}
+    if dump_level == 2 and defect != "no_final_dump":
+        if defect == "dump_before_last" and len(lines) >= 2:
+            lines[-2:-2] = dump_lines(dump_name)
+        else:
+            lines += dump_lines(dump_name)
+        write_archive(Path(dump_name), state)
+    elif dump_level is not None and dump_level != 2:
+        write_archive(Path(dump_name), state)
+    if restart and dump_level == 2 and defect == "no_final_dump":
+        write_archive(Path(dump_name), {**state, "time": t0})  # only the start write happened
+
+    if defect == "no_records":
+        records = []
+    if defect == "too_few" and records:
+        records.pop()
+    if defect == "too_many" and records:
+        records.append([records[-1][0] + (records[-1][0] - (records[-2][0] if len(records) > 1 else t0)),
+                        records[-1][1]])
+    if defect == "wrong_time" and len(records) > 2:
+        mid = len(records) // 2
+        records[mid][0] += 0.5 * (records[1][0] - records[0][0])
+    if defect == "wrong_end" and len(records) > 1:
+        records[-1][0] += records[-1][0] - records[-2][0]
+    if defect == "duplicate_time" and len(records) > 2:
+        records[2][0] = records[1][0]
+
+    def ids_of(item):
+        return item["ids"] if item["ids"] is not None else list(model.ids)
+
+    for item in outputs:
+        if item["tag"] != "node_data":
+            continue
+        ids = ids_of(item)
+        out = []
+        for k, (t, pos) in enumerate(records, 1):
+            out.append(f"*Step  = {k}")
+            out.append(f"*Time  = {t:.1g}" if defect == "coarse_time" else f"*Time  = {t:.9g}")
+            out.append(f"*Data  = {item['name']}")
+            rows = []
+            for n in ids:
+                if item["data"] == "x;y;z":
+                    v = pos[n]
+                else:  # velocity: a backward difference; anything else: zeros
+                    prev = records[k - 2][1][n] if k > 1 else model.rest[n]
+                    h = t - (records[k - 2][0] if k > 1 else t0)
+                    v = [(pos[n][a] - prev[a]) / h for a in range(3)] if item["data"] == "vx;vy;vz" else [0.0] * 3
+                rows.append([n, *v])
+            mid = len(records) // 2 + 1
+            if k == mid:
+                if defect == "truncated_row":
+                    rows[len(rows) // 3] = rows[len(rows) // 3][:3]
+                if defect == "missing_id":
+                    del rows[len(rows) // 3]
+                if defect == "foreign_id":
+                    rows[len(rows) // 3] = [FOREIGN_ID, *rows[len(rows) // 3][1:]]
+                if defect == "nan":
+                    rows[len(rows) // 3][2] = float("nan")
+                if defect == "inf":
+                    rows[len(rows) // 3][3] = float("inf")
+            out.extend(",".join([str(r[0])] + [g12(v) for v in r[1:]]) for r in rows)
+        Path(item["file"]).write_bytes(("\r\n".join(out) + ("\r\n" if out else "")).encode("ascii"))
+    for item in outputs:
+        if item["tag"] == "element_data":
+            Path(item["file"]).write_bytes(b"")
+
+    if defect == "short_log":
+        lines = lines[: len(lines) // 2]
+    elif defect == "error_termination":
+        lines.append(" E R R O R   T E R M I N A T I O N")
+    else:
+        lines += ["", " N O R M A L   T E R M I N A T I O N", ""]
+    if log is not None:
+        log.write_text("\n".join(lines) + "\n", encoding="ascii")
+    if defect == "abnormal_exit":
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,435 @@
+"""Proofs that the T-47 slice 2 judge harness itself tells right from wrong, on what runs today (no session code).
+
+- the stand-in (tests/t47_standin.py) on a HAND-WRITTEN FEBio input: its records, its archive, its restart in a fresh
+  folder, each refusal it copies from FEBio, and each misbehaviour it plays on request;
+- the XML decoder (t47_session.Input) on the same hand-written input, whose values are known because they are typed here;
+- the hand arithmetic (SE(3) blend, rigid curve values, effective tracks) against cases with a known closed form;
+- the whole-input builder on hand-written root and restart documents.
+"""
+
+import json
+import math
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+import t47_session as ts
+import t47_standin as sti
+
+DT = 0.05
+FRAME = 0.1
+CENTRE_A = (1.0, 2.0, 3.0)
+TISSUE = {501: (0.0, 0.0, 0.0), 502: (1.0, 0.0, 0.0), 503: (0.0, 1.0, 0.0), 504: (0.0, 0.0, 1.0)}
+STUB_A = {601: (1.0, 2.0, 3.0), 602: (1.5, 2.0, 3.0), 603: (1.0, 2.5, 3.0), 604: (1.0, 2.0, 3.5)}
+STUB_B = {701: (5.0, 5.0, 5.0), 702: (5.5, 5.0, 5.0), 703: (5.0, 5.5, 5.0), 704: (5.0, 5.0, 5.5)}
+ANCHOR = {801: (2.0, 2.0, 2.0)}
+X_END, RW_END = 0.6, 0.3  # body a: x and Rw go linearly from 0 at t = 0 to these at t = 0.3
+OUT_IDS = [501, 502, 503, 504, 801]
+
+
+def _pts(rows):
+    return "".join(f"<pt>{t!r},{v!r}</pt>" for t, v in rows)
+
+
+def _lc(cid, rows, interp="LINEAR", name=None):
+    return (f'<load_controller id="{cid}" name="{name or f"lc{cid}"}" type="loadcurve">'
+            f"<interpolate>{interp}</interpolate><points>{_pts(rows)}</points></load_controller>")
+
+
+def control(steps=6, step_size=DT, analysis="DYNAMIC", rhoi="0.0", must_lc=2, solver=True, stepper=True):
+    parts = ["<Control>"]
+    if analysis:
+        parts.append(f"<analysis>{analysis}</analysis>")
+    parts.append(f"<time_steps>{steps}</time_steps>")
+    if step_size is not None:
+        parts.append(f"<step_size>{step_size!r}</step_size>")
+    parts.append("<plot_level>PLOT_MUST_POINTS</plot_level><output_level>OUTPUT_MUST_POINTS</output_level>")
+    if stepper:
+        lc = f' lc="{must_lc}"' if must_lc else ""
+        parts.append(f'<time_stepper type="default"><max_retries>8</max_retries><opt_iter>10</opt_iter>'
+                     f"<dtmin>0.0002</dtmin><dtmax{lc}>{DT!r}</dtmax></time_stepper>")
+    if solver:
+        parts.append('<solver type="solid"><qn_method type="BFGS"/>' + (f"<rhoi>{rhoi}</rhoi>" if rhoi else "")
+                     + "</solver>")
+    parts.append("</Control>")
+    return "".join(parts)
+
+
+def _nodes(table):
+    return "".join(f'<node id="{i}">{x!r},{y!r},{z!r}</node>' for i, (x, y, z) in table.items())
+
+
+def root_feb(end=0.3) -> str:
+    """A hand-written root: one tissue tet held hard at node 504 by body a, body a's stub tet, body b's stub tet, one
+    spring anchor on body a. Body a translates in x and turns about z; body b has zero curves."""
+    must = [(round(FRAME * k, 12), DT) for k in range(0, int(round(end / FRAME)) + 1)]
+    curves = [_lc(1, [(0.0, 1.0), (end, 1.0)]), _lc(2, must, "STEP", "must_points"),
+              _lc(3, [(0.0, 0.0), (end, X_END * end / 0.3)]), _lc(4, [(0.0, 0.0), (end, RW_END * end / 0.3)]),
+              _lc(5, [(0.0, 0.0), (end, 0.0)])]
+    rigid = "".join(
+        f'<rigid_bc name="a_{d}" type="{kind}"><rb>rb_a</rb><dof>{d}</dof><value lc="{lc}">1.0</value></rigid_bc>'
+        for d, kind, lc in (("x", "rigid_displacement", 3), ("y", "rigid_displacement", 5),
+                            ("z", "rigid_displacement", 5), ("Ru", "rigid_rotation", 5), ("Rv", "rigid_rotation", 5),
+                            ("Rw", "rigid_rotation", 4))) + "".join(
+        f'<rigid_bc name="b_{d}" type="rigid_displacement"><rb>rb_b</rb><dof>{d}</dof><value lc="5">1.0</value></rigid_bc>'
+        for d in "xyz")
+    return ('<?xml version="1.0" encoding="ISO-8859-1"?>\n<febio_spec version="4.0"><Module type="solid"/>'
+            + control(steps=int(round(end / DT)))
+            + '<Material><material id="1" name="soft" type="neo-Hookean"><density>1e-9</density><E>0.01</E><v>0.45</v>'
+            '</material><material id="2" name="rb_a" type="rigid body"><density>1e-9</density>'
+            f"<center_of_mass>{CENTRE_A[0]!r},{CENTRE_A[1]!r},{CENTRE_A[2]!r}</center_of_mass></material>"
+            '<material id="3" name="rb_b" type="rigid body"><density>1e-9</density>'
+            "<center_of_mass>5.0,5.0,5.0</center_of_mass></material></Material>"
+            f'<Mesh><Nodes name="all">{_nodes(TISSUE)}{_nodes(STUB_A)}{_nodes(STUB_B)}{_nodes(ANCHOR)}</Nodes>'
+            '<Elements type="tet4" name="soft"><elem id="1">501,502,503,504</elem></Elements>'
+            '<Elements type="tet4" name="rb_a"><elem id="2">601,602,603,604</elem></Elements>'
+            '<Elements type="tet4" name="rb_b"><elem id="3">701,702,703,704</elem></Elements>'
+            '<NodeSet name="hard_a">504</NodeSet><NodeSet name="anchors_a">801</NodeSet>'
+            '<DiscreteSet name="springs"><delem>502,801</delem></DiscreteSet></Mesh>'
+            '<MeshDomains><SolidDomain name="soft" mat="soft"/><SolidDomain name="rb_a" mat="rb_a"/>'
+            '<SolidDomain name="rb_b" mat="rb_b"/></MeshDomains>'
+            '<Boundary><bc name="hard_a" type="rigid" node_set="hard_a"><rb>rb_a</rb></bc>'
+            '<bc name="anchors_a" type="rigid" node_set="anchors_a"><rb>rb_a</rb></bc></Boundary>'
+            f"<Rigid>{rigid}</Rigid>"
+            '<Loads><body_load name="gravity" type="const"><x lc="1">-0.0</x><y lc="1">-0.0</y><z lc="1">9810.0</z>'
+            "</body_load></Loads>"
+            f"<LoadData>{''.join(curves)}</LoadData>"
+            '<Output><logfile><node_data data="x;y;z" name="positions" delim="," file="positions.txt">'
+            + ",".join(map(str, OUT_IDS)) + "</node_data></logfile></Output></febio_spec>\n")
+
+
+def restart_doc(archive="parent.dmp", start=0.3, end=0.5, ctl=None, curves=True, must=True, output=False):
+    """A hand-written restart: body a keeps moving at the same rates from `start` to `end`."""
+    parts = [f'<?xml version="1.0" encoding="ISO-8859-1"?>\n<febio_restart version="4.0"><Archive>{archive}</Archive>',
+             "<LoadData>"]
+    if must:
+        parts.append(_lc(2, [(round(start + FRAME * k, 12), DT) for k in range(int(round((end - start) / FRAME)) + 1)],
+                         "STEP", "must_points"))
+    if curves:
+        parts.append(_lc(3, [(start, X_END * start / 0.3), (end, X_END * end / 0.3)]))
+        parts.append(_lc(4, [(start, RW_END * start / 0.3), (end, RW_END * end / 0.3)]))
+    parts.append("</LoadData>")
+    parts.append(f'<Step><step id="2">{ctl or control(steps=int(round((end - start) / DT)))}</step></Step>')
+    if output:
+        parts.append('<Output><logfile><node_data data="x;y;z" name="p" file="p.txt"/></logfile></Output>')
+    parts.append("</febio_restart>\n")
+    return "".join(parts)
+
+
+def expected_positions(t: float) -> dict[int, np.ndarray]:
+    """By hand: body a at time t moves by d = (2 t, 0, 0) and turns by Rw = t about z through its centre; every
+    tissue node (hard or not) and the anchor follow body a; body b stays."""
+    a = RW_END * t / 0.3
+    r = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+    c = np.array(CENTRE_A)
+    d = np.array([X_END * t / 0.3, 0.0, 0.0])
+    return {n: c + d + r @ (np.array(x) - c) for n, x in {**TISSUE, **ANCHOR}.items()}
+
+
+def run(folder, *args, spec=None):
+    env = {}
+    if spec is not None:
+        p = folder / "spec.json"
+        p.write_text(json.dumps(spec), encoding="utf-8")
+        env[sti.SPEC_ENV] = str(p)
+    import os
+
+    return subprocess.run([sys.executable, str(sti.HERE), *args], cwd=folder, env={**os.environ, **env},
+                          capture_output=True, text=True, timeout=120)
+
+
+@pytest.fixture
+def root_run(tmp_path):
+    d = tmp_path / "root"
+    d.mkdir()
+    (d / "model.feb").write_text(root_feb(), encoding="iso-8859-1")
+    p = run(d, "-i", "model.feb", "-o", "model.log", "-p", "model.xplt", "-dump=2", "s.dmp", "-noconfig", "-silent")
+    assert p.returncode == 0, p.stdout + p.stderr
+    return d
+
+
+def child_folder(tmp_path, root_dir, name="child", doc=None, plot=True):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "parent.dmp").write_bytes((root_dir / "s.dmp").read_bytes())
+    if plot:
+        (d / "model.xplt").write_bytes((root_dir / "model.xplt").read_bytes())
+    (d / "model.feb").write_text(doc or restart_doc(), encoding="iso-8859-1")
+    return d
+
+
+def test_root_records_must_points_only_and_writes_the_archive_once(root_run):
+    recs = ts.records(root_run / "positions.txt")
+    assert [round(t, 9) for t, _ in recs] == [0.1, 0.2, 0.3]  # frame 0 is never written; substeps are not records
+    for t, rows in recs:
+        assert [r[0] for r in rows] == OUT_IDS
+        want = expected_positions(t)
+        for n, *xyz in rows:
+            assert np.abs(np.array(xyz) - want[n]).max() < 1e-10, (t, n)
+    log = (root_run / "model.log").read_text()
+    assert log.count("Restart point created. Archive name is s.dmp.") == 1
+    assert log.rindex("Restart point created") > log.rindex("converged at time")
+    assert ts.converged_times(root_run / "model.log") == pytest.approx([0.05, 0.1, 0.15, 0.2, 0.25, 0.3], abs=1e-6)
+    raw = (root_run / "positions.txt").read_bytes()
+    assert b"\r\n" in raw and b"*Time  = 0.1\r\n" in raw
+
+
+def test_restart_continues_from_the_archive_in_a_fresh_folder(tmp_path, root_run):
+    d = child_folder(tmp_path, root_run)
+    p = run(d, "-r", "model.feb", "-o", "model.log", "-noconfig", "-silent")
+    assert p.returncode == 0, p.stdout + p.stderr
+    recs = ts.records(d / "positions.txt")
+    assert [round(t, 9) for t, _ in recs] == [0.4, 0.5]  # only (0.3, 0.5]
+    for t, rows in recs:
+        want = expected_positions(t)
+        assert [r[0] for r in rows] == OUT_IDS  # the output plan comes from the root, through the archive
+        for n, *xyz in rows:
+            assert np.abs(np.array(xyz) - want[n]).max() < 1e-10
+    log = (d / "model.log").read_text()
+    # a continuation writes twice, at its start and at its end, to the name the archive remembers
+    assert log.count("Restart point created. Archive name is s.dmp.") == 2
+    assert (d / "s.dmp").is_file()
+    assert sti.read_archive(d / "s.dmp")["time"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("case, message", [
+    ("no_plot", "Failed reopening plot database"),
+    ("output", "Output section is not allowed"),
+    ("no_solver", "no solver"),
+    ("no_archive", "failed restoring archive"),
+    ("bad_archive", "failed restoring archive"),
+])
+def test_restart_refusals_copied_from_febio(tmp_path, root_run, case, message):
+    doc = restart_doc(output=case == "output",
+                      ctl=control(steps=4, solver=False) if case == "no_solver" else None)
+    d = child_folder(tmp_path, root_run, doc=doc, plot=case != "no_plot")
+    if case == "no_archive":
+        (d / "parent.dmp").unlink()
+    if case == "bad_archive":
+        raw = (d / "parent.dmp").read_bytes()
+        (d / "parent.dmp").write_bytes(raw.replace(b"0.3", b"0.2", 1))
+    p = run(d, "-r", "model.feb", "-o", "model.log")
+    assert p.returncode == 1
+    assert message in (d / "model.log").read_text()
+    assert not (d / "positions.txt").exists()
+
+
+def test_febio_defaults_for_a_missing_control_item(tmp_path, root_run):
+    # no dtmax lc (or no must-point curve redefined): no record at all
+    for name, doc in (("nolc", restart_doc(ctl=control(steps=4, must_lc=None))),
+                      ("nomust", restart_doc(must=False)),
+                      ("nostepper", restart_doc(ctl=control(steps=4, stepper=False)))):
+        d = child_folder(tmp_path, root_run, name, doc)
+        assert run(d, "-r", "model.feb", "-o", "model.log").returncode == 0
+        assert ts.records(d / "positions.txt") == []
+    # moving curves not redefined: body a is held at its last archived value
+    d = child_folder(tmp_path, root_run, "held", restart_doc(curves=False))
+    assert run(d, "-r", "model.feb", "-o", "model.log").returncode == 0
+    for _t, rows in ts.records(d / "positions.txt"):
+        want = expected_positions(0.3)
+        assert all(np.abs(np.array(r[1:]) - want[r[0]]).max() < 1e-10 for r in rows)
+    # no analysis, or no rhoi: the free tissue is off by DRIFT; the hard node is not
+    for name, ctl in (("static", control(steps=4, analysis=None)), ("norhoi", control(steps=4, rhoi=None))):
+        d = child_folder(tmp_path, root_run, name, restart_doc(ctl=ctl))
+        assert run(d, "-r", "model.feb", "-o", "model.log").returncode == 0
+        t, rows = ts.records(d / "positions.txt")[-1]
+        got = {r[0]: np.array(r[1:]) for r in rows}
+        want = expected_positions(t)
+        assert abs(np.linalg.norm(got[501] - want[501]) - sti.DRIFT) < 1e-9
+        assert np.abs(got[504] - want[504]).max() < 1e-10
+    # no step_size: FEBio steps by 0.1, so the steps no longer end at the planned time
+    d = child_folder(tmp_path, root_run, "nostep", restart_doc(ctl=control(steps=4, step_size=None)))
+    assert run(d, "-r", "model.feb", "-o", "model.log").returncode == 0
+    assert ts.converged_times(d / "model.log")[-1] == pytest.approx(0.3 + 4 * 0.1, abs=1e-6)
+
+
+@pytest.mark.parametrize("defect", sti.DEFECTS)
+def test_each_misbehaviour_is_visible_in_the_raw_files(tmp_path, defect):
+    d = tmp_path / "r"
+    d.mkdir()
+    (d / "model.feb").write_text(root_feb(0.5), encoding="iso-8859-1")
+    p = run(d, "-i", "model.feb", "-o", "model.log", "-p", "model.xplt", "-dump=2", "s.dmp", spec={"defect": defect})
+    good = [0.1, 0.2, 0.3, 0.4, 0.5]
+    text = (d / "positions.txt").read_text()
+    recs = ts.records(d / "positions.txt") if defect not in ("truncated_row",) else None
+    times = [round(t, 9) for t, _ in recs] if recs is not None else None
+    log = (d / "model.log").read_text()
+    checks = {
+        "too_few": lambda: times == good[:-1],
+        "no_records": lambda: times == [] and text == "",
+        "too_many": lambda: times == good + [0.6],
+        "wrong_time": lambda: times == [0.1, 0.2, 0.35, 0.4, 0.5],
+        "wrong_end": lambda: times == [0.1, 0.2, 0.3, 0.4, 0.6],
+        "duplicate_time": lambda: times == [0.1, 0.2, 0.2, 0.4, 0.5],
+        "truncated_row": lambda: any(line.count(",") == 2 for line in text.splitlines()),
+        "missing_id": lambda: sorted(len(r) for _, r in recs) == [4, 5, 5, 5, 5],
+        "foreign_id": lambda: any(r[0] == sti.FOREIGN_ID for _, rows in recs for r in rows),
+        "nan": lambda: "nan" in text,
+        "inf": lambda: "inf" in text,
+        "coarse_time": lambda: "*Time  = 0.1\n" in text and "0.0999" not in text and times == good,
+        "no_final_dump": lambda: "Restart point created" not in log,
+        "dump_before_last": lambda: log.rindex("Restart point created") < log.rindex("converged at time"),
+        "error_termination": lambda: "E R R O R   T E R M I N A T I O N" in log and "N O R M A L" not in log,
+        "abnormal_exit": lambda: p.returncode == 3,
+        "short_log": lambda: "N O R M A L" not in log,
+    }
+    assert checks[defect](), (defect, times, log[-300:])
+    if defect not in ("abnormal_exit",):
+        assert p.returncode == 0  # every other fault is a "normal-ending" one: FEBio's exit code says nothing
+
+
+def test_coarse_time_cannot_tell_two_frames_apart(tmp_path):
+    """The stand-in's coarse time text (1 significant digit) writes frames 3 and 4 at 30 fps the same, while the 9
+    digits real FEBio writes keep them apart: so a session at 30 fps that gets such a file has two records it cannot
+    tell apart, and must refuse it."""
+    assert f"{3 / 30:.1g}" == f"{4 / 30:.1g}"
+    assert f"{3 / 30:.9g}" != f"{4 / 30:.9g}"
+
+
+def test_journal_records_what_the_solver_was_given(tmp_path, root_run):
+    d = child_folder(tmp_path, root_run)
+    j = tmp_path / "journal"
+    assert run(d, "-r", "model.feb", "-o", "model.log", spec={"journal": str(j)}).returncode == 0
+    (call,) = [json.loads((p / "call.json").read_text()) for p in sorted(j.iterdir())]
+    assert sorted(call["files"]) == ["model.feb", "model.xplt", "parent.dmp", "spec.json"]
+    assert (j / "000" / "input_model.feb").read_text(encoding="iso-8859-1") == restart_doc()
+
+
+# --- the decoder -----------------------------------------------------------------------------------------------------
+
+
+def test_decoder_reads_the_hand_written_root():
+    doc = ts.Input(root_feb())
+    assert doc.kind == "febio_spec"
+    v = doc.control_values()
+    assert v == {"analysis": "DYNAMIC", "time_steps": 6, "step_size": DT, "plot_level": "PLOT_MUST_POINTS",
+                 "output_level": "OUTPUT_MUST_POINTS", "max_retries": 8, "opt_iter": 10, "dtmin": 0.0002, "dtmax": DT,
+                 "dtmax_lc": 2, "qn_method": "BFGS", "rhoi": 0.0, "solver": True}
+    bcs = doc.rigid_bcs()
+    assert bcs[("rb_a", "x")] == 3 and bcs[("rb_a", "Rw")] == 4 and bcs[("rb_b", "z")] == 5 and len(bcs) == 9
+    assert doc.rigid_centres() == {"rb_a": list(CENTRE_A), "rb_b": [5.0, 5.0, 5.0]}
+    assert ts.evaluate(doc.curves[3], 0.15) == pytest.approx(0.3)
+    assert doc.interpolation[2] == "STEP"
+    tissue, stub = doc.element_node_sets()
+    assert tissue == set(TISSUE) and stub == set(STUB_A) | set(STUB_B)
+    assert doc.spring_anchor_nodes() == {801}
+    (nd,) = doc.node_data()
+    assert nd.get("data") == "x;y;z" and [int(x) for x in nd.text.split(",")] == OUT_IDS
+
+
+def test_decoder_reads_a_restart_and_finds_its_one_control():
+    doc = ts.Input(restart_doc(archive="p.dmp"))
+    assert doc.kind == "febio_restart" and doc.archive == "p.dmp"
+    assert doc.control_values()["time_steps"] == 4 and set(doc.curves) == {2, 3, 4}
+    with pytest.raises(AssertionError):
+        ts.Input(root_feb().replace("</LoadData>", ts.Input(restart_doc()).text.split("<LoadData>")[1]
+                                    .split("</LoadData>")[0] + "</LoadData>"))  # a controller defined twice
+
+
+# --- the arithmetic --------------------------------------------------------------------------------------------------
+
+
+def test_blend_arithmetic_against_closed_forms():
+    m = ts.mat(ts.turn_z(0.6, ts.PLATE_PIVOT))
+    half = ts.se3_power(m, 0.5)
+    assert np.abs(half @ half - m).max() < 1e-12  # half of a screw twice is the screw
+    assert np.abs(half - ts.mat(ts.turn_z(0.3, ts.PLATE_PIVOT))).max() < 1e-12  # half a turn about the same hinge
+    t = ts.mat(ts.translation(1.0, -2.0, 4.0))
+    assert np.abs(ts.se3_power(t, 0.5) - ts.mat(ts.translation(0.5, -1.0, 2.0))).max() < 1e-15
+    head = ts.mat(ts.turn_z(0.2, ts.HEAD_PIVOT))
+    assert np.abs(ts.corner_of(head, head) - head).max() < 1e-12  # the plate where the head is: the corner is there too
+    assert np.abs(ts.corner_of(np.eye(4), m) - half).max() < 1e-12  # head at rest: half of the plate
+
+
+def test_curve_values_of_a_turn_about_an_off_origin_pivot():
+    pivot = (5.0, -10.0, 10.0)
+    v = ts.curve_values(ts.mat(ts.turn_z(0.4, pivot)), pivot)
+    assert [v["x"], v["y"], v["z"]] == pytest.approx([0, 0, 0], abs=1e-12)  # the pivot does not move
+    assert v["Rw"] == pytest.approx(0.4) and v["Ru"] == pytest.approx(0) and v["Rv"] == pytest.approx(0)
+    v = ts.curve_values(ts.mat(ts.turn_z(0.4, pivot)), (0.0, 0.0, 0.0))
+    want = (np.array([[math.cos(0.4), -math.sin(0.4), 0], [math.sin(0.4), math.cos(0.4), 0], [0, 0, 1]])
+            @ -np.array(pivot) + np.array(pivot)) * ts.K
+    assert [v["x"], v["y"], v["z"]] == pytest.approx(list(want))
+
+
+def test_effective_tracks_follow_the_segment_rules():
+    root = ts.segment(0, 4, drivers={"plate_drive": ts.ramp(ts.EYE, ts.translation(0, 0, 1.0), 4)},
+                      initialization={"kind": "non_neutral"})
+    child = ts.segment(4, 6, drivers={"head": ts.turn_ramp(0.0, 0.2, 2, ts.HEAD_PIVOT)})
+    tr = ts.effective([root, child])
+    assert sorted(tr["plate_drive"]) == list(range(7))
+    assert np.abs(tr["plate_drive"][6] - ts.mat(ts.translation(0, 0, 1.0))).max() == 0  # omitted: held
+    assert np.abs(tr["head"][3] - np.eye(4)).max() == 0  # left out of the root: identity
+    want = ts.corner_of(ts.mat(ts.turn_z(0.2, ts.HEAD_PIVOT)), ts.mat(ts.translation(0, 0, 1.0)))
+    assert np.abs(tr["corner_drive"][6] - want).max() < 1e-15
+
+
+# --- the judge's own segment files obey 3.1 --------------------------------------------------------------------------
+
+
+def _legal(doc, parent_tracks=None):
+    """3.1 as I read it, for the documents the judge tests expect to be accepted."""
+    from asrp_core.trajectory import rigid_problem  # 3.1: the same function as asrp-trajectory/1
+
+    n = doc["end_frame"] - doc["start_frame"] + 1
+    for name, rws in doc["drivers"].items():
+        assert len(rws) == n and all(rigid_problem(r) is None for r in rws), name
+        assert name in ts.DIRECT, name
+    for name, rws in doc["landmarks"].items():
+        assert len(rws) == n and all(len(r) == 3 for r in rws), name
+    if parent_tracks is None:
+        assert doc["start_frame"] == 0 and "initialization" in doc
+        settle = doc["initialization"].get("settle_until_frame", 0)
+        for name, rws in doc["drivers"].items():
+            assert all(rws[i] == ts.EYE for i in range(settle + 1)), name
+        if doc["initialization"]["kind"] == "non_neutral":
+            assert any(r != ts.EYE for rws in doc["drivers"].values() for r in rws)
+    else:
+        assert "initialization" not in doc
+        for name, rws in doc["drivers"].items():
+            assert np.abs(np.array(rws[0]) - parent_tracks[0][name][doc["start_frame"]].ravel()).max() <= 1e-9, name
+        for name, rws in doc["landmarks"].items():
+            assert np.abs(np.array(rws[0]) - parent_tracks[1][name][doc["start_frame"]]).max() <= 1e-9, name
+
+
+def test_the_session_tests_own_segments_are_legal():
+    import test_t47_session as s
+
+    _legal(s.root_doc())
+    _legal(s.root_variant(1))
+    _legal(s.root_variant(2))
+    after_root = (ts.effective([s.root_doc()]), ts.landmark_tracks([s.root_doc()]))
+    _legal(s.child_a_doc(), after_root)
+    for tag in (1, 9):
+        _legal(s.probe_doc(tag), after_root)
+    after_a = (ts.effective(s.CHAIN[:2]), ts.landmark_tracks(s.CHAIN[:2]))
+    _legal(s.child_b_doc(), after_a)
+    import test_t47_continuation_real as r
+
+    _legal(r.ROOT)
+    _legal(r.MOVE, (ts.effective([r.ROOT]), ts.landmark_tracks([r.ROOT])))
+    _legal(r.OMIT, (ts.effective([r.ROOT, r.MOVE]), ts.landmark_tracks([r.ROOT, r.MOVE])))
+
+
+def test_the_probe_requests_differ_from_every_published_one():
+    import test_t47_session as s
+
+    docs = [s.root_doc(), s.child_a_doc(), s.probe_doc(1), s.probe_doc(9), s.root_variant(1), s.root_variant(2)]
+    blobs = [json.dumps(d, sort_keys=True) for d in docs]
+    assert len(set(blobs)) == len(blobs)
+
+
+# --- the whole-input builder -----------------------------------------------------------------------------------------
+
+
+def test_whole_input_has_one_step_per_segment_and_the_curves_joined():
+    text = ts.whole_input(root_feb(), [restart_doc(start=0.3, end=0.5), restart_doc(start=0.5, end=0.7)],
+                          ts.output_all(OUT_IDS, velocity=True))
+    doc = ts.Input(text)
+    assert doc.kind == "febio_spec" and len(doc.controls) == 3
+    assert doc.root.find("Control") is None and [s.get("id") for s in doc.root.findall("Step/step")] == ["1", "2", "3"]
+    assert [p[0] for p in doc.curves[2]] == pytest.approx([0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7])
+    assert [p[0] for p in doc.curves[3]] == pytest.approx([0.0, 0.3, 0.5, 0.7])
+    assert ts.evaluate(doc.curves[3], 0.6) == pytest.approx(X_END * 0.6 / 0.3)
+    assert [n.get("data") for n in doc.node_data()] == ["x;y;z", "vx;vy;vz"]

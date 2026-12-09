@@ -1,0 +1,617 @@
+"""Synthetic scene, segment files, hand arithmetic and readers for the T-47 slice 2 judge tests (nothing here is a lab value).
+
+Written before the session code, by someone who does not write it. Expected values come from the segment files written
+here and arithmetic on them (docs/architecture/store-and-results-interface.md 3.1, 3.2; RULINGS R-7, R-15; spike.md), never
+from the code under test. Nothing here imports the session code; the only product modules used are the ones that existed
+before slice 2, to make the v1 scene folder (asrp_core.scene, tetmesh, skinning: the same helpers tests/t46_scene.py uses).
+
+The scene (a v1 folder, migrated with `asrp scene migrate-v1`) is built so that nothing about it looks like the lips:
+- the soft tissue is called `orbicularis`, not `tissue`;
+- a 10 mm cube cut into 4x4x4 hexes (6 tets each, 125 nodes), geometric mm x physics length scale K = 0.5;
+- THREE prescribed rigid bodies, each the target of an attachment, so each is a solver body with its own six curves:
+  `skull` follows driver `head` (a hinge whose pivot is (2, 3, -4), off the origin; the tests turn it about z),
+  `plate` follows `plate_drive` (pivot (5, -10, 10)), the tissue's top face is held HARD to it,
+  `corner` follows `corner_drive`, a DERIVED (blend) driver: half of `plate_drive` relative to `head`;
+- springs: bottom face to the skull, the x = 0 face to the plate, the y = 0 face to the corner (so there are measured
+  spring anchors on two bodies);
+- three landmarks (`lm_a`, `lm_b`, `lm_c`) with a dense skin, so landmark channels exist;
+- 30 frames per second, TWO substeps per frame, numerical damping rhoi 0.25 (neither is a project default);
+- the build profile numbers FEBio nodes from START_ID = 1001, so node ids do not start at 1, and the rigid stubs sit
+  between the tissue nodes and the spring anchors, so the ids an ordinary session writes are not contiguous.
+"""
+
+import dataclasses
+import hashlib
+import json
+import math
+import re
+import shutil
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import c02_support as c
+import cube_scene as cs
+import numpy as np
+
+from asrp_core import scene as sc
+from asrp_core import skinning, tetmesh
+
+K = 0.5
+FPS = 30
+SUBSTEPS = 2
+RHOI = 0.25
+DT = 1.0 / (FPS * SUBSTEPS)
+START_ID = 1001
+TISSUE = "orbicularis"
+LM = ["lm_a", "lm_b", "lm_c"]
+HEAD_PIVOT = (2.0, 3.0, -4.0)
+PLATE_PIVOT = (5.0, -10.0, 10.0)
+CORNER_FACTOR = 0.5
+DIRECT = ("head", "plate_drive")  # the direct (independent) driver channels
+DERIVED = ("corner_drive",)
+BODY_CHANNEL = {"skull": "head", "plate": "plate_drive", "corner": "corner_drive"}
+PIVOT = {"skull": HEAD_PIVOT, "plate": PLATE_PIVOT, "corner": PLATE_PIVOT}  # a blend body turns about its source's hinge
+E_MPA = 0.012
+DENSITY = 1.06e-9
+GRAVITY = (0.0, 0.0, -9810.0)
+EYE = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+LOCKED = {"analysis": "dynamic", "substeps_per_frame": SUBSTEPS, "numerical_damping_rhoi": RHOI, "max_retries": 8,
+          "opt_iter": 10, "dtmin_fraction": 1 / 256, "qn_method": "BFGS"}
+LIMIT_POSITION_MM = 1e-5
+LIMIT_VELOCITY_MM_S = 1e-4
+LIMIT_STRESS_MPA = 1e-6
+SEAM_TOLERANCE = 1e-9
+
+
+# --- the scene ------------------------------------------------------------------------------------------------------
+
+
+def skin_weights(vertices: int) -> np.ndarray:
+    w = np.random.default_rng(23).uniform(0.05, 1.0, size=(vertices, 3))
+    w[::4, 1] = 0.0
+    return w / w.sum(axis=1, keepdims=True)
+
+
+def _triangle(path: Path, offset) -> None:
+    ox, oy, oz = offset
+    cs._obj(path, [[ox, oy, oz], [ox + 1.0, oy, oz], [ox, oy + 1.0, oz]], [[0, 1, 2]])
+
+
+BONE_REST = {"skull": [[0.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 1.0, -1.0]],
+             "plate": [[0.0, 0.0, 11.0], [1.0, 0.0, 11.0], [0.0, 1.0, 11.0]],
+             "corner": [[3.0, -1.0, 4.0], [4.0, -1.0, 4.0], [3.0, 0.0, 4.0]]}
+
+
+HOLDS = {
+    # name: (target, kind, stiffness, which display vertices)
+    "boxed": {"tissue_on_skull": ("skull", "spring", 3.0, lambda p: p[2] < 1e-9),
+              "tissue_on_plate": ("plate", "hard", None, lambda p: p[2] > 10 - 1e-9),
+              "tissue_spring": ("plate", "spring", 2.0, lambda p: abs(p[0]) < 1e-9 and 1e-9 < p[2] < 10 - 1e-9),
+              "tissue_on_corner": ("corner", "spring", 1.5,
+                                   lambda p: abs(p[1]) < 1e-9 and p[0] > 1e-9 and 1e-9 < p[2] < 10 - 1e-9)},
+    # the same bodies, but the tissue hangs from its top face: weak springs only on the top ring of three side faces,
+    # so a gravity settle sags the free bottom part by about what check (c) expects (the boxed cube sags ~40 times
+    # less than the bar estimate, measured with real FEBio 4.13 on this machine, and can never pass c)
+    "hanging": {"tissue_on_skull": ("skull", "spring", 0.05, lambda p: abs(p[1] - 10) < 1e-9 and abs(p[2] - 7.5) < 1e-9),
+                "tissue_on_plate": ("plate", "hard", None, lambda p: p[2] > 10 - 1e-9),
+                "tissue_spring": ("plate", "spring", 0.05, lambda p: abs(p[0]) < 1e-9 and abs(p[2] - 7.5) < 1e-9),
+                "tissue_on_corner": ("corner", "spring", 0.05,
+                                     lambda p: abs(p[1]) < 1e-9 and p[0] > 1e-9 and abs(p[2] - 7.5) < 1e-9)},
+}
+
+
+def make_v1(folder: Path, *, solver: dict | None = None, holds: str = "boxed", E: float | None = None) -> dict:
+    """The v1 scene folder. Returns the display vertices (rest, geometric mm), the tet nodes (geometric mm) and their
+    tets, the skin weights W (display vertex x landmark), which display vertices each attachment takes, and the path."""
+    table = HOLDS[holds]
+    attachments = [(name, target, kind, stiff, lambda d, sel=sel: [i for i, p in enumerate(d) if sel(p)])
+                   for name, (target, kind, stiff, sel) in table.items() if target != "corner"]
+    out = cs.write(folder, k=K, E=E or E_MPA, density=DENSITY, gravity=GRAVITY, attachments=attachments,
+                   hinge=(PLATE_PIVOT, (1.0, 0.0, 0.0)))
+    display = out["display"]
+    corner_target, _, corner_stiff, corner_sel = table["tissue_on_corner"]
+    corner_rows = [i for i, p in enumerate(display) if corner_sel(p)]
+    for bone in ("skull", "plate", "corner"):
+        rest = BONE_REST[bone]
+        cs._obj(folder / f"{bone}.obj", rest, [[0, 1, 2]])
+    s = sc.load(out["scene"])
+
+    def ours(v, note="declared by tests/t47_session.py"):
+        return sc.Param(v, "ours", note)
+
+    def ref(name):
+        return sc.FileRef(name, tetmesh.file_sha256(folder / name))
+
+    bones = [sc.Bone("skull", ref("skull.obj"), sc.SourceObj("skull.obj", "0"), ours(None), "prescribed", "head"),
+             sc.Bone("plate", ref("plate.obj"), sc.SourceObj("plate.obj", "0"), ours(None), "prescribed", "plate_drive"),
+             sc.Bone("corner", ref("corner.obj"), sc.SourceObj("corner.obj", "0"), ours(None), "prescribed",
+                     "corner_drive")]
+    drivers = [sc.Driver("head", sc.Hinge(list(HEAD_PIVOT), [0.0, 0.0, 1.0], "ours"), absent_means_rest=True),
+               sc.Driver("plate_drive", sc.Hinge(list(PLATE_PIVOT), [1.0, 0.0, 0.0], "ours")),
+               sc.Driver("corner_drive", None, sc.Blend("plate_drive", ours(CORNER_FACTOR), "head"))]
+    atts = [dataclasses.replace(a, source=TISSUE) for a in s.attachments]
+    atts.append(sc.Attachment("tissue_on_corner", TISSUE, corner_target, "spring", ours(corner_stiff),
+                              [[int(v), 1.0] for v in corner_rows]))
+    w = skin_weights(len(display))
+    skin = {"format": skinning.FORMAT, "units": "mm", "axes": "test", "convention": "column vectors, row by row",
+            "mesh": TISSUE, "names": LM, "rest_world": [EYE] * 3, "bind_pre": [EYE] * 3, "geom": EYE,
+            "weights": [[[k, float(w[i, k])] for k in range(3) if w[i, k] != 0.0] for i in range(len(w))]}
+    (folder / "skin_mm.json").write_text(json.dumps(skin), encoding="utf-8", newline="\n")
+    tissue = s.soft_tissues[0]
+    # the migration ties a landmark binding to its tissue by the source file's name (mesh_<mesh>.obj)
+    tissue = dataclasses.replace(tissue, name=TISSUE,
+                                 source_obj=sc.SourceObj(f"mesh_{TISSUE}.obj", tissue.source_obj.sha256))
+    declared = {"substeps_per_frame": SUBSTEPS, "numerical_damping_rhoi": RHOI, **(solver or {})}
+    solver_fields = {key: ours(value) for key, value in declared.items()}
+    s = dataclasses.replace(s, soft_tissues=[tissue], bones=bones, drivers=drivers, attachments=atts,
+                            landmarks=sc.Landmarks(list(LM), [[0.0, 0.0, 0.0]] * 3, ref("skin_mm.json")),
+                            solver=dataclasses.replace(s.solver, **solver_fields))
+    sc.write(out["scene"], s)
+    selected = {name: [i for i, p in enumerate(display) if sel(p)] for name, (_, _, _, sel) in table.items()}
+    assert all(selected.values()), selected
+    return {**out, "W": w, "folder": folder, "attached": selected, "holds": holds}
+
+
+def expected_sag_mm(v: dict) -> float:
+    """What check (c) expects (docs/07 section 3 (c); plausibility.py docstring): rho |g| k L^2 / (2 E), with L the
+    largest distance from a free display vertex to the nearest held one. Written here from that formula."""
+    display = np.asarray(v["display"])
+    held = sorted({i for rows in v["attached"].values() for i in rows})
+    free = [i for i in range(len(display)) if i not in set(held)]
+    d = np.sqrt(((display[free][:, None, :] - display[held][None, :, :]) ** 2).sum(axis=2)).min(axis=1)
+    length = float(d.max())
+    g = float(np.linalg.norm(GRAVITY))
+    return DENSITY * g * K * length ** 2 / (2 * (v.get("E") or E_MPA))
+
+
+PROFILE = {"format": "asrp-build-profile/1", "implementation": "legacy-v1", "start_id": START_ID,
+           "mesh": {"default": {"source": "scene_preferred", "seam": "none"}, "overrides": {}}}
+
+
+def write_profile(folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "profile_offset.json"
+    path.write_bytes(c.canonical(PROFILE))
+    return path
+
+
+def migrate(v1: Path, store: Path) -> str:
+    return c.imported(c.cli("scene", "migrate-v1", v1, "--store", store))["revision"]
+
+
+def objects(revision: str, store: Path) -> dict:
+    """{v1 name: object id} from `scene inspect` (the tissue under its own name)."""
+    view = c.ok(c.cli("scene", "inspect", revision, "--store", store))
+    out = {}
+    for o in view["objects"]:
+        name = o.get("display_name") or o.get("name")
+        out[name] = o["id"]
+    return out
+
+
+# --- the stand-in solver ---------------------------------------------------------------------------------------------
+
+
+def standin(folder: Path) -> dict:
+    import t47_standin
+
+    return t47_standin.install(folder)
+
+
+def spec_env(env: dict, folder: Path, spec: dict, name: str = "spec") -> dict:
+    """`env` plus a stand-in spec file (defects, markers, the sag) for one command."""
+    import t47_standin
+
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return {**env, t47_standin.SPEC_ENV: str(path)}
+
+
+# --- the session commands --------------------------------------------------------------------------------------------
+
+
+def create(revision: str, store: Path, out: Path, env: dict, *, profile: Path | str, threads: int = 1, more=()):
+    return c.cli("session", "create", revision, "--store", store, "--profile", profile, "--out", out,
+                 "--threads", str(threads), *more, extra_env=env)
+
+
+def advance(session: Path, parent: str, segment: Path, env: dict, *more, timeout: float = 600):
+    return c.cli("session", "advance", session, "--parent", parent, "--segment", segment, *more, extra_env=env,
+                 timeout=timeout)
+
+
+def state_dir(session: Path, state_id: str) -> Path:
+    return session / "states" / state_id
+
+
+def published_states(session: Path) -> list[str]:
+    root = session / "states"
+    return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+
+
+def tree(folder: Path) -> dict[str, bytes]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(Path(folder).rglob("*")) if p.is_file()}
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# --- segment files ---------------------------------------------------------------------------------------------------
+
+
+def translation(x: float, y: float, z: float) -> list[float]:
+    return [1.0, 0.0, 0.0, float(x), 0.0, 1.0, 0.0, float(y), 0.0, 0.0, 1.0, float(z), 0.0, 0.0, 0.0, 1.0]
+
+
+def turn_z(angle: float, pivot) -> list[float]:
+    """A right-handed turn by `angle` (rad) about the z axis through `pivot` (mm): p' = R (p - pivot) + pivot."""
+    co, si = math.cos(angle), math.sin(angle)
+    r = np.array([[co, -si, 0.0], [si, co, 0.0], [0.0, 0.0, 1.0]])
+    p = np.asarray(pivot, dtype=float)
+    t = p - r @ p
+    return [r[0, 0], r[0, 1], r[0, 2], t[0], r[1, 0], r[1, 1], r[1, 2], t[1], r[2, 0], r[2, 1], r[2, 2], t[2],
+            0.0, 0.0, 0.0, 1.0]
+
+
+def ramp(a: list[float], b: list[float], n: int) -> list[list[float]]:
+    """n + 1 rows from a to b; translations interpolate, the rotation part must be equal at both ends."""
+    return [[float(x + (y - x) * i / n) for x, y in zip(a, b, strict=True)] for i in range(n + 1)]
+
+
+def turn_ramp(angle_from: float, angle_to: float, n: int, pivot) -> list[list[float]]:
+    return [turn_z(angle_from + (angle_to - angle_from) * i / n, pivot) for i in range(n + 1)]
+
+
+def segment(start: int, end: int, *, drivers=None, landmarks=None, initialization=None, interpolation=None,
+            fps=FPS, **extra) -> dict:
+    doc = {"format": "asrp-segment/1", "fps": fps, "start_frame": start, "end_frame": end,
+           "drivers": drivers if drivers is not None else {}, "landmarks": landmarks if landmarks is not None else {}}
+    if initialization is not None:
+        doc["initialization"] = initialization
+    if interpolation is not None:
+        doc["interpolation"] = interpolation
+    doc.update(extra)
+    return doc
+
+
+def write_segment(folder: Path, name: str, doc) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    data = doc if isinstance(doc, bytes) else json.dumps(doc, indent=1).encode("utf-8")
+    path.write_bytes(data)
+    return path
+
+
+def lm_rows(start_vec, end_vec, n: int) -> list[list[float]]:
+    return [[float(a + (b - a) * i / n) for a, b in zip(start_vec, end_vec, strict=True)] for i in range(n + 1)]
+
+
+# --- hand arithmetic: effective tracks, blends, FEBio curve values ------------------------------------------------
+
+
+def mat(row) -> np.ndarray:
+    return np.asarray(row, dtype=float).reshape(4, 4)
+
+
+def _skew(w):
+    return np.array([[0.0, -w[2], w[1]], [w[2], 0.0, -w[0]], [-w[1], w[0], 0.0]])
+
+
+def rotation_log(r: np.ndarray) -> np.ndarray:
+    """Axis times angle (rad) of a rotation matrix, angle in [0, pi): written from Rodrigues' formula."""
+    cos_a = max(-1.0, min(1.0, (np.trace(r) - 1.0) / 2.0))
+    a = math.acos(cos_a)
+    v = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
+    if a < 1e-12:
+        return v / 2.0
+    return v * (a / (2.0 * math.sin(a)))
+
+
+def rotation_exp(w) -> np.ndarray:
+    w = np.asarray(w, dtype=float)
+    a = float(np.linalg.norm(w))
+    if a < 1e-15:
+        return np.eye(3) + _skew(w)
+    k = _skew(w / a)
+    return np.eye(3) + math.sin(a) * k + (1.0 - math.cos(a)) * (k @ k)
+
+
+def _v_matrix(w) -> np.ndarray:
+    a = float(np.linalg.norm(w))
+    k = _skew(w)
+    if a < 1e-12:
+        return np.eye(3) + 0.5 * k
+    return np.eye(3) + (1 - math.cos(a)) / a ** 2 * k + (a - math.sin(a)) / a ** 3 * (k @ k)
+
+
+def se3_power(m: np.ndarray, factor: float) -> np.ndarray:
+    """exp(factor * log(M)) on SE(3) (a screw scaled by `factor`); docs/architecture/scene-and-data.md, blend."""
+    w = rotation_log(m[:3, :3])
+    u = np.linalg.solve(_v_matrix(w), m[:3, 3])
+    out = np.eye(4)
+    out[:3, :3] = rotation_exp(factor * w)
+    out[:3, 3] = _v_matrix(factor * w) @ (factor * u)
+    return out
+
+
+def corner_of(head: np.ndarray, plate: np.ndarray) -> np.ndarray:
+    """corner_drive = head * (head^-1 plate)^factor: half of the plate's motion as seen from the head."""
+    return head @ se3_power(np.linalg.inv(head) @ plate, CORNER_FACTOR)
+
+
+def effective(chain: list[dict]) -> dict[str, dict[int, np.ndarray]]:
+    """{channel: {absolute frame: 4x4}} for every direct and derived channel over a root-to-leaf chain of segment
+    documents, by the rules of 3.1: a root channel left out is the identity; a child channel left out is held at the
+    parent's end; row 0 of a child is the parent's end (the seam); derived channels come from the effective direct
+    tracks, never from whether a channel is present in a file."""
+    tracks = {name: {} for name in DIRECT}
+    for doc in chain:
+        start, end = doc["start_frame"], doc["end_frame"]
+        for name in DIRECT:
+            rows = doc["drivers"].get(name)
+            for i, f in enumerate(range(start, end + 1)):
+                if rows is not None:
+                    value = mat(rows[i])
+                elif tracks[name]:
+                    value = tracks[name][start]
+                else:
+                    value = np.eye(4)
+                if f == start and f in tracks[name]:
+                    continue  # the seam frame belongs to the parent
+                tracks[name][f] = value
+    tracks["corner_drive"] = {f: corner_of(tracks["head"][f], tracks["plate_drive"][f]) for f in tracks["head"]}
+    return tracks
+
+
+def landmark_tracks(chain: list[dict]) -> dict[str, dict[int, np.ndarray]]:
+    out = {name: {} for name in LM}
+    for doc in chain:
+        start, end = doc["start_frame"], doc["end_frame"]
+        for name in LM:
+            rows = doc["landmarks"].get(name)
+            for i, f in enumerate(range(start, end + 1)):
+                if rows is not None:
+                    value = np.asarray(rows[i], dtype=float)
+                elif out[name]:
+                    value = out[name][start]
+                else:
+                    value = np.zeros(3)
+                if f == start and f in out[name]:
+                    continue
+                out[name][f] = value
+    return out
+
+
+def curve_values(m: np.ndarray, pivot) -> dict[str, float]:
+    """What FEBio's six rigid curves hold for a body at pose `m` (geometric mm): the displacement of the body's centre
+    (its pivot) in FEBio length (x K), and the rotation vector (rad)."""
+    c = np.asarray(pivot, dtype=float)
+    d = (m[:3, :3] @ c + m[:3, 3] - c) * K
+    w = rotation_log(m[:3, :3])
+    return {"x": d[0], "y": d[1], "z": d[2], "Ru": w[0], "Rv": w[1], "Rw": w[2]}
+
+
+def frame_time(f: int) -> float:
+    return f / FPS
+
+
+# --- reading the solver input (an independent decoder of FEBio 4 XML) -----------------------------------------------
+
+
+def _floats(text: str) -> list[float]:
+    return [float(x) for x in text.split(",")]
+
+
+class Input:
+    """A root `febio_spec` or a restart `febio_restart` document, read with an XML parser. Only FEBio's own language is
+    used: load controllers by id, the Control block wherever it is (top level or inside Step/step), rigid boundary
+    conditions, rigid materials, node data requests."""
+
+    def __init__(self, path_or_text):
+        text = path_or_text if isinstance(path_or_text, str) and path_or_text.lstrip().startswith("<") \
+            else Path(path_or_text).read_text(encoding="iso-8859-1")
+        self.text = text
+        self.root = ET.fromstring(text.encode("iso-8859-1"))
+        self.kind = self.root.tag
+        self.controls = list(self.root.iter("Control"))
+        self.curves = {}
+        self.interpolation = {}
+        for lc in self.root.iter("load_controller"):
+            cid = int(lc.get("id"))
+            assert cid not in self.curves, f"load controller {cid} is defined twice"
+            self.curves[cid] = [tuple(_floats(p.text)) for p in lc.iter("pt")]
+            self.interpolation[cid] = (lc.findtext("interpolate") or "").strip()
+        self.archive = (self.root.findtext("Archive") or "").strip() or None
+
+    @property
+    def control(self) -> ET.Element:
+        assert len(self.controls) == 1, f"expected one Control block, found {len(self.controls)}"
+        return self.controls[0]
+
+    def control_values(self) -> dict:
+        ctl = self.control
+        stepper = ctl.find("time_stepper")
+        solver = ctl.find("solver")
+        out = {"analysis": (ctl.findtext("analysis") or "").strip() or None,
+               "time_steps": int(ctl.findtext("time_steps")) if ctl.findtext("time_steps") else None,
+               "step_size": float(ctl.findtext("step_size")) if ctl.findtext("step_size") else None,
+               "plot_level": (ctl.findtext("plot_level") or "").strip() or None,
+               "output_level": (ctl.findtext("output_level") or "").strip() or None,
+               "max_retries": None, "opt_iter": None, "dtmin": None, "dtmax": None, "dtmax_lc": None,
+               "qn_method": None, "rhoi": None, "solver": solver is not None}
+        if stepper is not None:
+            for key, cast in (("max_retries", int), ("opt_iter", int), ("dtmin", float), ("dtmax", float)):
+                text = stepper.findtext(key)
+                out[key] = cast(text) if text and text.strip() else None
+            dtmax = stepper.find("dtmax")
+            out["dtmax_lc"] = int(dtmax.get("lc")) if dtmax is not None and dtmax.get("lc") else None
+        if solver is not None:
+            qn = solver.find("qn_method")
+            out["qn_method"] = qn.get("type") if qn is not None else None
+            out["rhoi"] = float(solver.findtext("rhoi")) if solver.findtext("rhoi") else None
+        return out
+
+    def rigid_bcs(self) -> dict[tuple[str, str], int]:
+        """{(rigid body domain, dof): load controller id} of the prescribed rigid dofs."""
+        out = {}
+        for bc in self.root.iter("rigid_bc"):
+            if bc.get("type") in ("rigid_displacement", "rigid_rotation"):
+                out[(bc.findtext("rb").strip(), bc.findtext("dof").strip())] = int(bc.find("value").get("lc"))
+                assert float(bc.findtext("value")) == 1.0, "a prescribed rigid dof scales its curve"
+        return out
+
+    def rigid_centres(self) -> dict[str, list[float]]:
+        out = {}
+        for m in self.root.iter("material"):
+            if m.get("type") == "rigid body":
+                out[m.get("name")] = _floats(m.findtext("center_of_mass"))
+        return out
+
+    def node_data(self) -> list[ET.Element]:
+        return list(self.root.iter("node_data"))
+
+    def element_data(self) -> list[ET.Element]:
+        return list(self.root.iter("element_data"))
+
+    def node_ids(self) -> list[int]:
+        nodes = self.root.find("Mesh/Nodes")
+        return [int(n.get("id")) for n in nodes] if nodes is not None else []
+
+    def element_node_sets(self) -> tuple[set[int], set[int]]:
+        """(tissue nodes, rigid stub nodes) from the elements and the materials of their domains."""
+        mats = {m.get("name"): m.get("type") for m in self.root.find("Material")}
+        domains = {d.get("name"): d.get("mat") for d in self.root.find("MeshDomains")}
+        tissue, stub = set(), set()
+        for el in self.root.find("Mesh").iter("Elements"):
+            target = stub if mats.get(domains.get(el.get("name"))) == "rigid body" else tissue
+            for e in el:
+                target.update(int(x) for x in e.text.split(","))
+        return tissue, stub
+
+    def spring_anchor_nodes(self) -> set[int]:
+        out = set()
+        for ds in self.root.iter("DiscreteSet"):
+            for d in ds.iter("delem"):
+                out.add(int(d.text.split(",")[1]))
+        return out
+
+
+def evaluate(points, t: float) -> float:
+    """A LINEAR load curve at time t, constant outside its points (FEBio's default extension)."""
+    ts = [p[0] for p in points]
+    vs = [p[1] for p in points]
+    if t <= ts[0]:
+        return vs[0]
+    for i in range(1, len(ts)):
+        if t <= ts[i]:
+            return vs[i - 1] + (vs[i] - vs[i - 1]) * (t - ts[i - 1]) / (ts[i] - ts[i - 1])
+    return vs[-1]
+
+
+# --- reading what the solver wrote -----------------------------------------------------------------------------------
+
+
+def records(path: Path) -> list[tuple[float, list[tuple[int, float, float, float]]]]:
+    """[(time, [(node id, x, y, z), ...])] of a FEBio node_data file, read independently and leniently (for
+    comparisons only; the gates are judged through the command)."""
+    out, rows = [], None
+    for line in Path(path).read_text(encoding="ascii").splitlines():
+        s = line.strip()
+        if s.startswith("*Step"):
+            rows = None
+        elif s.startswith("*Time"):
+            out.append((float(s.split("=")[1]), []))
+            rows = out[-1][1]
+        elif s.startswith("*Data"):
+            continue
+        elif s and rows is not None:
+            parts = s.split(",")
+            rows.append((int(parts[0]), *(float(x) for x in parts[1:])))
+    return out
+
+
+def converged_times(log: Path) -> list[float]:
+    return [float(x) for x in re.findall(r"^-+ converged at time\s*:\s*([0-9.eE+-]+)", Path(log).read_text(
+        errors="replace"), re.M)]
+
+
+def copy_tree(src: Path, dst: Path) -> Path:
+    shutil.copytree(src, dst)
+    return dst
+
+
+# --- one whole input from the files a session sealed (outcome 7) ---------------------------------------------------
+
+
+def whole_input(root_text: str, child_texts: list[str], output: str) -> str:
+    """One `febio_spec` that computes a whole chain in one go, built only from the files the session sealed: the root
+    state's model.feb and each child state's model.feb (a `febio_restart` document), in order. The root's top-level
+    Control is replaced by one `<step>` per segment, each with that segment's own Control (docs/05 pit 24: a Control
+    left at the top level would be used for every step). Each load controller keeps the root's points and gets each
+    child's points after its seam time (a child redefines a curve from its seam on). `output` replaces <Output>."""
+    root = ET.fromstring(root_text.encode("iso-8859-1"))
+    assert root.tag == "febio_spec", root.tag
+    controls = [root.find("Control")]
+    root.remove(controls[0])
+    load = root.find("LoadData")
+    by_id = {int(lc.get("id")): lc for lc in load}
+    for text in child_texts:
+        child = ET.fromstring(text.encode("iso-8859-1"))
+        assert child.tag == "febio_restart", child.tag
+        (step,) = child.findall("Step/step")
+        controls.append(step.find("Control"))
+        for lc in child.iter("load_controller"):
+            cid = int(lc.get("id"))
+            new = [p.text for p in lc.iter("pt")]
+            if cid not in by_id:
+                load.append(lc)
+                by_id[cid] = lc
+                continue
+            pts = by_id[cid].find("points")
+            old_end = _floats(list(pts)[-1].text)[0]
+            for text_pt in new:
+                if _floats(text_pt)[0] > old_end + 1e-12:
+                    el = ET.SubElement(pts, "pt")
+                    el.text = text_pt
+    steps = ET.Element("Step")
+    for k, ctl in enumerate(controls, 1):
+        s = ET.SubElement(steps, "step", {"id": str(k)})
+        s.append(ctl)
+    root.insert(list(root).index(load) + 1, steps)
+    old = root.find("Output")
+    if old is not None:
+        root.remove(old)
+    root.append(ET.fromstring(output))
+    return '<?xml version="1.0" encoding="ISO-8859-1"?>\n' + ET.tostring(root, encoding="unicode")
+
+
+def output_all(ids: list[int], *, velocity: bool = False, stress: bool = False) -> str:
+    text = ",".join(str(i) for i in ids)
+    rows = [f'<node_data data="x;y;z" name="positions" delim="," file="positions.txt">{text}</node_data>']
+    if velocity:
+        rows.append(f'<node_data data="vx;vy;vz" name="velocity" delim="," file="velocity.txt">{text}</node_data>')
+    if stress:
+        rows.append('<element_data data="sx;sy;sz;sxy;syz;sxz" name="stress" delim="," file="stress.txt"/>')
+    return "<Output><logfile>" + "".join(rows) + "</logfile></Output>"
+
+
+def febio_exe() -> Path | None:
+    """The real FEBio, as `asrp doctor` finds it (ASRP_FEBIO or the usual install folder); None if there is none."""
+    import os
+
+    for candidate in (os.environ.get("ASRP_FEBIO"), r"C:\Program Files\FEBioStudio\bin\febio4.exe"):
+        if candidate and Path(candidate).is_file() and "standin" not in Path(candidate).name:
+            return Path(candidate)
+    return None
+
+
+def run_febio(folder: Path, args: list[str], *, timeout: float = 1800):
+    import os
+    import subprocess
+
+    exe = febio_exe()
+    env = {**os.environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+    return subprocess.run([str(exe), *args, "-noconfig", "-silent"], cwd=folder, env=env, capture_output=True,
+                          text=True, timeout=timeout)
