@@ -186,6 +186,10 @@ HEAVY = {
     "tests/test_t47_transactions.py::test_what_must_not_change_a_state_id": T47_SLOW,  # 2.3 s
     "tests/test_t47_transactions.py::test_export_state_prints_the_packages_own_digest_and_the_live_one": T47_SLOW,  # 0.8 s
     "tests/test_t47_transactions.py::test_session_create_onto_an_existing_folder_is_a_conflict_and_leaves_it_as_it_was": T47_SLOW,  # 0.4 s
+    # The last two of the file, moved 2026-12-09 to keep the fast level under its limit: together they were the only
+    # users of the file's world fixture in the everyday run (4.2 s setup).
+    "tests/test_t47_transactions.py::test_a_reader_recomputes_the_settings_digest_and_the_id_from_the_files": T47_SLOW,  # 4.2 s setup
+    "tests/test_t47_transactions.py::test_a_package_whose_stream_array_has_other_bytes_is_refused_by_inspect_at_that_array": T47_SLOW,  # 1.5 s
     # test_t47_bindings.py
     "tests/test_t47_bindings.py::test_returning_to_neutral_gives_frames_0_to_14_of_a_cold_start_within_1e_9_mm": T47_SLOW,  # 6.3 s
     "tests/test_t47_bindings.py::test_a_nonzero_row_on_an_unsolved_base_physics_channel_is_refused_before_solving_and_zeros_publish": T47_SLOW,  # 1.6 s plus the shared session (4.4 s)
@@ -225,6 +229,9 @@ HEAVY = {
     "tests/test_t47_settings.py::test_a_runs_folder_inside_the_store_is_refused_and_the_store_is_untouched": T47_SLOW,  # 0.8 s
     "tests/test_t47_settings.py::test_a_missing_store_option_is_a_usage_error_and_nothing_is_created": T47_SLOW,  # 0.3 s
     "tests/test_t47_settings.py::test_the_recorded_settings_cannot_be_changed_in_a_published_result_without_the_inspect_noticing": T47_SLOW,  # 0.3 s
+    # moved 2026-12-09 to keep the fast level under its limit (a build and a candidate run each)
+    "tests/test_t47_settings.py::test_a_scene_that_declares_other_values_shows_them_in_the_solver_input_and_in_the_record": T47_SLOW,  # 2.9 s
+    "tests/test_t47_settings.py::test_a_reader_recomputes_the_build_id_from_the_record_alone": T47_SLOW,  # 2.1 s
     # test_t47_session_settings.py
     "tests/test_t47_session_settings.py::test_other_substeps_on_the_same_revision_is_the_same_build_and_other_settings_in_the_state_identity": T47_SLOW,  # 3.0 s
     "tests/test_t47_session_settings.py::test_substeps_declared_nowhere_is_refused_at_settings_and_a_file_that_gives_them_is_enough": T47_SLOW,  # 2.1 s

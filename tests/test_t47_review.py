@@ -118,10 +118,16 @@ def sent_input(s) -> ts.Input:
     return ts.Input(found[-1])
 
 
-def rotation_at(doc: ts.Input, body: str, frame: int) -> np.ndarray:
-    bcs = doc.rigid_bcs()
+def rotation_at(doc: ts.Input, body: str, frame: int, bcs=None) -> np.ndarray:
+    """The rotation vector `doc` sends for `body` at an absolute frame. A restart input holds only its curves; the
+    rigid BCs that name them come from the root input (`bcs`)."""
+    bcs = bcs or doc.rigid_bcs()
     return np.array([ts.evaluate(doc.curves[bcs[("rb_" + body, dof)]], ts.frame_time(frame))
                      for dof in ("Ru", "Rv", "Rw")])
+
+
+def rz(co: float, si: float) -> np.ndarray:
+    return np.array([[co, -si, 0.0], [si, co, 0.0], [0.0, 0.0, 1.0]])
 
 
 def hooked(code: str, *args, env: dict):
@@ -261,6 +267,95 @@ def test_g23_the_candidate_cold_start_sends_the_rounded_turn_as_179_9_degrees(tm
     for f in range(1, t46.FRAMES):
         got = ts.evaluate(curve, f / t46.FPS)
         assert abs(got - TURN) <= 1e-9, (f, math.degrees(got), math.degrees(TURN))
+
+
+R2 = math.sqrt(0.5)  # cos and sin of 45 degrees
+QUARTER_X = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])  # +90 degrees about x
+MINUS_QUARTER_X = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])  # -90 degrees about x
+HALF_X = np.diag([1.0, -1.0, -1.0])
+HALF_Z = np.diag([-1.0, -1.0, 1.0])
+
+
+def test_g23_a_blend_whose_reference_reaches_a_half_turn_in_a_root_is_refused_at_the_reference_row(world):
+    """3.1 "刚体转动": `corner_drive` is half of `plate_drive` relative to `head`. With the head at rest the plate's own
+    turn is the one scaled; the plate reaches the exact half turn about x at frame 2 (from the quarter, a legal step
+    for the plate itself), which has no direction to halve: refused `invalid` at the reference driver's row in the
+    segment file, `plate_drive/2`, before any solver."""
+    s = fresh(world, "g23e")
+    rows = [ts.EYE, about_pivot(QUARTER_X), about_pivot(HALF_X)]
+    proc, name, journal = go(world, s, "root", ts.segment(0, 2, initialization={"kind": "non_neutral"},
+                                                          drivers={"plate_drive": rows}), "g23e")
+    refused(proc, "invalid", f"{name}#/drivers/plate_drive/2")
+    assert tx.names(s) == [] and tx.calls(journal) == []
+
+
+def test_g23_a_blend_whose_base_reaches_a_half_turn_in_a_child_points_at_the_row_the_child_wrote(world):
+    """The child leaves the reference (`plate_drive`) out, so the plate holds its parent's end (rest), and turns the
+    base `head` about z: 90 (the parent's end), 135, 180 degrees. The scaled turn head^-1 plate is then -180 degrees
+    about z at row 2: no direction to halve, refused `invalid`. The page points a refusal at a row of the segment
+    file (the derived channel cannot be written there); the one row this file has that makes the half turn is the
+    head's row 2. Nothing is published, no solver."""
+    s = fresh(world, "g23f")
+    parent = ts.segment(0, 2, initialization={"kind": "non_neutral"},
+                        drivers={"head": [ts.EYE, about_pivot(rz(R2, R2), ts.HEAD_PIVOT),
+                                          about_pivot(rz(0.0, 1.0), ts.HEAD_PIVOT)]})
+    out, _ = tx.advance_ok(world, s, "root", tx.seg(world, "g23f_root", parent), "g23f_root")
+    before = tx.names(s)
+    child = ts.segment(2, 4, drivers={"head": [about_pivot(rz(0.0, 1.0), ts.HEAD_PIVOT),
+                                               about_pivot(rz(-R2, R2), ts.HEAD_PIVOT),
+                                               about_pivot(HALF_Z, ts.HEAD_PIVOT)]})
+    proc, name, journal = go(world, s, out["state_id"], child, "g23f_child")
+    err = refused(proc, "invalid")
+    assert err["at"] == f"{name}#/drivers/head/2", err
+    assert tx.names(s) == before and tx.calls(journal) == []
+
+
+@pytest.fixture(scope="module")
+def minus_half(plain):
+    """A root that turns the plate about x to -90 degrees, then to the exact half turn (frames 0..2). By the page's
+    rule the half turn takes the side nearer the frame before (-pi/2, 0, 0): it is sent as (-pi, 0, 0), not the +x
+    side a half turn gets with nothing to go by."""
+    s = fresh(plain, "g23g")
+    rows = [ts.EYE, about_pivot(MINUS_QUARTER_X), about_pivot(HALF_X)]
+    out, _ = tx.advance_ok(plain, s, "root", tx.seg(plain, "g23g_root", ts.segment(
+        0, 2, initialization={"kind": "non_neutral"}, drivers={"plate_drive": rows})), "g23g_root")
+    root = ts.Input(ts.state_dir(s.path, out["state_id"]) / "model.feb")
+    return s, out["state_id"], root
+
+
+def test_g23_a_root_ending_on_a_half_turn_sends_the_side_of_the_frame_before(minus_half):
+    _, _, root = minus_half
+    for f, want in ((1, -PI / 2), (2, -PI)):
+        w = rotation_at(root, "plate", f)
+        assert abs(w[0] - want) <= 1e-9 and abs(w[1]) <= 1e-9 and abs(w[2]) <= 1e-9, (f, w.tolist())
+
+
+@pytest.mark.parametrize("label, second, want", [
+    ("held on the half turn", HALF_X, -PI),
+    ("on to -135 degrees", rx(-R2, -R2), -3 * PI / 4),
+])
+def test_g23_a_child_of_a_half_turn_continues_from_the_sign_its_parent_sent(plain, minus_half, label, second, want):
+    """3.1: at a child's row 0 the frame before is the parent's end as sent, (-pi, 0, 0). Held there, the child's next
+    frame is the half turn on the same side, -pi (hand: a sign taken from anything else gives +pi). On to -135 degrees
+    about x, whose principal vector is (-3pi/4, 0, 0): the step from -pi is pi/4 < pi, accepted, sent as -3pi/4."""
+    s, root_id, root = minus_half
+    child = ts.segment(2, 3, drivers={"plate_drive": [about_pivot(HALF_X), about_pivot(second)]})
+    out, _ = tx.advance_ok(plain, s, root_id, tx.seg(plain, "g23g_" + label[:6], child), "g23g_child")
+    sent = ts.Input(ts.state_dir(s.path, out["state_id"]) / "model.feb")
+    for f, angle in ((2, -PI), (3, want)):
+        w = rotation_at(sent, "plate", f, root.rigid_bcs())
+        assert abs(w[0] - angle) <= 1e-9 and abs(w[1]) <= 1e-9 and abs(w[2]) <= 1e-9, (label, f, w.tolist())
+
+
+def test_g23_a_child_that_turns_to_the_other_side_of_its_parents_half_turn_is_refused(plain, minus_half):
+    """+135 degrees about x has the principal vector (3pi/4, 0, 0); from the parent's sent (-pi, 0, 0) the step is
+    7pi/4, not below pi: refused `invalid` at the child's row 1, before any solver."""
+    s, root_id, _ = minus_half
+    before = tx.names(s)
+    child = ts.segment(2, 3, drivers={"plate_drive": [about_pivot(HALF_X), about_pivot(rx(-R2, R2))]})
+    proc, name, journal = go(plain, s, root_id, child, "g23g_other")
+    refused(proc, "invalid", f"{name}#/drivers/plate_drive/1")
+    assert tx.names(s) == before and tx.calls(journal) == []
 
 
 # --- G-24: complete integrity reads ---------------------------------------------------------------------------------------
@@ -425,6 +520,25 @@ def test_g26_a_late_frame_is_judged_against_its_printed_value_too(tmp_path, toke
         with pytest.raises(RevisionError) as info:
             session_records._channel(p, range(3000001, 3000002), 30, [1], 3)
         assert info.value.details["code"] == "invalid"
+
+
+def test_g26_hand_renderings_of_frames_300000000_and_300000001_coincide():
+    """The hand fact the next test rests on: at 30 fps frame 300,000,001 is at 10,000,000.0333 s, which 9 significant
+    digits write as 10000000, the rendering of frame 300,000,000 (exactly 10,000,000 s)."""
+    assert format(300000001 / 30, ".9g") == format(300000000 / 30, ".9g") == "10000000"
+    assert format(299999999 / 30, ".9g") != "10000000"
+
+
+def test_g26_a_segment_whose_neighbouring_frames_print_one_time_is_refused_before_anything_is_built(world):
+    """G-26 and the advance table: a gravity root of frames 0..300,000,001 with no channels has two neighbours that
+    print the same time; refused `unsupported` at `<segment>#/end_frame` from the frame numbers alone. A program that
+    built the 300-million-row tracks first would run out of time or memory: the child is killed after 60 s and the
+    test fails on the timeout. Nothing is published, no solver."""
+    s = fresh(world, "g26far")
+    doc = ts.segment(0, 300000001, initialization={"kind": "gravity", "settle_until_frame": 1})
+    proc, name, journal = go(world, s, "root", doc, "g26far", timeout=60)
+    refused(proc, "unsupported", f"{name}#/end_frame")
+    assert tx.names(s) == [] and tx.calls(journal) == []
 
 
 # --- G-27: the full rigid BC operation in the read-back check -------------------------------------------------------------
