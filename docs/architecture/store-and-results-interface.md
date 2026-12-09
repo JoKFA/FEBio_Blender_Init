@@ -201,7 +201,7 @@ asrp run BUILD MOTION --candidate-build --store STORE [--expect-store-id UUID] [
 
 只读核验并返回 `asrp-results/1` 结果清单，接受正式 `results.json`、含该文件的运行目录、会话状态目录（`SESSION/states/<state_id>`）、`results export-state` 导出的状态包目录，以及含运行记录的旧运行目录或独立 `asrp-playback/1` 回放包目录；可选 `--expect-sha256` 核对规范清单摘要。完整输出见 [results.json](examples/t44/results.json)。
 
-读取会话状态或状态包时，不需要场景库，也不需要本状态或任何祖先状态的续算缓存。会话状态的静止参考面若标 `base: "session_build"`，指向会话 `build/` 内的文件；只有当 `results.json` 位于经核验的 `SESSION/states/<state_id>/` 目录，且会话、状态、建造身份一致时才放行，任何 `..` 路径都拒绝。会话状态与状态包走严格核验路径：清单缺失或损坏时直接拒绝，绝不改用旧运行读取。结果按 `(object, surface)` 身份和顶点原序核对，交换两张顶点数相同的表面会被拒绝。
+读取会话状态或状态包时，不需要场景库，也不需要本状态或任何祖先状态的续算缓存。会话状态的静止参考面若标 `base: "session_build"`，指向会话 `build/` 内的文件；只有当 `results.json` 位于经核验的 `SESSION/states/<state_id>/` 目录，且会话、状态、建造身份一致时才放行，任何 `..` 路径都拒绝。会话状态与状态包走严格核验路径：清单缺失或损坏时直接拒绝，绝不改用旧运行读取。目录里有会话状态的证据（`state.json`、`segment.json`、`samples.json` 等）时先按会话状态或状态包认定，再看 `subject.kind`；`kind` 与证据矛盾（例如写成旧运行的 `legacy_run`）是 `invalid`，不会交给旧运行读取器。结果按 `(object, surface)` 身份和顶点原序核对，交换两张顶点数相同的表面会被拒绝。核验是完整的：会话状态对照封存建造推出的全部表面与流（缺一条流、缺一张表面都拒绝），状态包对照它自带证据推出的全集；流记录与数组头的比较包含 `base`；状态包里的静止参考面除了自身摘要，还要与所声明表面的几何指纹 `reference_sha256` 一致（换成另一张表面的文件会被拒绝）；清单的 `status.warnings` 必须与 `checks.json` 的警告一致。`session advance` 复用已发布状态、`results export-playback` 与 `results export-state` 用的都是这同一个核验。
 
 ```text
 .venv/Scripts/python.exe -m asrp_core.cli results inspect
@@ -382,11 +382,12 @@ asrp session advance session_01 --parent b7c5569f748f5d5e2734d0434499f8e47b98e41
 | `session_busy` | `1` | 另一写入者持有会话写锁（`at` 为 `.writer.lock`） |
 | `missing` | `1` | `SESSION`、`session.json`、`--segment` 文件、锁定的 FEBio 程序缺失；合法的 64 位十六进制 `--parent` 在会话中未发布（`--parent`）；父状态或建造缺少必需文件 |
 | `unsupported_format` | `1` | `session.json#/format`、`state.json#/format`、`build.json#/format` 或 `<segment>#/format` 不受支持 |
+| `unsupported` | `1` | 会话锁定的提交规则不是本程序支持的（`session.json#/policy`，求解前拒绝，不按本程序自己的规则代判）；本段相邻两帧的计划时刻按 9 位有效数字写出后相同，记录无法区分（`<segment>#/end_frame`，求解前拒绝） |
 | `digest_mismatch` | `1` | `session.json`、`build.json#/build_id`、建造成员、父状态或已存在的同身份状态的 `state_id` 与已封存成员摘要不符；或父状态续算缓存的文件存在但大小或 SHA-256 与记录不符（`state.json#/cache/archive` 或 `state.json#/cache/plot`） |
 | `environment_mismatch` | `1` | 本机 FEBio 程序名或 SHA-256、实际线程数、线程环境变量与创建会话时锁定的不符（`session.json#/solver_settings/environment/<key>`） |
 | `recompute_required` | `1` | 需要续算缓存而存档或 plot 文件缺失（`state.json#/cache/archive` 或 `state.json#/cache/plot`）；需从仍有缓存的祖先或根重新计算 |
 | `solver_failed` | `1` | 求解超时（`--timeout`）；FEBio 无法载入父档；异常退出、日志出现错误终止或 `No contact pairs found`；最后收敛时刻未达计划末时；或最后收敛步之后缺少最终写档记录（`model.log`） |
-| `invalid` | `1` | `--parent`、`--timeout` 非法；会话或父状态身份结构矛盾；段输入未过校验（见 3.1 的表，接头不符填 `actual` 和 `expected`）；启动前读回的求解输入与计划不符（`model.feb`，消息指出元素）；原始记录未过硬门（数量、时间不严格递增、文本时间精度不足以区分相邻帧、时刻不等于计划的绝对帧时间、末时不对、节点 ID 缺重错、行截断或有多余尾行、非有限值，位置 `<文件>#/records/<i>/time` 或 `<文件>#/records/<i>/rows`（`<文件>` 是出错的那份文本：`positions.txt`，对照谱系还有 `velocities.txt`、`stresses.txt`））；物理必做检查失败（硬粘连 `b` 或有效弹簧锚 `b2` 误差 `>= 0.001 mm`，`gravity` 根段的重力检查 `c` 失败，四面体倒置、零体积或非有限 `d`，位置 `checks.json#/objects/<object_id>/checks/<b,b2,c,d>`）；受驱的绑定表面无流、空流或控制未生效（`checks.json#/surfaces/<surface_id>/layers/final`） |
+| `invalid` | `1` | `--parent`、`--timeout` 非法；会话或父状态身份结构矛盾；段输入未过校验（见 3.1 的表，接头不符填 `actual` 和 `expected`）；启动前读回的求解输入与计划不符（`model.feb`，消息指出元素）；原始记录未过硬门（数量、时间不严格递增、时刻不等于计划的绝对帧时间（按打印精度判：记录里的时间文本必须等于计划时刻按 9 位有效数字写出的文本，或与之相差不超过该文本末位的半个单位）、末时不对、节点 ID 缺重错、行截断或有多余尾行、非有限值，位置 `<文件>#/records/<i>/time` 或 `<文件>#/records/<i>/rows`（`<文件>` 是出错的那份文本：`positions.txt`，对照谱系还有 `velocities.txt`、`stresses.txt`））；物理必做检查失败（硬粘连 `b` 或有效弹簧锚 `b2` 误差 `>= 0.001 mm`，`gravity` 根段的重力检查 `c` 失败，四面体倒置、零体积或非有限 `d`，位置 `checks.json#/objects/<object_id>/checks/<b,b2,c,d>`）；受驱的绑定表面无流、空流或控制未生效（`checks.json#/surfaces/<surface_id>/layers/final`） |
 | `io` | `1` | 文件系统错误（指向出错路径）。状态目录已发布而更新 `current.json` 失败时，`at` 为 `current.json`，`actual` 为已发布的 `state_id`；重发同一请求即复用该状态并推进指针 |
 
 #### `asrp session clear-archive`
@@ -395,7 +396,7 @@ asrp session advance session_01 --parent b7c5569f748f5d5e2734d0434499f8e47b98e41
 asrp session clear-archive SESSION --state STATE
 ```
 
-在会话写锁下核验会话与目标状态身份，移除该状态的续算缓存（`cache/` 内的存档与配对 plot 文件）。清除不核对缓存文件的摘要：缓存损坏时，清除就是补救办法。目录里有任何东西被移除时返回 `removed: true`，缓存已空或已清过再次调用仍成功并返回 `removed: false`。操作不改 `results.json` 的任何字节、不改 `state_id`、不改 `state.json`，也不动 `current.json`。清理后该状态仍可 `results inspect`、`results export-playback` 与 `results export-state`；以它为 `--parent` 且没有已发布的同输入子状态时，`advance` 报 `recompute_required`。
+在会话写锁下核验会话与目标状态身份，移除该状态的续算缓存（`cache/` 内的存档与配对 plot 文件）。移除任何东西之前先核对 `session.json`、`build.json`、`state.json` 的格式和状态身份（身份结构、摘要等于 `--state`、`session_id` 一致）；任何一项不过就拒绝，`cache/` 原样保留。清除不核对缓存文件的摘要：缓存损坏时，清除就是补救办法。目录里有任何东西被移除时返回 `removed: true`，缓存已空或已清过再次调用仍成功并返回 `removed: false`。操作不改 `results.json` 的任何字节、不改 `state_id`、不改 `state.json`，也不动 `current.json`。清理后该状态仍可 `results inspect`、`results export-playback` 与 `results export-state`；以它为 `--parent` 且没有已发布的同输入子状态时，`advance` 报 `recompute_required`。
 
 ```text
 # real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
@@ -514,7 +515,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
 | `end_frame` | 是 | 非负整数（拒绝布尔值），严格大于 `start_frame`。根段可以少于 14 帧 |
 | `initialization` | 根段必填；子段禁止出现 | 严格键集对象，只有两种写法：`{"kind":"gravity","settle_until_frame":N}`（`N` 为整数，`1 <= N <= end_frame`，拒绝布尔值）或 `{"kind":"non_neutral"}`（不得带 `settle_until_frame`） |
 | `interpolation` | 否 | `"linear"`（默认）或 `"smooth"`。只影响本段，不改写历史；不读场景旧的插值声明 |
-| `drivers` | 是（没有驱动时写 `{}`） | 对象：驱动的 `channel`（ASCII 字符串）→ 长度为 `end_frame - start_frame + 1` 的数组；每行 16 个有限数字，表示行优先的 4×4 刚体齐次变换 `[r00,r01,r02,tx, r10,r11,r12,ty, r20,r21,r22,tz, 0,0,0,1]`，世界坐标，几何 `mm`，Z 向上。行的合法性按 `asrp-trajectory/1` 矩阵所用的同一条规则、同一个函数判定，不另设容差 |
+| `drivers` | 是（没有驱动时写 `{}`） | 对象：驱动的 `channel`（ASCII 字符串）→ 长度为 `end_frame - start_frame + 1` 的数组；每行 16 个有限数字，表示行优先的 4×4 刚体齐次变换 `[r00,r01,r02,tx, r10,r11,r12,ty, r20,r21,r22,tz, 0,0,0,1]`，世界坐标，几何 `mm`，Z 向上。行的合法性按 `asrp-trajectory/1` 矩阵所用的同一条规则、同一个函数判定，不另设容差（各元素允许 `1e-6` 的舍入）。通过校验的行只换算一次成**有效位姿**：3×3 部分换成最近的真旋转，末行置为精确的 `0,0,0,1`，平动不变；初始化判定、接头比较、状态身份、取样、求解器和刚体表面的 `physics` 都用这同一个有效位姿。旋转交给 FEBio 时取有效旋转的轴角（转角 `0..180°`，半圈附近也精确），所以六位小数舍入的 179.9° 输入发出的仍是 179.9°；转角限制见下方“刚体转动” |
 | `landmarks` | 是（没有控制时写 `{}`） | 扁平对象：landmark 通道键（ASCII 字符串，即各显示绑定蒙皮文件 `names` 里的名字，全场景不重名，不按表面分组）→ 长度为 `end_frame - start_frame + 1` 的数组；每行 `[dx, dy, dz]` 三个有限数字，表示相对静止面的世界位移，几何 `mm` |
 
 数组第 `0` 行对应 `start_frame`（接头帧，根段即第 `0` 帧），第 `i` 行对应绝对帧 `start_frame + i`，时刻 `t = (start_frame + i) / fps`。`interpolation` 只决定交给求解器的刚体曲线在整数帧之间怎样取值；landmark 值只在整数帧上按给定值使用。
@@ -522,20 +523,26 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
 **根段规则（`--parent root`）**：
 - 第 `0` 帧每个声明的直接刚体通道都必须是单位矩阵 `[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]`（省略的直接刚体通道整段取单位矩阵）。landmark 通道在第 `0` 帧和沉降窗内都可取任意值，可非零。
 - `kind: "gravity"`：从第 `0` 帧到第 `settle_until_frame` 帧（含两端），所有声明的刚体通道每帧都必须是单位矩阵；第 `settle_until_frame + 1` 帧起可以继续运动，所以一条根段可以走完沉降再走完整条轨迹。重力合理性检查 `c` 在 `settle_until_frame` 求值，是硬门：下垂量不在估计带内的 `gravity` 根段被拒绝，位置 `checks.json#/objects/<object_id>/checks/c`，消息提示加长窗口。“已沉稳”（组织逐帧位移已经很小）只记录，不拒绝。`c` 不适用时（场景重力为零、没有不受粘连约束的顶点、算不出自由长度）记录原因，不拒绝。根段可以少于 14 帧，但每个 `gravity` 根段都要过 `c`。“已沉稳”只是写进状态记录的一个标志，由真实静止检查决定，不是门槛。
-- `kind: "non_neutral"`：没有纯重力沉降窗，段内至少要有一个声明的刚体通道离开单位姿态，否则拒绝，调用方应声明 `gravity`。检查 `c` 记为不适用并写明原因，状态永不标“已沉稳”。
+- `kind: "non_neutral"`：没有纯重力沉降窗，段内至少要有一个声明的刚体通道的**有效位姿**离开单位姿态，否则拒绝（`invalid`，位置 `<segment>#/initialization`，消息说静止的根段要用 `gravity`）。判定看有效位姿，所以只有末行偏离 `0,0,0,1` 的行不算运动。检查 `c` 记为不适用并写明原因，状态永不标“已沉稳”。
 
 **子段规则（`--parent STATE`）**：
 - **显式通道的接头**：`drivers` 或 `landmarks` 里显式给出的通道，第 `0` 行必须与父状态封存的末值一致：平动与 landmark 各分量相差 `<= 1e-9 mm`，3×3 旋转各元素相差 `<= 1e-9`。不符以 `invalid` 拒绝，指向该通道第 `0` 行，并填 `actual` 与 `expected`。通过检查的第 `0` 行在计入状态身份和取样之前，先换成父状态封存的末值，所以只在容差内不同的两个请求是同一个状态。
 - **省略的通道保持**：建造已声明而本段没有列出的通道，整段保持父状态末值。
 - **回零**：合法回零要显式给出该通道，第 `0` 行等于父状态末值，从第 `1` 行起回到单位姿态或 `[0,0,0]`。父状态末值非零时把显式通道第 `0` 行写成单位姿态或 `[0,0,0]`，是接头不符，直接拒绝。
 - **派生（blend）刚体通道**：不得在 `drivers` 中显式给出（一律拒绝）。它们按继承后的有效直接轨道计算；父段移动过某个参考驱动而子段省略它时，派生通道仍按父段保持的有效位姿算。
-- **未知通道**：键名不在当前建造声明中的通道，仍须满足数组长度和格式。每一行都精确为单位矩阵（`drivers`）或精确为 `[0,0,0]`（`landmarks`）的忽略，并在状态记录中留痕，不进入 `state_id`；任何一行非单位或非零就拒绝，指向首个非法行并写出通道名。
+- **未知通道**：键名不在当前建造声明中的通道，仍须满足数组长度和格式。每一行都精确为单位矩阵（`drivers`）或精确为 `[0,0,0]`（`landmarks`）的忽略，列在 `attempt.json#/ignored_channels`（`{"drivers": […], "landmarks": […]}`），不进入 `state_id`；任何一行非单位或非零就拒绝，指向首个非法行并写出通道名。
 - **未求解对象上的绑定通道**：属于 `base: "physics"` 绑定、而所属对象未在本建造中求解的 landmark 通道，任何一行非零就在求解前拒绝（`invalid`，位置 `<段文件>#/landmarks/<键>/<行>`，消息写 `object_not_solved`）；全零或省略照常，这张表面的 `final` 与 `physics` 都不可用，原因 `object_not_solved`。
 - **没有权重的绑定通道**：某个 landmark 通道在自己绑定的蒙皮文件里整列权重为零（推不动任何顶点），段里给了非零行，就在求解前拒绝（`invalid`，位置 `<段文件>#/landmarks/<键>/<行>`，消息写该通道在表面上没有权重）；这是“驱动了通道却没有生效”的一种，提前到求解前发现。
 
 **插值**：
 - `linear`（默认）：相邻整数帧之间按时间线性插值。
 - `smooth`：只用本段 `start_frame..end_frame` 的帧做单调三次 Hermite 插值，两端用单侧斜率，不重新拟合父段历史，也不承诺接头处控制速度连续；写给 FEBio 的曲线在每个生效子步取 `4` 个采样点。
+
+**刚体转动**：FEBio 收到的转动是每个刚体三条转动向量分量曲线（轴 × 转角，`rad`，相对静止位姿），帧间按上面的插值方式逐分量取值。所以：
+- 每帧的转动向量取有效旋转的主值：转角 `0..180°`，轴取右手方向。转角与 `180°` 相差不到 `1e-9 rad` 时视作正好半圈，轴的正负取与上一帧转动向量夹角较小的一侧（上一帧在子段第 `0` 行是父状态的末值）。
+- 相邻两帧的转动向量之差的模必须小于 `180°`（`π rad`），否则以 `invalid` 拒绝，指向后一帧那一行。原因：转动越过半圈时主值转动向量会翻到反方向，逐分量插值会让刚体在两帧之间往回甩近一整圈，而不是走过越界的那一小段。一帧之内从静止转到正好半圈（两侧一样近，方向不定）也落在这条之内被拒绝；要到半圈，分几帧转过去。
+- 派生（blend）刚体通道按比例缩放参考驱动（相对其基准）的转动；这个转动到了半圈时缩放方向不定，同样以 `invalid` 拒绝，指向参考驱动在段文件里的那一行（派生通道本身不能写进段文件）。
+- 这条规则取代旧的“相对静止转角接近 `180°`（超过 `180° − 0.057°`）一律拒绝”：旧限制来自旧换算公式用转角的正弦去除反对称部分，在半圈附近数值不稳，不是 FEBio 的限制。候选冷启动入口共用同一换算。
 
 下面四个例子说明格式，帧数取得很短；真实的 `gravity` 根段窗口要长到组织落稳，否则被检查 `c` 拒绝。通道名 `jaw01`、`oor_01` 取自场景。
 
@@ -640,7 +647,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
 | `fps` 非有限正数、是布尔值，或与建造 `fps` 相差超过 `1e-9` | `invalid` | `<segment>#/fps` |
 | `start_frame` / `end_frame` 非整数、是布尔值、`end <= start`，根段起点非 `0`，或子段起点不等于父末帧 | `invalid` | `<segment>#/start_frame` 或 `<segment>#/end_frame` |
 | `interpolation` 不是 `"linear"` / `"smooth"` | `invalid` | `<segment>#/interpolation` |
-| 根段缺 `initialization`、子段带 `initialization`、`kind` 未知、子键非法、`settle_until_frame` 越界，或 `non_neutral` 根段所有刚体都保持单位姿态 | `invalid` | `<segment>#/initialization` 或 `<segment>#/initialization/<key>` |
+| 根段缺 `initialization`、子段带 `initialization`、`kind` 未知、子键非法、`settle_until_frame` 越界，或 `non_neutral` 根段所有刚体的有效位姿都保持单位姿态 | `invalid` | `<segment>#/initialization` 或 `<segment>#/initialization/<key>` |
 | `gravity` 根段在 `0..settle_until_frame` 内某个刚体非单位姿态，或任一根段第 `0` 帧刚体非单位姿态 | `invalid` | `<segment>#/drivers/<channel>/<i>` |
 | `drivers` 或 `landmarks` 缺失或不是对象 | `invalid` | `<segment>#/drivers` 或 `<segment>#/landmarks` |
 | 通道数组行数不等于 `end_frame - start_frame + 1`，或显式给出派生（blend）刚体通道 | `invalid` | `<segment>#/drivers/<channel>` 或 `<segment>#/landmarks/<channel>` |
@@ -663,7 +670,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
   - `cache/`：续算缓存，存档 `state.dmp` 与配对的 plot 文件 `state.xplt`，成对生效，可清理。
 - `work/`：活动或失败尝试的私有目录和进度文件 `work/active.json`。失败的尝试不进入 `states/`，也不会被当作已发布状态读取。
 
-**进度文件 `work/active.json`**：`{"attempt_id", "phase", "last_frame", "end_frame"}`。`phase` 取 `preparing`、`solving`、`checking`、`publishing`；`last_frame` 在第一帧完成前为 `null`。成功发布后删除；失败或取消后保留，`phase` 为 `failed` 或 `cancelled`。
+**进度文件 `work/active.json`**：`{"attempt_id", "phase", "last_frame", "end_frame"}`。`phase` 取 `preparing`、`solving`、`checking`、`publishing`；`last_frame` 在第一帧完成前为 `null`。成功发布后删除；复用已发布的同身份状态（含被杀在发布与指针之间后的恢复）成功时，也在写锁下删除上一个写入者留下的进度文件；失败或取消后保留，`phase` 为 `failed` 或 `cancelled`。
 
 **续算缓存**：存档与 plot 文件是一对，两个文件都在且与 `state.json#/cache` 记录的大小、SHA-256 一致才可用于续算；缺任何一个是 `recompute_required`，在但内容不同是 `digest_mismatch`，二者的位置都是 `state.json#/cache/archive` 或 `state.json#/cache/plot`。缓存不进状态身份，也不被 `results.json` 引用。
 
@@ -683,7 +690,7 @@ state_id = sha256(canonical({
 ```
 
 - `session_id` 在 `session create` 时随机生成，所以 `state_id` 只在一个会话内是键：两个会话做同样的计算得到不同的 `state_id`，跨会话比较等价性要比结果摘要。
-- `input_sha256` 是 `input.json` 字节的 SHA-256。`input.json` 记录有效输入：帧区间（`start_frame`、`end_frame`）；完整的 `initialization` 对象（含 `settle_until_frame`）；`interpolation`；每帧全部直接与派生刚体变换（无损，不论该刚体是否产生求解器曲线）；每帧全部已绑定的 landmark 控制值；实际送入 FEBio 的驱动曲线采样点和必达时间表。原始段文件只留作证据，不进入 `state_id`：调整 JSON 空白或键序、显式保持父末值还是省略通道、增删全零或全单位的未知通道，都不改变 `state_id`；改变 `settle_until_frame`，或移动一个没有求解器曲线的刚体面，则产生新的 `state_id`。
+- `input_sha256` 是 `input.json` 字节的 SHA-256。`input.json` 记录有效输入：帧区间（`start_frame`、`end_frame`）；完整的 `initialization` 对象（含 `settle_until_frame`）；`interpolation`；每帧全部直接与派生刚体变换（无损，不论该刚体是否产生求解器曲线）；每帧全部已绑定的 landmark 控制值；实际送入 FEBio 的驱动曲线采样点和必达时间表。原始段文件只留作证据，不进入 `state_id`：调整 JSON 空白或键序、显式保持父末值还是省略通道、增删全零或全单位的未知通道，都不改变 `state_id`；改变 `settle_until_frame`，或移动一个没有求解器曲线的刚体面，则产生新的 `state_id`。有效输入里的数在计入身份和生成样本之前先把负零换成零（`-0.0` → `0.0`），所以把一个省略的中性通道显式写成 `[-0.0, 0, 0]` 也是同一个状态；原始段文件的字节照样留作证据。
 - `settings_sha256` 是 `canonical({"solver_settings":…, "segment_settings":…})` 的 SHA-256，其中 `solver_settings` 是 `session.json#/solver_settings` 的整体（`values`、`sources` 与 `environment`，两个线程数都在内），`segment_settings` 是本段的插值方式与 `smooth_samples_per_substep`。
 - `output_plan_sha256` 是 `output_plan.json` 字节的 SHA-256，记录根段确定的输出节点和数据通道。普通会话只写显示和必做检查所需节点的位置，不写速度、应力和没人读的刚体桩；对照谱系由 `session create --comparison` 建的会话产生：根段起写全部节点的位置与速度和全部单元的应力，这个选择锁在 `session.json#/output_plan`（`ordinary` 或 `comparison`），所以两种谱系永不共享状态。
 - 浮点数按仓库的规范 JSON 写法写出。读者只用状态目录里的文件就能重算 `state_id`：`attempt.json#/settings` 原样保存整个 `{"solver_settings":…,"segment_settings":…}`，`settings_sha256` 就是它的规范 JSON 摘要。
@@ -717,6 +724,6 @@ state_id = sha256(canonical({
 - 同一父状态、同一有效输入的重试复用已校验的现存状态（`reused: true`，不重新求解），即使父状态的续算缓存已被清掉；同一父状态配不同的有效输入分叉出互不覆盖的子状态。同身份状态已损坏时重试直接拒绝，不重算覆写。
 - 会话状态与状态包不依赖场景库，也不依赖任何续算缓存，就能完成核验、读数组、回放导出和再导出；读取从不回退到旧运行读取器，清单缺失或损坏也按严格路径拒绝。
 - 续算缓存的存档与 plot 文件成对生效（缺任何一个 `recompute_required`，内容不符 `digest_mismatch`）。`clear-archive` 被中断时不会留下半份缓存，重复清理同一状态仍成功，不改变 `results.json` 的字节、`state.json` 和 `state_id`。
-- 原始求解输出在取整、去重或挑帧之前先过硬门：帧数不对、时刻错位、文本时间精度分不清相邻帧、行截断、节点不符、非有限值、倒置或零体积四面体、硬粘连或有效弹簧锚漂移超限，以及受驱的绑定表面产生空结果或控制未到达，都阻止状态发布。
+- 原始求解输出在取整、去重或挑帧之前先过硬门：帧数不对、时刻错位（时间文本既不等于计划时刻的 9 位有效数字写法，也不在其末位半个单位之内）、行截断、节点不符、非有限值、倒置或零体积四面体、硬粘连或有效弹簧锚漂移超限，以及受驱的绑定表面产生空结果或控制未到达，都阻止状态发布。
 - 结果按 `(object, surface)` 身份与顶点原序严格核对：交换两张顶点数相同的表面，在会话读取和状态包读取中都被拒绝；声明 `base: "physics"` 的绑定面，所属对象未求解时绝不用静止面算 `final`。
 - 从子状态导出的 `playback.pc2` 头保持起始 `0.0`、步距 `1.0`，实际绝对帧记在 `playback.json`。

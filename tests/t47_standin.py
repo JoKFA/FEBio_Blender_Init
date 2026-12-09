@@ -60,6 +60,10 @@ the "Restart point created" line after the last convergence, NORMAL TERMINATION,
 convergence time tells (2.9 `solver_failed`: "最后收敛时刻未达计划末时"). Kept out of DEFECTS on purpose, like
 `stress_defect`, so slice 2's gate table stays exact.
 
+`time_tokens` (`{"<record number, from 1>": "<text>"}`, outside review G-26): that record's `*Time` line in every
+node_data file carries the given text instead of the 9-digit rendering, everything else unchanged (the printed-time
+rule is judged on the token itself).
+
 
 Defects: too_few, no_records, too_many, wrong_time, wrong_end, duplicate_time, truncated_row, missing_id, foreign_id,
 nan, inf, coarse_time, no_final_dump, dump_before_last, error_termination, abnormal_exit, short_log. The silent
@@ -496,7 +500,9 @@ def main(argv: list[str]) -> int:
         out = []
         for k, (t, pos) in enumerate(records, 1):
             out.append(f"*Step  = {k}")
-            out.append(f"*Time  = {t:.1g}" if defect == "coarse_time" else f"*Time  = {t:.9g}")
+            token = (spec.get("time_tokens") or {}).get(str(k))
+            out.append(f"*Time  = {token}" if token is not None
+                       else f"*Time  = {t:.1g}" if defect == "coarse_time" else f"*Time  = {t:.9g}")
             out.append(f"*Data  = {item['name']}")
             rows = []
             for n in ids:

@@ -21,7 +21,7 @@
 - `base: "physics"`：`final = physics + W @ T`。所属对象未在当前建造中求解时，`final` 不可用，原因 `object_not_solved`，绝不改用静止面计算。
 - `base: "rest"`：纯参考显示面，`final = rest + W @ T`，不提供 `physics` 层。
 
-迁移和两个导入器目前只写一条绑定：参与求解的组织的那张表面，`base: "physics"`。眼、额头等参考面的多条绑定随整脸导入（[T-54](../tasks/T-54.md)）进入场景；在那之前，多条绑定只按本节的清单格式校验和使用。
+写进场景的绑定按输入路径不同：`scene migrate-v1`（迁移）只写一条，参与求解的组织的那张表面，`base: "physics"`；`asrp import-bundle`（静态 Ziva 导出的导入）一条也不写，`display_bindings` 为空列表；`scene import-v1` 产生的是 `asrp-scene/1` 旧版本，没有这个键。眼、额头等参考面的多条绑定随整脸导入（[T-54](../tasks/T-54.md)）进入场景；在那之前，多条绑定只按本节的清单格式校验和使用。
 
 建造拒绝两种组合（`unsupported`，位置指向那条绑定）：参与求解的组织表面声明 `base: "rest"`（它有 `physics`，叠在静止面上会让两层各说各话），以及绑定挂在刚体表面上（刚体表面没有 `final`）。landmark 通道在全部绑定之间重名，在建造时拒绝（`invalid`），因为通道名在蒙皮文件里。
 

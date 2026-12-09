@@ -199,6 +199,8 @@ HEAVY = {
     "tests/test_t47_bindings.py::test_a_sealed_build_whose_bindings_share_a_channel_is_refused_where_it_is_read": T47_SLOW,  # 2.9 s
     "tests/test_t47_bindings.py::test_a_driven_reference_surface_whose_final_stays_at_rest_fails_the_state_and_its_neighbour_publishes": T47_SLOW,  # 1.8 s plus the shared session
     "tests/test_t47_bindings.py::test_a_driven_channel_whose_skin_column_is_all_zero_is_refused_before_solving_and_zero_rows_publish": T47_SLOW,  # 4.1 s: own session, root and two children
+    # test_t47_review.py: the outside review's findings (G-22..G-30), stand-in sessions throughout
+    "tests/test_t47_review.py": T47_SLOW,
     # test_t47_examples.py (the example agreement tests stay in the everyday level: no solver, 0.5 s)
     "tests/test_t47_examples.py::test_export_state_accepts_a_relative_out_folder": T47_SLOW,  # 2.5 s, stand-in session
     # test_t47_settings.py

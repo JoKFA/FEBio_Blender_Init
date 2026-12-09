@@ -15,6 +15,7 @@ forks, kill safety, clear-archive, export-state, strict readers of a damaged par
 
 import json
 import re
+from collections import Counter
 
 import c02_support as c
 import numpy as np
@@ -449,12 +450,72 @@ def test_landmark_rules_are_visible_in_final(world):
 # --- outcome 5: which nodes an ordinary session writes ---------------------------------------------------------------
 
 
+def _springs_against_the_fixture(w, tissue: set[int]) -> set[int]:
+    """The emitted springs judged against the fixture's own connectivity (outside review, test-side item: a spring
+    the writer drops must not vanish from both sides of the node-union check). Rules from generate.py's docstring
+    (ADR-36): each attached display vertex uses one tet that contains it; `hard` joins that tet's nodes to the body;
+    `spring` gives each of that tet's nodes three springs along world x, y, z to anchors delta away, and a node held
+    hard keeps no spring. A grid vertex lies in many tets and which one holds it is the build's choice, sealed in its
+    embedding (build/surfaces/<tissue>/nodes.npy, the four tet nodes of each display row); that choice is the only
+    product fact used. Everything after it is the fixture's selected rows, its hold kinds and the rule above, so a
+    spring lost anywhere after the embedding (numbering, writer, output plan) shows here. Returns the anchor nodes."""
+    ids = {}
+    for n in w.root_input.root.find("Mesh/Nodes"):
+        ids[tuple(round(float(x) / ts.K, 9) for x in n.text.split(","))] = int(n.get("id"))
+    assert {ids[tuple(round(float(x), 9) for x in p)] for p in np.asarray(w.v1["nodes"])} == tissue
+    build = w.session / "build"
+    record = json.loads((build / "build.json").read_bytes())
+    (emb,) = [s["embedding"] for s in record["surfaces"] if s["embedding"]]
+    mesh = np.load(build / "mesh" / "nodes.npy")
+    held_by = np.load(build / emb["nodes"]["path"])  # display row -> its tet's four mesh node indices
+    assert held_by.shape == (len(w.v1["display"]), 4)
+    node_of_mesh = [ids[tuple(round(float(x), 9) for x in p)] for p in mesh]
+    tet_of = [{node_of_mesh[int(i)] for i in row} for row in held_by]
+    holds = ts.HOLDS[w.v1["holds"]]
+    hard = set().union(*(tet_of[i] for name, (_, kind, _, _) in holds.items() if kind == "hard"
+                         for i in w.v1["attached"][name]))
+    assert _rigid_set_nodes(w) & tissue == hard, "the hard nodes are the union of the hard rows' tets"
+    groups = {}
+    for ds in w.root_input.root.iter("DiscreteSet"):
+        name = ds.get("name")
+        assert name.startswith("springs_"), name
+        group = name[len("springs_"):].rsplit("_", 1)[0]
+        groups.setdefault(group, []).extend(tuple(int(x) for x in d.text.split(",")) for d in ds.iter("delem"))
+    springs = {name for name, (_, kind, _, _) in holds.items() if kind == "spring"}
+    assert set(groups) == springs, (set(groups), springs)
+    xyz = {}
+    for n in w.root_input.root.find("Mesh/Nodes"):
+        xyz[int(n.get("id"))] = np.array([float(x) for x in n.text.split(",")])
+    offsets = []
+    anchors = set()
+    for group, pairs in groups.items():
+        # every node of a row's tet has a spread weight (lambda + 1/4) / 2 >= 1/8 > 0, so every one gets springs
+        want = set().union(*(tet_of[i] for i in w.v1["attached"][group])) - hard
+        ends = Counter(a for a, _ in pairs)
+        assert set(ends) == want, (group, sorted(want - set(ends)), sorted(set(ends) - want), "missing / extra")
+        assert set(ends.values()) == {3}, (group, ends, "every spring node has exactly three springs")
+        for a in ends:
+            d = sorted((xyz[b] - xyz[a]).tolist() for e, b in pairs if e == a)
+            lengths = [max(abs(c) for c in v) for v in d]
+            for v in d:
+                assert sum(abs(c) > 1e-12 for c in v) == 1 and min(v) >= 0, (group, a, d, "along +x, +y, +z")
+            assert sorted(int(np.argmax(np.abs(v))) for v in d) == [0, 1, 2], (group, a, d)
+            offsets += lengths
+        anchors |= {b for _, b in pairs}
+    assert offsets and max(offsets) - min(offsets) <= 1e-9, "one spring offset delta for every spring"
+    total = sum(len(p) for p in groups.values())
+    assert len(anchors) == total and not (anchors & tissue), "each spring has its own anchor node"
+    return anchors
+
+
 def test_an_ordinary_session_writes_positions_of_tissue_and_spring_anchors_only(world):
     tissue, stub = world.root_input.element_node_sets()
     anchors = world.root_input.spring_anchor_nodes()
     assert len(tissue) == 125 and min(tissue) == ts.START_ID  # the 5 x 5 x 5 cube, numbered from the profile's start
     assert stub and anchors and not (stub & (tissue | anchors))
-    want = tissue | anchors
+    own = _springs_against_the_fixture(world, tissue)
+    assert anchors == own
+    want = tissue | own
     (nd,) = world.root_input.node_data()
     assert nd.get("data") == "x;y;z" and not world.root_input.element_data()
     assert {int(x) for x in nd.text.split(",")} == want
@@ -644,8 +705,9 @@ def test_legal_inputs_next_to_the_refusals(world, tmp_path):
     d = ts.state_dir(other, json.loads(proc.stdout)["state_id"])
     for f in ("input.json", "samples.json", "model.feb", "output_plan.json"):
         assert b"ghost" not in (d / f).read_bytes(), f
-    noted = [f for f in ("state.json", "checks.json", "attempt.json") if b"ghost" in (d / f).read_bytes()]
-    assert noted, "the ignored unknown channels are noted in the state record"
+    # G-16 correction: exactly `attempt.json#/ignored_channels` (3.1 "未知通道"), {"drivers": [...], "landmarks": [...]}
+    noted = json.loads((d / "attempt.json").read_bytes()).get("ignored_channels")
+    assert noted == {"drivers": ["ghost"], "landmarks": ["lm_ghost"]}, noted
     # the seam row was replaced by the parent's sealed value: what is sent equals the chain's own state A
     assert ts.Input(d / "model.feb").curves == ts.Input(sdir(world, "a") / "model.feb").curves
     assert (d / "samples.json").read_bytes() == (sdir(world, "a") / "samples.json").read_bytes()

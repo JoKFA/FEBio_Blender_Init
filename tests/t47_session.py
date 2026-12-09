@@ -106,19 +106,22 @@ HOLDS = {
 
 
 def make_v1(folder: Path, *, solver: dict | None = None, holds: str = "boxed", E: float | None = None,
-            extra_bone: bool = False) -> dict:
+            extra_bone: bool = False, corner: bool = True) -> dict:
     """The v1 scene folder. Returns the display vertices (rest, geometric mm), the tet nodes (geometric mm) and their
     tets, the skin weights W (display vertex x landmark), which display vertices each attachment takes, and the path.
-    `extra_bone`: add the unattached prescribed `lid` with its direct driver `lid_drive` (slice 3)."""
-    table = HOLDS[holds]
+    `extra_bone`: add the unattached prescribed `lid` with its direct driver `lid_drive` (slice 3).
+    `corner=False`: leave out the `corner` body, its derived driver and its attachment, so no blend scales a rotation
+    of the plate or the head (the outside review's half-turn tests: a blend cannot scale a half turn)."""
+    table = {k: v for k, v in HOLDS[holds].items() if corner or k != "tissue_on_corner"}
     attachments = [(name, target, kind, stiff, lambda d, sel=sel: [i for i, p in enumerate(d) if sel(p)])
                    for name, (target, kind, stiff, sel) in table.items() if target != "corner"]
     out = cs.write(folder, k=K, E=E or E_MPA, density=DENSITY, gravity=GRAVITY, attachments=attachments,
                    hinge=(PLATE_PIVOT, (1.0, 0.0, 0.0)))
     display = out["display"]
-    corner_target, _, corner_stiff, corner_sel = table["tissue_on_corner"]
-    corner_rows = [i for i, p in enumerate(display) if corner_sel(p)]
-    for bone in ("skull", "plate", "corner") + (("lid",) if extra_bone else ()):
+    if corner:
+        corner_target, _, corner_stiff, corner_sel = table["tissue_on_corner"]
+        corner_rows = [i for i, p in enumerate(display) if corner_sel(p)]
+    for bone in ("skull", "plate") + (("corner",) if corner else ()) + (("lid",) if extra_bone else ()):
         rest = BONE_REST[bone]
         cs._obj(folder / f"{bone}.obj", rest, [[0, 1, 2]])
     s = sc.load(out["scene"])
@@ -130,18 +133,20 @@ def make_v1(folder: Path, *, solver: dict | None = None, holds: str = "boxed", E
         return sc.FileRef(name, tetmesh.file_sha256(folder / name))
 
     bones = [sc.Bone("skull", ref("skull.obj"), sc.SourceObj("skull.obj", "0"), ours(None), "prescribed", "head"),
-             sc.Bone("plate", ref("plate.obj"), sc.SourceObj("plate.obj", "0"), ours(None), "prescribed", "plate_drive"),
-             sc.Bone("corner", ref("corner.obj"), sc.SourceObj("corner.obj", "0"), ours(None), "prescribed",
-                     "corner_drive")]
+             sc.Bone("plate", ref("plate.obj"), sc.SourceObj("plate.obj", "0"), ours(None), "prescribed", "plate_drive")]
     drivers = [sc.Driver("head", sc.Hinge(list(HEAD_PIVOT), [0.0, 0.0, 1.0], "ours"), absent_means_rest=True),
-               sc.Driver("plate_drive", sc.Hinge(list(PLATE_PIVOT), [1.0, 0.0, 0.0], "ours")),
-               sc.Driver("corner_drive", None, sc.Blend("plate_drive", ours(CORNER_FACTOR), "head"))]
+               sc.Driver("plate_drive", sc.Hinge(list(PLATE_PIVOT), [1.0, 0.0, 0.0], "ours"))]
+    if corner:
+        bones.append(sc.Bone("corner", ref("corner.obj"), sc.SourceObj("corner.obj", "0"), ours(None), "prescribed",
+                             "corner_drive"))
+        drivers.append(sc.Driver("corner_drive", None, sc.Blend("plate_drive", ours(CORNER_FACTOR), "head")))
     if extra_bone:
         bones.append(sc.Bone("lid", ref("lid.obj"), sc.SourceObj("lid.obj", "0"), ours(None), "prescribed", "lid_drive"))
         drivers.append(sc.Driver("lid_drive", sc.Hinge(list(LID_PIVOT), [1.0, 0.0, 0.0], "ours")))
     atts = [dataclasses.replace(a, source=TISSUE) for a in s.attachments]
-    atts.append(sc.Attachment("tissue_on_corner", TISSUE, corner_target, "spring", ours(corner_stiff),
-                              [[int(v), 1.0] for v in corner_rows]))
+    if corner:
+        atts.append(sc.Attachment("tissue_on_corner", TISSUE, corner_target, "spring", ours(corner_stiff),
+                                  [[int(v), 1.0] for v in corner_rows]))
     w = skin_weights(len(display))
     skin = {"format": skinning.FORMAT, "units": "mm", "axes": "test", "convention": "column vectors, row by row",
             "mesh": TISSUE, "names": LM, "rest_world": [EYE] * 3, "bind_pre": [EYE] * 3, "geom": EYE,

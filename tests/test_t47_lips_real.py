@@ -179,16 +179,22 @@ def test_lips_chain_accepts_the_same_step_times_as_one_go(chain):
     assert times == whole
 
 
-def test_lips_e25_volume_ratio_out_of_band_publishes_with_the_warning(lab, chain):
-    """Acceptance 3 with E-25's case: a child of the settled root running the sealed motion to frame 37."""
+@pytest.fixture(scope="module")
+def e25(lab, chain):
+    """E-25's case: a child of the settled root running the sealed motion to frame 37."""
     s = chain["settle"]
     drivers, landmarks = rows_of(lab["trajectory"], lab["derived"], s, E25_FRAME)
     doc = ts.segment(s, E25_FRAME, fps=chain["fps"], drivers=drivers, landmarks=landmarks)
     root_id = chain["states"]["root"].name
     out = c.ok(ts.advance(chain["session"], root_id, ts.write_segment(chain["tmp"], "e25.json", doc), {},
                           timeout=7200))
+    return out, ts.state_dir(chain["session"], out["state_id"])
+
+
+def test_lips_e25_volume_ratio_out_of_band_publishes_with_the_warning(lab, chain, e25):
+    """Acceptance 3 with E-25's case: a child of the settled root running the sealed motion to frame 37."""
+    out, d = e25
     assert "volume_ratio_out_of_range" in out["warnings"], out
-    d = ts.state_dir(chain["session"], out["state_id"])
     assert (d / "results.json").is_file()
     report = json.loads((d / "checks.json").read_bytes())
     tissue = t.tissue_id(chain["revision"], chain["store"])
@@ -207,3 +213,64 @@ def test_lips_e25_volume_ratio_out_of_band_publishes_with_the_warning(lab, chain
     r = root["objects"][tissue]["checks"]["d"]["measurement"]
     assert r["out_of_bound_tets"] == 0 and r["inverted_tets"] == 0, r
     assert not [w for w in root["warnings"] if w["code"] == "volume_ratio_out_of_range"]
+
+
+def tissue_tets(model_feb: Path) -> tuple[dict[int, np.ndarray], list[tuple[int, int, int, int]]]:
+    """Rest node coordinates and the tet4 connectivity of the deformable domains, read from the root's solver input
+    with an XML parser: the mesh FEBio solved, read without the product's checks code."""
+    doc = ts.Input(model_feb)
+    rest = {int(n.get("id")): np.array([float(x) for x in n.text.split(",")]) for n in doc.root.find("Mesh/Nodes")}
+    mats = {m.get("name"): m.get("type") for m in doc.root.find("Material")}
+    domains = {d.get("name"): d.get("mat") for d in doc.root.find("MeshDomains")}
+    tets = []
+    for block in doc.root.find("Mesh").iter("Elements"):
+        if mats.get(domains.get(block.get("name"))) == "rigid body":
+            continue
+        assert block.get("type") == "tet4", block.get("type")
+        tets += [tuple(int(x) for x in e.text.split(",")) for e in block]
+    return rest, tets
+
+
+def signed_volumes(xyz: dict[int, np.ndarray], tets: np.ndarray) -> np.ndarray:
+    a, b, c_, d = (np.array([xyz[n] for n in tets[:, k]]) for k in range(4))
+    return np.einsum("ij,ij->i", b - a, np.cross(c_ - a, d - a)) / 6.0
+
+
+def test_lips_e25_out_of_band_counts_recounted_from_the_raw_positions(lab, chain, e25):
+    """E-25's two counts, recounted here from FEBio's own files (outside review, test-side item): over the whole
+    neutral-to-AA motion (frames 15..46 after the settle; the settle has none) 122 tet-frames lie outside the band
+    [0.5, 2.0] of check (d), and they are 7 distinct tets (E-25 "数量与 122 的含义"). The motion is the E-25 child
+    (to frame 37) and a grandchild that runs the sealed rows on to the motion's last frame. The recount uses only
+    the root's model.feb (rest nodes, tets) and positions.txt; each state's report must agree with it."""
+    traj = lab["trajectory"]
+    end = traj["frames"] - 1
+    if end != 46:
+        not_verified(f"the neutral-to-AA trajectory of E-25 (47 frames, 0..46), found {traj['frames']}")
+    _, child = e25
+    drivers, landmarks = rows_of(traj, lab["derived"], E25_FRAME, end)
+    doc = ts.segment(E25_FRAME, end, fps=chain["fps"], drivers=drivers, landmarks=landmarks)
+    out = c.ok(ts.advance(chain["session"], child.name, ts.write_segment(chain["tmp"], "e25_end.json", doc), {},
+                          timeout=7200))
+    grandchild = ts.state_dir(chain["session"], out["state_id"])
+    rest, tets = tissue_tets(chain["states"]["root"] / "model.feb")
+    assert len(tets) == 26721
+    tets = np.array(tets)
+    v0 = signed_volumes(rest, tets)
+    assert np.all(v0 > 0)
+    tissue = t.tissue_id(chain["revision"], chain["store"])
+    frames, unique, total = set(), set(), 0
+    for state in (child, grandchild):
+        mine = 0
+        for f, nodes in by_frame(state / "positions.txt", chain["fps"]).items():
+            frames.add(f)
+            ratio = signed_volumes(nodes, tets) / v0
+            bad = np.flatnonzero((ratio < 0.5) | (ratio > 2.0))
+            mine += len(bad)
+            unique.update(int(i) for i in bad)
+        report = json.loads((state / "checks.json").read_bytes())["objects"][tissue]["checks"]["d"]["measurement"]
+        print(f"[{CASE}] {state.name[:12]}: recount {mine} tet-frames out of band, report {report['out_of_bound_tets']}")
+        assert report["out_of_bound_tets"] == mine
+        total += mine
+    print(f"[{CASE}] frames {min(frames)}..{max(frames)}: {total} tet-frames, {len(unique)} tets out of band")
+    assert frames == set(range(chain["settle"] + 1, end + 1))
+    assert total == 122 and len(unique) == 7

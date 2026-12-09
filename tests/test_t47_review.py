@@ -1,0 +1,536 @@
+"""T-47 judge tests for the cross-family outside review (E:/audit/asrp_t47/tmp_sol/OUTSIDE_REVIEW.md) and the main
+session's rulings on it (GAP_RULINGS G-22 to G-30). Heavy tier as a whole file (stand-in sessions, a few seconds each).
+
+Written before the fix by someone who does not write it. Each test fails on 8d19e3a for the reviewer's reason. Sources
+of every expected value: docs/architecture/store-and-results-interface.md 2.9, 2.10, 3.1 ("刚体转动", the root rules,
+"未知通道"), 3.2 (state identity, progress file); sessions-and-results.md; the rulings; and hand arithmetic, never the
+code's output:
+- G-22: a row whose only difference from the identity is in its last row has the identity as its effective pose;
+- G-23: known axes and hand angles: a turn about x by atan2(s, c) for the six-decimal pair (c, s) = (-0.999998,
+  0.001745) (the nearest rotation of a scaled planar rotation keeps its angle), pi/2 and pi for the exact integer
+  matrices of a quarter and a half turn about x, and the page's step rule (|w_f - w_(f-1)| < pi) for 170 -> 190 degrees;
+- G-24: hand-built manifests (a stream removed, a stream's `base` changed, two rest descriptors swapped, a warning
+  added);
+- G-26: the token rule from string formatting: format(t, ".9g") and half a unit of its last digit;
+- G-30: -0.0 is 0.0.
+
+The solver is tests/t47_standin.py. It ignores a rigid BC's multiplier (FEBio would scale the curve), which does not
+matter here: the G-27 tests require the refusal before any solver starts.
+"""
+
+import dataclasses
+import json
+import math
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import c02_support as c
+import numpy as np
+import pytest
+import t46_scene as t46
+import t47_session as ts
+import test_t47_session as s2
+import test_t47_transactions as tx
+
+from asrp_core import session_records, trajectory
+from asrp_core.revision_store import RevisionError
+
+PI = math.pi
+CO, SI = -0.999998, 0.001745  # cos and sin of 179.9 degrees, rounded to six decimals (the review's pose)
+TURN = math.atan2(SI, CO)  # the angle of that pose: about 179.9000188 degrees
+GUARD = "retired reader requested by the test"
+
+
+class World:
+    pass
+
+
+def _world(tmp, *, corner=True) -> World:
+    w = World()
+    w.tmp = tmp
+    w.counter = 0
+    w.v1 = ts.make_v1(w.tmp / "v1", holds="hanging", corner=corner)
+    w.store = w.tmp / "store"
+    w.revision = ts.migrate(w.v1["folder"], w.store)
+    w.profile = ts.write_profile(w.tmp)
+    w.env = ts.standin(w.tmp / "standin")
+    w.sag_mm = ts.expected_sag_mm(w.v1)
+    w.sag = w.sag_mm * ts.K
+    w.ids = ts.objects(w.revision, w.store)
+    w.seg = {"root": ts.write_segment(w.tmp / "segments", "root.json", s2.root_doc())}
+    return w
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    return _world(tmp_path_factory.mktemp("t47rv"))
+
+
+@pytest.fixture(scope="module")
+def plain(tmp_path_factory):
+    """The same hanging cube without the derived `corner` (no blend: a blend cannot scale a half turn)."""
+    return _world(tmp_path_factory.mktemp("t47rvp"), corner=False)
+
+
+# --- helpers ------------------------------------------------------------------------------------------------------------
+
+
+def fresh(w, tag: str) -> tx.Session:
+    return tx.session(w, tag, chain=())
+
+
+def rooted(w, tag: str) -> tx.Session:
+    return tx.session(w, tag, chain=("root",))
+
+
+def go(w, s, parent: str, doc, tag: str, **spec):
+    """(process, segment file name, solver journal folder)."""
+    path = tx.seg(w, tag, doc)
+    proc, journal = tx.advance(w, s, parent, path, tag, **spec)
+    return proc, path.name, journal
+
+
+def moving_root(n: int = 4, **extra) -> dict:
+    """A `non_neutral` root that slides the plate along x (0.05 mm a frame): a real motion with exact rotations."""
+    return ts.segment(0, n, initialization={"kind": "non_neutral"},
+                      drivers={"plate_drive": [ts.translation(0.05 * i, 0.0, 0.0) for i in range(n + 1)]}, **extra)
+
+
+def about_pivot(r: np.ndarray, pivot=ts.PLATE_PIVOT) -> list[float]:
+    """The 16 numbers of p' = R (p - pivot) + pivot (row-major), the translation computed from the given R."""
+    p = np.asarray(pivot, dtype=float)
+    m = np.eye(4)
+    m[:3, :3] = r
+    m[:3, 3] = p - r @ p
+    return [float(x) for x in m.ravel()]
+
+
+def rx(co: float, si: float) -> np.ndarray:
+    return np.array([[1.0, 0.0, 0.0], [0.0, co, -si], [0.0, si, co]])
+
+
+def sent_input(s) -> ts.Input:
+    """The solver input of the newest attempt: the published state's, or the failed attempt's kept in work/."""
+    found = sorted(Path(s.path).rglob("model.feb"), key=lambda p: p.stat().st_mtime)
+    assert found, "no solver input was written"
+    return ts.Input(found[-1])
+
+
+def rotation_at(doc: ts.Input, body: str, frame: int) -> np.ndarray:
+    bcs = doc.rigid_bcs()
+    return np.array([ts.evaluate(doc.curves[bcs[("rb_" + body, dof)]], ts.frame_time(frame))
+                     for dof in ("Ru", "Rv", "Rw")])
+
+
+def hooked(code: str, *args, env: dict):
+    """The real CLI in a child process, with `code` run first (a test-side hook; nothing in src is changed)."""
+    program = "import sys\n" + code + "\nfrom asrp_core import cli\nsys.exit(cli.main(sys.argv[1:]))\n"
+    return subprocess.run([sys.executable, "-B", "-c", program, *map(str, args)], cwd=c.REPO, env=c.env(env),
+                          capture_output=True, text=True, encoding="utf-8", timeout=600)
+
+
+def refused(proc, code: str, at: str | None = None) -> dict:
+    err = c.error(proc)
+    assert err["code"] == code, err
+    if at is not None:
+        assert err["at"] == at, err
+    return err
+
+
+def rewrite(path: Path, change) -> bytes:
+    """Apply `change` to the JSON at `path`; returns the original bytes (to put back)."""
+    original = path.read_bytes()
+    doc = json.loads(original)
+    change(doc)
+    path.write_bytes(c.canonical(doc))
+    return original
+
+
+# --- G-22: one effective pose ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("label, index, value", [("last coefficient", 15, 1.0000005), ("last row x", 12, 5e-7)])
+def test_g22_a_non_neutral_root_whose_effective_pose_never_moves_is_refused(world, label, index, value):
+    """Review finding 1: a `non_neutral` root whose rows differ from the identity only in the last row (within the
+    matrix rule's rounding) does not move; 3.1: refused `invalid` at `<segment>#/initialization` before any solver."""
+    s = fresh(world, "g22a")
+    r = list(ts.EYE)
+    r[index] = value
+    proc, name, journal = go(world, s, "root", ts.segment(0, 6, drivers={"plate_drive": [ts.EYE] + [r] * 6},
+                                                           initialization={"kind": "non_neutral"}), f"g22a_{index}")
+    err = refused(proc, "invalid", f"{name}#/initialization")
+    assert "gravity" in err["message"], err
+    assert tx.names(s) == [] and tx.calls(journal) == []
+
+
+def test_g22_rows_that_differ_only_in_their_last_row_are_one_state(world):
+    """3.1: every admitted row becomes its effective pose once, and the identity hashes the effective input, so a
+    request whose rows 1..n carry a last row of 1e-7 rounding is the same state (reused, no solver)."""
+    s = fresh(world, "g22b")
+    exact = moving_root()
+    out, _ = tx.advance_ok(world, s, "root", tx.seg(world, "g22b_exact", exact), "g22b_exact")
+    rounded = json.loads(json.dumps(exact))
+    for row in rounded["drivers"]["plate_drive"][1:]:
+        row[12], row[15] = 3e-7, 1.0000004
+    proc, _, journal = go(world, s, "root", rounded, "g22b_rounded")
+    assert proc.returncode == 0, proc.stderr
+    again = json.loads(proc.stdout)
+    assert again["state_id"] == out["state_id"] and again["reused"] is True, again
+    assert tx.calls(journal) == []
+
+
+# --- G-23: the rotation FEBio receives ------------------------------------------------------------------------------------
+
+
+def test_g23_a_rounded_179_9_degree_turn_is_sent_as_179_9_degrees_about_its_axis(world):
+    """Review finding 2: the plate turns about x by the six-decimal rounded 179.9-degree pose. The rotation vector
+    FEBio receives is (atan2(s, c), 0, 0) at every frame after 0 (hand: about 179.9000188 degrees; 8d19e3a sends
+    156.95), and the state publishes: the hard-held tissue then follows the same turn the sealed pose describes."""
+    s = fresh(world, "g23a")
+    m = about_pivot(rx(CO, SI))
+    proc, _, _ = go(world, s, "root", ts.segment(0, 3, initialization={"kind": "non_neutral"},
+                                                  drivers={"plate_drive": [ts.EYE] + [m] * 3}), "g23a")
+    doc = sent_input(s)
+    for f in (1, 2, 3):
+        w = rotation_at(doc, "plate", f)
+        assert abs(w[0] - TURN) <= 1e-9 and abs(w[1]) <= 1e-9 and abs(w[2]) <= 1e-9, \
+            (f, np.degrees(w).tolist(), math.degrees(TURN))
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_g23_an_exact_half_turn_reached_in_two_quarter_steps_is_sent_as_pi_about_x(plain):
+    """3.1 "刚体转动": a half turn is reached in steps smaller than pi; the exact quarter and half turns about x
+    (integer matrices) are sent as (pi/2, 0, 0) and (pi, 0, 0), the half turn's sign taken from the frame before."""
+    s = fresh(plain, "g23b")
+    quarter = about_pivot(np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]))
+    half = about_pivot(np.diag([1.0, -1.0, -1.0]))
+    proc, _, _ = go(plain, s, "root", ts.segment(0, 3, initialization={"kind": "non_neutral"},
+                                                  drivers={"plate_drive": [ts.EYE, quarter, half, half]}), "g23b")
+    assert proc.returncode == 0, proc.stderr
+    doc = sent_input(s)
+    for f, angle in ((1, PI / 2), (2, PI), (3, PI)):
+        w = rotation_at(doc, "plate", f)
+        assert abs(w[0] - angle) <= 1e-9 and abs(w[1]) <= 1e-9 and abs(w[2]) <= 1e-9, (f, w.tolist())
+
+
+def test_g23_a_frame_step_across_the_half_turn_is_refused_at_its_row(plain):
+    """3.1 "刚体转动": 170 degrees about x, then 190 (whose principal rotation vector is 170 degrees about -x): the
+    step between the two vectors is 340 degrees, not below pi, so the row of frame 2 is refused before solving
+    (8d19e3a accepts it: both angles are below its 179.94-degree limit)."""
+    s = fresh(plain, "g23c")
+    a, b = math.radians(170.0), math.radians(190.0)
+    rows = [ts.EYE, about_pivot(rx(math.cos(a), math.sin(a))), about_pivot(rx(math.cos(b), math.sin(b)))]
+    proc, name, journal = go(plain, s, "root", ts.segment(0, 2, initialization={"kind": "non_neutral"},
+                                                          drivers={"plate_drive": rows}), "g23c")
+    refused(proc, "invalid", f"{name}#/drivers/plate_drive/2")
+    assert tx.names(s) == [] and tx.calls(journal) == []
+
+
+def test_g23_a_half_turn_in_one_frame_from_rest_is_refused_at_its_row(plain):
+    """3.1 "刚体转动": from rest straight to the half turn the two directions are equally near; the row is refused.
+    (Guard: 8d19e3a refuses this row too, for its old near-180 limit; this pins that the page's rule keeps it.)"""
+    s = fresh(plain, "g23d")
+    half = about_pivot(np.diag([1.0, -1.0, -1.0]))
+    proc, name, _ = go(plain, s, "root", ts.segment(0, 2, initialization={"kind": "non_neutral"},
+                                                     drivers={"plate_drive": [ts.EYE, half, half]}), "g23d")
+    refused(proc, "invalid", f"{name}#/drivers/plate_drive/1")
+
+
+def test_g23_the_candidate_cold_start_sends_the_rounded_turn_as_179_9_degrees(tmp_path):
+    """G-23: the candidate path shares the conversion. The T-46 cube's plate turns by the rounded 179.9-degree pose
+    about x from frame 1 on; the written model.feb carries (atan2(s, c), 0, 0) for the plate."""
+    v1 = t46.make_v1(tmp_path / "v1")
+    store = tmp_path / "store"
+    revision = t46.migrate(v1["folder"], store)["revision"]
+    build = tmp_path / "build"
+    t46.build(revision, store, build)
+    motion = t46.make_motion(tmp_path)
+    doc = trajectory.read(motion)
+    m = about_pivot(rx(CO, SI), (0.0, 0.0, 0.0))
+    doc = dataclasses.replace(doc, drivers={**doc.drivers, "plate_drive": [ts.EYE] + [m] * (t46.FRAMES - 1)})
+    trajectory.write(motion, doc)
+    proc = t46.candidate_run(build, motion, tmp_path / "runs", t46.standin(tmp_path), store=store)
+    feb = sorted((tmp_path / "runs").rglob("*.feb"))
+    assert feb, (proc.returncode, proc.stdout[-400:], proc.stderr[-400:])
+    sent = ts.Input(feb[0])
+    rb = [k for k in sent.rigid_bcs() if k[1] == "Ru" and "plate" in k[0]]
+    assert len(rb) == 1, sent.rigid_bcs()
+    curve = sent.curves[sent.rigid_bcs()[rb[0]]]
+    for f in range(1, t46.FRAMES):
+        got = ts.evaluate(curve, f / t46.FPS)
+        assert abs(got - TURN) <= 1e-9, (f, math.degrees(got), math.degrees(TURN))
+
+
+# --- G-24: complete integrity reads ---------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def kept(world, tmp_path_factory):
+    """One rooted session and an export of its root, for the manifest edits below (each test puts the bytes back)."""
+    s = rooted(world, "g24")
+    live = tx.sd(s, "root")
+    package = tmp_path_factory.mktemp("g24pkg") / "pkg"
+    c.ok(c.cli("results", "export-state", live, "--out", package))
+    return s, live, package
+
+
+def _tissue_final(m: dict, world) -> dict:
+    (row,) = [r for r in m["streams"] if r["available"] and r["layer"] == "final"
+              and r["object_id"] == world.ids[ts.TISSUE]]
+    return row
+
+
+def _same_size_bones(m: dict) -> tuple[dict, dict]:
+    return next((a, b) for a in m["surfaces"] for b in m["surfaces"]
+                if a["vertex_count"] == b["vertex_count"] and a["reference_sha256"] != b["reference_sha256"])
+
+
+def _readers(folder: Path, world, out: Path) -> list[tuple[str, subprocess.CompletedProcess]]:
+    m = json.loads((folder / "results.json").read_bytes())
+    tissue = world.ids[ts.TISSUE]
+    surface = next(r["surface_id"] for r in m["surfaces"] if r["object_id"] == tissue)
+    return [("inspect", c.cli("results", "inspect", folder)),
+            ("export-playback", c.cli("results", "export-playback", folder, "--object", tissue, "--surface", surface,
+                                      "--layer", "physics", "--out", out / "pb")),
+            ("export-state", c.cli("results", "export-state", folder, "--out", out / "again"))]
+
+
+def _drop_streams(m):
+    m["streams"] = []
+
+
+def _drop_final(m):
+    m["streams"] = [r for r in m["streams"] if r["layer"] != "final"]
+
+
+def _base_rest(m):
+    for r in m["streams"]:
+        if r["layer"] == "final" and r["available"]:
+            r["base"] = "rest"
+
+
+def _swap_rest(m):
+    a, b = _same_size_bones(m)
+    a["rest"], b["rest"] = b["rest"], a["rest"]
+
+
+def _add_warning(m):
+    m["status"]["warnings"] = [{"code": "volume_ratio_out_of_range", "count": 1, "object_id": "x", "element": 0,
+                                "frame": 1, "actual": 2.5, "expected": [0.5, 2.0], "worst": {}, "examples": []}]
+
+
+EDITS = {"every stream removed": _drop_streams, "the final streams removed": _drop_final,
+         "a final stream's base said rest": _base_rest, "two same-size rest descriptors swapped": _swap_rest,
+         "a warning checks.json does not have": _add_warning}
+
+
+@pytest.mark.parametrize("where", ["live", "package"])
+@pytest.mark.parametrize("label", list(EDITS))
+def test_g24_a_manifest_that_says_less_or_other_than_its_evidence_is_refused_by_every_reader(world, kept, tmp_path,
+                                                                                            where, label):
+    """Review finding 3, G-24: the full set of surfaces and streams the sealed build (live) or the carried evidence
+    (package) implies, `base` in the stream/header comparison, the package's rest file against the declared surface's
+    fingerprint, the warnings against checks.json. Inspect and both exports refuse the edited manifest."""
+    s, live, package = kept
+    folder = live if where == "live" else package
+    original = rewrite(folder / "results.json", EDITS[label])
+    try:
+        outcomes = _readers(folder, world, tmp_path)
+    finally:
+        (folder / "results.json").write_bytes(original)
+    accepted = [name for name, proc in outcomes if proc.returncode == 0]
+    assert accepted == [], (where, label, accepted)
+
+
+def test_g24_reuse_verifies_the_state_with_the_same_complete_reader(world, kept):
+    """G-24: `session advance` reusing a published state runs the same verifier: a live root whose manifest lost its
+    streams is not reused (2.9: a damaged state with the same identity is refused, never computed over)."""
+    s, live, _ = kept
+    before = tx.pointer(s)
+    original = rewrite(live / "results.json", _drop_streams)
+    try:
+        proc, _ = tx.advance(world, s, "root", world.seg["root"], "g24_reuse")
+    finally:
+        (live / "results.json").write_bytes(original)
+    assert proc.returncode != 0, proc.stdout
+    assert tx.pointer(s) == before
+
+
+# --- G-25: stored policy and formats before action -----------------------------------------------------------------------
+
+
+def test_g25_advance_refuses_a_session_pinned_to_a_policy_it_does_not_know(world):
+    """Review finding 4: 2.9 `unsupported` at `session.json#/policy`, before any solver, nothing published."""
+    s = fresh(world, "g25a")
+    rewrite(s.path / "session.json", lambda m: m.update(policy="asrp-session-checks/999"))
+    proc, _, journal = go(world, s, "root", moving_root(), "g25a")
+    refused(proc, "unsupported", "session.json#/policy")
+    assert tx.names(s) == [] and tx.calls(journal) == []
+
+
+@pytest.mark.parametrize("member, folder_of", [("state.json", "state"), ("build.json", "build")])
+def test_g25_clear_archive_checks_the_formats_before_it_removes_anything(world, member, folder_of):
+    """Review finding 4: clear-archive checks the session, build and state formats before it removes anything
+    (2.9 `clear-archive`); the cache stays."""
+    s = rooted(world, f"g25_{folder_of}")
+    state = tx.sd(s, "root")
+    folder = state if folder_of == "state" else s.path / "build"
+    fmt = json.loads((folder / member).read_bytes())["format"]
+    rewrite(folder / member, lambda m: m.update(format=re.sub(r"/\d+$", "/999", fmt)))
+    proc = tx.clear(s, "root")
+    err = c.error(proc)
+    assert err["code"] in ("unsupported_format", "digest_mismatch"), err
+    if member == "state.json":
+        assert err["code"] == "unsupported_format" and err["at"] == "state.json#/format", err
+    assert (state / "cache" / "state.dmp").is_file() and (state / "cache" / "state.xplt").is_file()
+
+
+# --- G-26: the printed-time rule ------------------------------------------------------------------------------------------
+
+
+def test_g26_the_expected_renderings_are_what_string_formatting_says():
+    """The hand side of the tokens below (no product code): 1/30 and 3000001/30 at 9 significant digits."""
+    assert format(1 / 30, ".9g") == "0.0333333333"
+    assert format(3000001 / 30, ".9g") == "100000.033"
+
+
+@pytest.mark.parametrize("token, ok", [
+    ("0.03334", False),        # 6.7e-6 from 1/30: inside 8d19e3a's tolerance, far outside half a unit (5e-11)
+    ("0.0333333334", False),   # 1e-10 from the rendering 0.0333333333: twice half a unit
+    ("0.03333333334", True),   # 4e-11 from the rendering: within half a unit of its last digit
+])
+def test_g26_a_record_time_is_accepted_only_at_its_printed_value(world, token, ok):
+    """Review finding 5, G-26, through the real advance: the stand-in writes `token` as the first record's time."""
+    s = fresh(world, "g26")
+    proc, _, _ = go(world, s, "root", moving_root(), f"g26_{token}", time_tokens={"1": token})
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+    else:
+        refused(proc, "invalid", "positions.txt#/records/0/time")
+        assert tx.names(s) == []
+
+
+@pytest.mark.parametrize("token, ok", [("100000.033", True), ("100000.0334", True), ("100000.034", False)])
+def test_g26_a_late_frame_is_judged_against_its_printed_value_too(tmp_path, token, ok):
+    """Frame 3,000,001 at 30 fps cannot be reached through a session (a root starts at 0 with dense rows), so the
+    record reader is called directly, as the review's probe did. The rendering is 100000.033 (half a unit: 0.0005):
+    100000.0334 is 0.0004 off, 100000.034 is 0.001 off. 8d19e3a refuses the exact rendering itself."""
+    p = tmp_path / "positions.txt"
+    p.write_text(f"*Step = 1\n*Time = {token}\n*Data = positions\n1,0,0,0\n", encoding="ascii")
+    if ok:
+        session_records._channel(p, range(3000001, 3000002), 30, [1], 3)
+    else:
+        with pytest.raises(RevisionError) as info:
+            session_records._channel(p, range(3000001, 3000002), 30, [1], 3)
+        assert info.value.details["code"] == "invalid"
+
+
+# --- G-27: the full rigid BC operation in the read-back check -------------------------------------------------------------
+
+
+PLATE_X = (r'(<rigid_bc name="[^"]*" type=")rigid_displacement(">\s*<rb>rb_plate</rb>\s*<dof>x</dof>\s*'
+           r'<value lc="\d+">)1\.0(</value>\s*</rigid_bc>)')
+MUTATIONS = {
+    "zero multiplier": (PLATE_X, r"\1rigid_displacement\g<2>0\3"),
+    "doubled multiplier": (PLATE_X, r"\1rigid_displacement\g<2>2.0\3"),
+    "rotation type on a translation dof": (PLATE_X, r"\1rigid_rotation\g<2>1.0\3"),
+    "the same BC twice": (PLATE_X, r"\g<0>\n    \g<0>"),
+}
+
+
+@pytest.mark.parametrize("label", list(MUTATIONS))
+def test_g27_a_written_input_whose_rigid_bc_operation_differs_is_refused_before_the_solver(world, label):
+    """Review finding 6, G-27: the solver input is read back before FEBio starts and compared per body and dof on
+    type, controller, multiplier and multiplicity (2.9 `invalid` at `model.feb`). The hook edits the plate's moving
+    x BC as the file is written; nothing else changes."""
+    pattern, replacement = MUTATIONS[label]
+    hook = ("import pathlib, re\n"
+            "_write = pathlib.Path.write_bytes\n"
+            "def write_bytes(self, data):\n"
+            "    if self.name == 'model.feb':\n"
+            f"        text, n = re.subn({pattern!r}, {replacement!r}, data.decode('ascii'))\n"
+            "        assert n == 1, n\n"
+            "        data = text.encode('ascii')\n"
+            "    return _write(self, data)\n"
+            "pathlib.Path.write_bytes = write_bytes\n")
+    s = fresh(world, "g27")
+    path = tx.seg(world, "g27", moving_root())
+    env, journal = tx.journal_env(world, "g27")
+    proc = hooked(hook, "session", "advance", s.path, "--parent", "root", "--segment", path, env=env)
+    refused(proc, "invalid", "model.feb")
+    assert tx.names(s) == [] and tx.calls(journal) == []
+
+
+# --- G-28: a portable state is recognised before kind dispatch ------------------------------------------------------------
+
+
+def test_g28_an_export_whose_kind_says_legacy_run_is_invalid_and_never_imports_the_retired_reader(world, kept):
+    """Review finding 7: a session-state package is recognised by its evidence; `subject.kind` = legacy_run there is
+    `invalid` and asrp_core.legacy_results is never imported (a meta-path guard in the child process)."""
+    _, _, package = kept
+    hook = ("class Guard:\n"
+            "    def find_spec(self, fullname, *args):\n"
+            "        if fullname == 'asrp_core.legacy_results':\n"
+            f"            raise RuntimeError({GUARD!r})\n"
+            "sys.meta_path.insert(0, Guard())\n")
+    original = rewrite(package / "results.json", lambda m: m["subject"].update(kind="legacy_run"))
+    try:
+        proc = hooked(hook, "results", "inspect", package, env={})
+    finally:
+        (package / "results.json").write_bytes(original)
+    assert GUARD not in proc.stderr, proc.stderr[-600:]
+    refused(proc, "invalid")
+
+
+# --- G-29: stale progress -------------------------------------------------------------------------------------------------
+
+
+def test_g29_recovering_a_state_published_by_a_killed_writer_clears_its_progress_file(world):
+    """Review finding 8: the end state of a writer killed between the two publication steps is the published state,
+    the old pointer and the dead writer's work/active.json (phase publishing). The same request reuses the state,
+    moves the pointer, and removes the progress file under the lock (3.2 "进度文件")."""
+    s = rooted(world, "g29")
+    old = tx.pointer(s)
+    doc = ts.segment(s2.ROOT_END, s2.ROOT_END + 3)
+    out, _ = tx.advance_ok(world, s, s.states["root"], tx.seg(world, "g29_child", doc), "g29_child")
+    (s.path / "current.json").write_bytes(old)
+    active = s.path / "work" / "active.json"
+    active.parent.mkdir(exist_ok=True)
+    active.write_bytes(c.canonical({"attempt_id": "00000000-0000-4000-8000-000000000000", "phase": "publishing",
+                                    "last_frame": s2.ROOT_END + 3, "end_frame": s2.ROOT_END + 3}))
+    proc, _, journal = go(world, s, s.states["root"], doc, "g29_again")
+    assert proc.returncode == 0, proc.stderr
+    again = json.loads(proc.stdout)
+    assert again["reused"] is True and again["state_id"] == out["state_id"] and tx.calls(journal) == []
+    assert json.loads(tx.pointer(s))["state_id"] == out["state_id"]
+    assert not active.exists(), active.read_text(encoding="utf-8")
+
+
+# --- G-30: signed zero ----------------------------------------------------------------------------------------------------
+
+
+def _lm_b_written_as_minus_zero(doc):
+    doc["landmarks"]["lm_b"] = [[-0.0, 0.0, -0.0]] * (s2.ROOT_END + 1)
+
+
+def _lm_a_zeros_as_minus_zero(doc):
+    doc["landmarks"]["lm_a"] = [[-0.0 if v == 0 else v for v in row] for row in doc["landmarks"]["lm_a"]]
+
+
+@pytest.mark.parametrize("label, change", [("an omitted channel written as -0.0", _lm_b_written_as_minus_zero),
+                                           ("given zeros written as -0.0", _lm_a_zeros_as_minus_zero)])
+def test_g30_minus_zero_is_zero_in_the_state_identity(world, label, change):
+    """Review finding 9, 3.2: -0.0 is 0.0 before hashing and sampling, so the root again with -0.0 where it had 0.0
+    (or nothing) is the same state, reused without the solver."""
+    s = rooted(world, "g30")
+    doc = s2.root_doc()
+    change(doc)
+    raw = json.dumps(doc).encode("utf-8")
+    assert b"-0.0" in raw
+    proc, _, journal = go(world, s, "root", raw, "g30")
+    assert proc.returncode == 0, proc.stderr
+    again = json.loads(proc.stdout)
+    assert again["state_id"] == s.states["root"] and again["reused"] is True, (label, again)
+    assert tx.calls(journal) == []
