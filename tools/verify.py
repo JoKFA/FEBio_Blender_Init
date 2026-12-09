@@ -15,7 +15,9 @@
   or the playback bridge, the Blender smoke: Blender's own validation of the add-on manifest, the add-on round trip
   and the FEBio -> Blender playback check. The Blender scripts load the add-on from source, which skips packaging,
   so only the manifest step would notice an add-on that cannot be built.
-- release: fast with every heavy test (ASRP_HEAVY=1, ASRP_SLOW=1), `asrp doctor`, and the Blender smoke.
+- release: fast with every heavy test (ASRP_HEAVY=1, ASRP_SLOW=1), `asrp doctor`, and the Blender smoke. The tests
+  run in two rounds of parallel pytest processes, split by file: the files in tests/tiers.py RESOURCE_HEAVY (real
+  solves, Blender) two at a time, then every other file three at a time, balanced by tests/tiers.py SECONDS.
 - panel: the checks of the prototype panel (tests/tiers.py: PANEL, PANEL_SCRIPTS). No other level runs them while
   the foundation is being built; run it by hand when the prototype panel itself is changed.
 
@@ -28,6 +30,7 @@ than its limit says so at the end; that is a reason to move a test, not a failur
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -54,13 +57,68 @@ PANEL_SCRIPTS = tiers.PANEL_SCRIPTS
 BRIDGE = tiers.BRIDGE
 CORE = "src/asrp_core/"  # a change here that no heavy test guards brings in every heavy test
 PYTEST = [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]  # -rs: say why a test was skipped
+# The release level's test processes (docs/08, section 5): few for the files that start real solves or Blender, which
+# will need more memory once whole-face solves arrive; more for the rest, which mostly wait on short subprocesses.
+HEAVY_PROCESSES = 2
+REST_PROCESSES = 3
 
 
-def step(name: str, cmd: list[str], extra_env: dict | None = None) -> None:
+def step(name: str, cmd: list, extra_env: dict | None = None) -> None:
+    """Run one command, or several at once when `cmd` is a list of commands (a release round)."""
     print(f"\n=== {name}", flush=True)
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(extra_env or {})}
+    if cmd and isinstance(cmd[0], list):
+        failed = run_together(cmd, {**env, "PYTHONIOENCODING": "utf-8"})
+        if failed:
+            sys.exit(f"verify FAILED at: {name} (process {', '.join(map(str, failed))} of {len(cmd)})")
+        return
     if subprocess.run(cmd, cwd=REPO, env=env).returncode != 0:
         sys.exit(f"verify FAILED at: {name}")
+
+
+def run_together(cmds: list[list[str]], env: dict) -> list[int]:
+    """Start every command, wait for all, then print each one's output in order. Returns the numbers (from 1) of
+    the commands that failed. Output goes to temporary files outside the repo, so no pipe can fill up."""
+    with tempfile.TemporaryDirectory(prefix="asrp_verify_") as tmp:
+        logs = [open(Path(tmp) / f"{n}.log", "wb") for n in range(len(cmds))]
+        procs = []
+        try:
+            for cmd, log in zip(cmds, logs, strict=True):
+                procs.append(subprocess.Popen(cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT))
+            codes = [proc.wait() for proc in procs]
+        finally:
+            for proc in procs:
+                if proc.poll() is None:  # interrupted: stop what is still running
+                    proc.kill()
+            for log in logs:
+                log.close()
+        for n, (cmd, code) in enumerate(zip(cmds, codes, strict=True), start=1):
+            files = [part for part in cmd if part.startswith("tests/")]
+            print(f"\n--- process {n} of {len(cmds)}, exit {code}: {' '.join(files)}", flush=True)
+            print((Path(tmp) / f"{n - 1}.log").read_bytes().decode("utf-8", errors="replace"), flush=True)
+    return [n for n, code in enumerate(codes, start=1) if code != 0]
+
+
+def release_shards(files: list[str], seconds: dict[str, float], processes: int) -> list[list[str]]:
+    """Longest file first onto the least loaded process (the first of equals), each list sorted; no empty list."""
+    loads = [[0.0, []] for _ in range(processes)]
+    for file in sorted(files, key=lambda f: (-seconds.get(f, 1), f)):
+        least = min(loads, key=lambda load: load[0])
+        least[0] += seconds.get(file, 1)
+        least[1].append(file)
+    return [sorted(load[1]) for load in loads if load[1]]
+
+
+def release_rounds() -> list[tuple[str, list[list[str]]]]:
+    """The release level's test files in two rounds: the resource-heavy ones two at a time, then the rest three at a
+    time. Every file pytest collects from tests/, except the panel's, runs in exactly one process."""
+    files = sorted({p.relative_to(REPO).as_posix() for p in (REPO / "tests").glob("test_*.py")} - set(PANEL))
+    heavy = [f for f in files if f in tiers.RESOURCE_HEAVY]
+    rest = [f for f in files if f not in tiers.RESOURCE_HEAVY]
+    return [(f"tests, real solves and Blender ({HEAVY_PROCESSES} at a time)",
+             [PYTEST + shard for shard in release_shards(heavy, tiers.SECONDS, HEAVY_PROCESSES)]),
+            (f"tests, the rest ({REST_PROCESSES} at a time)",
+             [PYTEST + shard for shard in release_shards(rest, tiers.SECONDS, REST_PROCESSES)])]
 
 
 def git(*args: str) -> subprocess.CompletedProcess[str]:
@@ -174,8 +232,8 @@ def plan(level: str, files: list[str] | None, blender: str = "blender") -> list[
         return (steps + [("panel tests", PYTEST + list(PANEL), None)]
                 + [blender_script(blender, script) for script in PANEL_SCRIPTS])
     if level == "release":
-        return (steps + [("tests", PYTEST, {"ASRP_SLOW": "1", "ASRP_HEAVY": "1"}),
-                         ("asrp doctor", [sys.executable, "-m", "asrp_core.cli", "doctor"], None)]
+        rounds = [(name, cmds, {"ASRP_SLOW": "1", "ASRP_HEAVY": "1"}) for name, cmds in release_rounds()]
+        return (steps + rounds + [("asrp doctor", [sys.executable, "-m", "asrp_core.cli", "doctor"], None)]
                 + bridge_steps(blender))
     steps.append(("tests", PYTEST, None))
     if level == "merge":

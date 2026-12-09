@@ -156,6 +156,39 @@ HEAVY = {
     "tests/test_t47_examples.py::test_export_state_accepts_a_relative_out_folder": T47_SLOW,  # 3 s, stand-in session
 }
 
+# The release level runs these two at a time and every other file three at a time (docs/08, section 5): they start
+# a real lip or whole-face solve, read the whole-face capture, or start Blender, and the coming whole-face solves
+# will need more memory. A new test file that does any of this goes here.
+RESOURCE_HEAVY = (
+    "tests/test_t46_real.py",                # real lips at 1 and default threads, Blender, dy01
+    "tests/test_baseline.py",                # the three sealed lip baselines rerun (C01)
+    "tests/test_c02_attach.py",              # four headless Blender sessions
+    "tests/test_ziva_comparison_report.py",  # two real lip runs at 4 threads
+    "tests/test_prototype.py",               # two fine-mesh lip runs at default threads, Blender
+    "tests/test_t45_real.py",                # the whole-face capture
+    "tests/test_tetmesh.py",                 # the saved lip mesh settling in FEBio
+    "tests/test_render_prototype.py",        # Blender
+)
+
+# Seconds each file took in a release run on the development machine (main c79f99a, 2026-12-08, one process).
+# Only used to balance the release processes; a file missing here counts as one second.
+SECONDS = {
+    "tests/test_t46_real.py": 319, "tests/test_baseline.py": 95, "tests/test_c02_attach.py": 83,
+    "tests/test_ziva_comparison_report.py": 67, "tests/test_t46_contract.py": 63, "tests/test_lab_facts.py": 63,
+    "tests/test_prototype.py": 61, "tests/test_t45_real.py": 39, "tests/test_tetmesh.py": 38,
+    "tests/test_generate.py": 33, "tests/test_c02_scene_edit.py": 28, "tests/test_c02_scene_view.py": 24,
+    "tests/test_compare_command.py": 23, "tests/test_c02_run_revision.py": 22, "tests/test_c02_job_mailbox.py": 22,
+    "tests/test_c02_export_playback.py": 19, "tests/test_run.py": 19, "tests/test_t42_compare.py": 19,
+    "tests/test_asset.py": 18, "tests/test_t45_refusals.py": 17, "tests/test_t45_import.py": 17,
+    "tests/test_simulate.py": 15, "tests/test_t42_convert_motion.py": 15, "tests/test_c02_archived_run.py": 12,
+    "tests/test_c02_import.py": 11, "tests/test_c02_bundle.py": 10, "tests/test_t44_formats.py": 8,
+    "tests/test_t46_milestone.py": 8, "tests/test_t45_identity.py": 8, "tests/test_s3_attachment.py": 7,
+    "tests/test_t46_without_v1.py": 7, "tests/test_tetmesh_lattice.py": 7, "tests/test_lab_motion.py": 6,
+    "tests/test_t46_build_objects.py": 6, "tests/test_skinning.py": 4, "tests/test_final_shape.py": 3,
+    "tests/test_smooth_motion.py": 3, "tests/test_render_prototype.py": 3, "tests/test_lip_attachments.py": 3,
+    "tests/test_febio.py": 2,
+}
+
 # Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and
 # through `tools/verify.py --level panel`, and in no other level.
 PANEL = (
