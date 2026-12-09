@@ -439,14 +439,90 @@ def test_merge_with_unknown_changes_runs_selected_heavy_before_smoke(example_tie
     assert_no_panel(steps)
 
 
-def test_release_plan_runs_all_heavy_and_doctor_before_smoke(example_tiers):
+def shard_paths(cmd):
+    """The test files one pytest command of the release level names; selection flags are not allowed."""
+    pytest_at = next(index for index, part in enumerate(cmd) if Path(part).stem == "pytest")
+    args = iter(cmd[pytest_at + 1:])
+    paths = []
+    for part in args:
+        assert part.split("=", 1)[0] not in {"-k", "-m", "--deselect", "--ignore", "--ignore-glob"}, cmd
+        if part in {"-p", "-o", "-c", "--override-ini", "--rootdir", "--maxfail", "--tb", "-r"}:
+            next(args)
+        elif not part.startswith("-"):
+            paths.append(repo_argument(part))
+    return paths
+
+
+def collected_test_files():
+    """Independent of verify.py: the files pytest collects from tests/ by its default pattern, minus the panel."""
+    return {p.relative_to(REPO).as_posix() for p in (REPO / "tests").glob("test_*.py")} - {PANEL_TICKET, PANEL_OTHER}
+
+
+def test_release_plan_runs_heavy_files_two_wide_then_the_rest_three_wide_then_doctor_and_smoke(example_tiers):
     steps = verify.plan("release", [], blender=BLENDER)
     assert_checks(steps)
-    assert_pytest(steps[2], None, {"ASRP_SLOW": "1", "ASRP_HEAVY": "1"})
-    _, doctor, _ = steps[3]
+    env = {"ASRP_SLOW": "1", "ASRP_HEAVY": "1"}
+    (_, heavy, heavy_env), (_, rest, rest_env) = steps[2:4]
+    assert heavy_env == env and rest_env == env
+    assert len(heavy) == 2 and len(rest) == 3
+    assert all(shard_paths(cmd) for cmd in heavy + rest), "an empty command would run the whole suite"
+    named_heavy = [path for cmd in heavy for path in shard_paths(cmd)]
+    named_rest = [path for cmd in rest for path in shard_paths(cmd)]
+    named = named_heavy + named_rest
+    assert len(named) == len(set(named)), "a file runs twice"
+    assert set(named) == collected_test_files() and len(named) > 50
+    assert set(named_heavy) == set(verify.tiers.RESOURCE_HEAVY) - {PANEL_TICKET, PANEL_OTHER}
+    _, doctor, _ = steps[4]
     assert "doctor" in doctor and any(Path(part).stem == "asrp" or part == "asrp_core.cli" for part in doctor)
-    assert_smoke_steps(steps[4:], BLENDER)
+    assert_smoke_steps(steps[5:], BLENDER)
     assert_no_panel(steps)
+
+
+def test_the_files_that_start_real_lip_solves_or_blender_are_registered_as_resource_heavy():
+    heavy = set(verify.tiers.RESOURCE_HEAVY)
+    assert all((REPO / path).is_file() for path in heavy), heavy
+    assert {"tests/test_t46_real.py", "tests/test_baseline.py", "tests/test_prototype.py",
+            "tests/test_c02_attach.py", "tests/test_ziva_comparison_report.py"} <= heavy
+    assert heavy.isdisjoint(verify.tiers.PANEL)
+
+
+def test_release_shards_put_the_longest_first_on_the_least_loaded_process():
+    files = ["a", "b", "c", "d", "e", "f"]
+    seconds = {"a": 100, "b": 60, "c": 50, "d": 40, "e": 30}  # f is not listed: one second
+    # a 100 | b 60 | c 50; d joins c (90), e joins b (90); f goes to the first of the two at 90
+    assert verify.release_shards(files, seconds, 3) == [["a"], ["b", "e", "f"], ["c", "d"]]
+    assert verify.release_shards(["a", "b"], seconds, 3) == [["a"], ["b"]]  # never an empty command
+    assert verify.release_shards([], seconds, 2) == []
+
+
+class FakeProcess:
+    codes: list[int] = []
+
+    def __init__(self, cmd, stdout=None, **kwargs):
+        self.code = FakeProcess.codes.pop(0)
+        stdout.write(f"output of {cmd[-1]}\n".encode())
+
+    def wait(self):
+        return self.code
+
+    def poll(self):
+        return self.code
+
+    def kill(self):
+        pass
+
+
+def test_a_failing_process_fails_its_step_by_number_after_every_output_is_shown(monkeypatch, capsys):
+    monkeypatch.setattr(verify.subprocess, "Popen", FakeProcess)
+    cmds = [["pytest", f"tests/test_{n}.py"] for n in "abc"]
+    FakeProcess.codes = [0, 1, 0]
+    with pytest.raises(SystemExit) as failure:
+        verify.step("tests, the rest", cmds)
+    assert "tests, the rest" in str(failure.value) and "process 2 of 3" in str(failure.value)
+    out = capsys.readouterr().out
+    assert all(f"output of tests/test_{n}.py" in out for n in "abc")
+    FakeProcess.codes = [0, 0, 0]
+    verify.step("tests, the rest", cmds)  # every process passed: no exit
 
 
 def test_panel_plan_runs_its_test_files_and_every_panel_script(example_tiers):
