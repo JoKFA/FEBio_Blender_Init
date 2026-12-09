@@ -147,7 +147,7 @@ asrp build REVISION --store STORE --profile legacy-v1 --out BUILD [--expect-stor
 #### `asrp run BUILD MOTION --candidate-build`
 
 ~~~text
-asrp run BUILD MOTION --candidate-build --store STORE [--expect-store-id UUID] --runs-dir RUNS --threads 1 --keep-xplt
+asrp run BUILD MOTION --candidate-build --store STORE [--expect-store-id UUID] [--settings FILE] --runs-dir RUNS --threads 1 --keep-xplt
 ~~~
 
 `BUILD` 取建造输出目录，`MOTION` 为 `asrp-trajectory/1`，`STORE` 是建造所用的场景库。候选运行校验建造身份、成员和运动，然后在运行目录保存建造副本和原运动。FEBio 的工作目录和程序路径须为 ASCII。`--feb`、`--job` 与此模式互斥。可指定 `--threads 1` 做单线程对照，默认请求 4 线程并按 CPU 数截顶。
@@ -159,16 +159,28 @@ asrp run BUILD MOTION --candidate-build --store STORE [--expect-store-id UUID] -
 | 键 | 取值 | 来源记为 |
 |---|---|---|
 | `analysis` | 场景 `solver.analysis` 声明了就用场景的（只接受 `dynamic`），否则 `dynamic` | `scene` 或 `default` |
-| `substeps_per_frame` | 场景 `solver.substeps_per_frame`，场景必须声明，没有默认值 | `scene` |
-| `numerical_damping_rhoi` | 场景声明了就用场景的，否则 `0.0` | `scene` 或 `default` |
+| `substeps_per_frame` | `--settings` 文件给了就用它，否则用版本的 `session_defaults.substeps_per_frame`；两处都没有就拒绝，没有默认值 | `settings` 或 `scene` |
+| `numerical_damping_rhoi` | `--settings` 文件、版本的 `session_defaults`、`0.0`，按这个先后取第一个有的 | `settings`、`scene` 或 `default` |
 | `max_retries` | `8`（一步不收敛后最多重试几次） | `default` |
 | `opt_iter` | `10`（自适应步长的目标迭代数，不是硬上限） | `default` |
 | `dtmin_fraction` | `1/256`（最小步长占子步步长的比例） | `default` |
 | `qn_method` | `BFGS` | `default` |
 
-`solver_settings` 有三部分：`values`（上表）、`sources`（每个值的来源；来自场景的带场景字段指针）、`environment`（FEBio 程序名和 SHA-256、请求线程数、实际线程数、线程环境变量）。
+`solver_settings` 有三部分：`values`（上表）、`sources`（每个值的来源：`{"from":"settings","pointer":"settings.json#/<键>"}`、`{"from":"scene","pointer":"scene.json#/session_defaults/<键>"}` 或 `{"from":"default"}`）、`environment`（FEBio 程序名和 SHA-256、请求线程数、实际线程数、线程环境变量）。
 
-**段设置**写在同一份记录的 `segment_settings`：`interpolation`（`linear` 或 `smooth`）和 `smooth_samples_per_substep`（`4`）。候选运行没有段文件，取场景的 `solver.motion_between_frames`，没声明就是 `linear`；会话只认段文件里写的插值方式。
+**段设置**写在同一份记录的 `segment_settings`：`interpolation`（`linear` 或 `smooth`）和 `smooth_samples_per_substep`（`4`）。候选运行没有段文件，按 `--settings` 的 `motion_between_frames`、版本的 `session_defaults.motion_between_frames`、`linear` 的先后取；会话只认段文件里写的插值方式。
+
+**这三项不在场景里。** `scene.json#/solver` 只收 `analysis`、`fps`、`damping`、`gravity_mm_per_s2`。导入和迁移在来源里读到子步数、`rhoi` 或帧间插值时，原样写进 `scene.json#/session_defaults`（每项是带 `value` 和 `source` 的参数，和其他参数同一形状），只作为会话的默认值；`scene edit` 改这一块报 `invalid`。所以换子步数不出新场景版本、不重新建造：建会话（或候选运行）时用 `--settings` 给。
+
+`--settings FILE` 的格式是 `asrp-session-settings/1`，两个键都可以省：
+
+```json
+{"format":"asrp-session-settings/1","substeps_per_frame":4,"numerical_damping_rhoi":0.25}
+```
+
+候选运行的文件还可以写 `motion_between_frames`（`linear` 或 `smooth`）；交给 `session create` 的文件写了它报 `invalid`，因为会话的插值由每段的段文件定。取值范围和场景里原来一样：子步数是正整数，`rhoi` 在 `[0, 1]` 或等于 `-2`。用到的文件原样复制成 `settings.json`，放进运行目录或会话目录，来源指针指向这份副本。
+
+`session_defaults` 之外，旧版本的 `solver` 下仍带这三项的，建造、候选运行和 `session create` 都拒绝（`invalid`，位置 `scene.json#/solver/<键>`），要重新导入或迁移；首次交付前不做兼容（[ADR-62](../decisions/ADR-62.md)）。
 
 候选运行开始前的拒绝（此时还没有运行目录，求解器没有启动，库没有被写）：
 - `usage`：缺 `--store`（退出 `2`）。
@@ -176,7 +188,8 @@ asrp run BUILD MOTION --candidate-build --store STORE [--expect-store-id UUID] -
 - `store_mismatch`：库标识与建造记录不符，或与 `--expect-store-id` 不符。
 - `digest_mismatch`：库里那个版本的清单字节与版本号不符，或建造成员与记录摘要不符。
 - `unsupported_format`：`BUILD` 是旧的 `asrp-build/1`（位置 `build.json#/format`）。
-- `invalid`：`--runs-dir` 在库内或就是库目录（位置 `--runs-dir`），运动帧率与建造的 `fps` 不符（位置 `<motion>#/fps`），或场景没有声明 `substeps_per_frame`（位置 `scene.json#/solver/substeps_per_frame`）。建造不检查会话求解设置，这一条由候选运行和 `session create` 在解析时拒绝。
+- `invalid`：`--runs-dir` 在库内或就是库目录（位置 `--runs-dir`），运动帧率与建造的 `fps` 不符（位置 `<motion>#/fps`），或 `--settings` 和版本的 `session_defaults` 都没有 `substeps_per_frame`（位置 `--settings`）。建造不检查会话求解设置，这一条由候选运行和 `session create` 在解析时拒绝。
+- `--settings` 文件：缺失报 `missing`，`format` 不是 `asrp-session-settings/1` 报 `unsupported_format`（位置 `<文件>#/format`），非规范 JSON、未知键或取值越界报 `invalid`（位置 `<文件>#/<键>`）。
 
 执行和合理性检查通过后原子发布 `results.json`。若唯一异常是有限正体积的比值超出 `[0.5, 2.0]`，发布清单并记录 `volume_ratio_out_of_range`。倒置、文本记录缺损、超时或取消会留下诊断和 `results-required.json`。候选清单引用原序 float64 数组和实际驱动样本（`samples.json`：平移曲线是 FEBio 坐标，单位记 `febio_length`，等于几何毫米乘顶层 `physics_length_scale`；转动为 `rad`）。可以用 `results inspect` 验证，用 `export-playback` 导出可用的 `physics` 或 `final`。无 landmark 位移输入时，带绑定的组织缺少 `final` 层。骨表面公开 `physics` 和刚体变换。
 
@@ -302,10 +315,10 @@ v2 已知限制（调用方可见）：
 #### `asrp session create`
 
 ```console
-asrp session create REVISION --store STORE --profile PROFILE --out SESSION [--expect-store-id UUID] [--threads N] [--comparison]
+asrp session create REVISION --store STORE --profile PROFILE --out SESSION [--expect-store-id UUID] [--threads N] [--settings FILE] [--comparison]
 ```
 
-从 `STORE` 中指定的 `asrp-scene/2` 版本只读建造一次，把唯一一份 `build/`（`asrp-build/2` 与静止参考面）和锁定的会话求解设置写入 `SESSION`，并初始化 `SESSION/current.json`（`state_id` 为 `null`）。会话求解设置由 2.4 的同一个函数解析：`values`、`sources`、`environment` 三部分，写进 `SESSION/session.json#/solver_settings`。锁定的环境是 FEBio 程序名与 SHA-256、请求线程数、实际线程数和传给子进程的线程环境变量；命令行固定项（如 `-noconfig`）不属于锁定环境，按次记在尝试记录的 `febio_args` 里。`SESSION` 须在 `STORE` 之外、尚未存在，且求解工作子目录的全路径为纯 ASCII。`PROFILE` 为 `legacy-v1` 或配置 JSON 文件；`--threads` 为正整数，默认 `4` 并按本机 CPU 数截顶。创建成功后，推进、清档、核验与导出都不再需要 `STORE`。
+从 `STORE` 中指定的 `asrp-scene/2` 版本只读建造一次，把唯一一份 `build/`（`asrp-build/2` 与静止参考面）和锁定的会话求解设置写入 `SESSION`，并初始化 `SESSION/current.json`（`state_id` 为 `null`）。会话求解设置由 2.4 的同一个函数解析（`--settings` 的规则也见 2.4）：`values`、`sources`、`environment` 三部分，写进 `SESSION/session.json#/solver_settings`。锁定的环境是 FEBio 程序名与 SHA-256、请求线程数、实际线程数和传给子进程的线程环境变量；命令行固定项（如 `-noconfig`）不属于锁定环境，按次记在尝试记录的 `febio_args` 里。`SESSION` 须在 `STORE` 之外、尚未存在，且求解工作子目录的全路径为纯 ASCII。`PROFILE` 为 `legacy-v1` 或配置 JSON 文件；`--threads` 为正整数，默认 `4` 并按本机 CPU 数截顶。创建成功后，推进、清档、核验与导出都不再需要 `STORE`。
 
 ```console
 .venv/Scripts/python.exe -m asrp_core.cli session create
@@ -329,7 +342,7 @@ asrp session create REVISION --store STORE --profile PROFILE --out SESSION [--ex
 - `digest_mismatch`：场景版本或被引用的 blob 摘要不符。
 - `conflict`：`--out` 已存在。并发创建同一目录只有一个成功，其余报 `conflict`。
 - `unsupported`：建造配置选中的几何、拓扑或材料不受当前建造支持。
-- `invalid`：`REVISION` 不是 64 位小写十六进制、`--threads` 不是正整数、`--out` 在库内或路径含非 ASCII、`--profile` 字段非法、场景没有声明 `solver.substeps_per_frame`（位置 `scene.json#/solver/substeps_per_frame`），或其他必填声明、绑定非法，或清单仍含旧键 `display_binding`。
+- `invalid`：`REVISION` 不是 64 位小写十六进制、`--threads` 不是正整数、`--out` 在库内或路径含非 ASCII、`--profile` 字段非法、`--settings` 和版本的 `session_defaults` 都没有 `substeps_per_frame`（位置 `--settings`），`--settings` 文件写了 `motion_between_frames` （位置 `<文件>#/motion_between_frames`）或按 2.4 非法，版本的 `solver` 下仍带这三项（位置 `scene.json#/solver/<键>`），或其他必填声明、绑定非法，或清单仍含旧键 `display_binding`。
 - `io`：读写或安装会话目录发生文件系统错误。
 
 #### `asrp session advance`
