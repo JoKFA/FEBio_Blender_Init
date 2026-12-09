@@ -495,7 +495,9 @@ def _same_binding_on_a_reference_surface(store, m, lips):
 BUILD_REFUSALS = {
     # label: (what to change in the four-binding manifest, code, pointer or None, its legal neighbour or None for
     # the four-binding scene itself) -- scene-and-data.md section 1, G-20 (5)
-    "duplicate_channel_names": (_duplicate_channel, "invalid", None, None),
+    # eye_lid is first named by binding 1 (eye_l); binding 2 (brow) names it again, so the refusal points into the scene
+    # at binding 2, before any build.json exists (mutation survivor 11a: only the build.json read-back guard left)
+    "duplicate_channel_names": (_duplicate_channel, "invalid", "scene.json#/display_bindings/2", None),
     "rest_base_on_the_solved_tissue": (_rest_on_solved_tissue, "unsupported", "scene.json#/display_bindings/0", None),
     "binding_on_a_rigid_surface": (_binding_on_rigid, "unsupported", "scene.json#/display_bindings/4",
                                    _same_binding_on_a_reference_surface),
@@ -577,3 +579,136 @@ def test_each_refusal_variant_has_exactly_the_combination_it_is_named_for(scene4
     near = bindings(_variant(scene4, _same_binding_on_a_reference_surface))
     assert rigid[:4] == near[:4] == four and rigid[4] == ("bone", "physics", ("skull_pull",))
     assert near[4] == ("reference_only", "physics", ("skull_pull",)) and not duplicates(rigid + near[4:4])
+
+
+# --- mutation survivors of slice 4 (2, 11b, 16) ------------------------------------------------------------------------
+
+
+def test_a_binding_without_base_is_refused_by_build_and_session_create_at_its_base(world, scene4, tmp_path):
+    """scene-and-data.md section 1: every `display_bindings` entry declares `base` explicitly ("绝不按对象是否碰巧参与
+    求解来猜"). The tissue's entry without `base` (the one entry where a guessed "physics" would even be legal) is
+    refused, `invalid` at `scene.json#/display_bindings/0/base`, by build and by session create, and nothing is
+    written. The four-binding scene with the member present builds (test_build_and_session_create_carry_...)."""
+    w = world
+    store = scene4["store"]
+    m = copy.deepcopy(scene4["manifest"])
+    del m["display_bindings"][0]["base"]
+    assert "base" in m["display_bindings"][1] and "base" in scene4["manifest"]["display_bindings"][0]
+    bad = write_revision(store, m)
+    before = c.snapshot(store)
+    for args in (("build", bad, "--store", store, "--profile", w.profile, "--out", tmp_path / "b"),
+                 ("session", "create", bad, "--store", store, "--profile", w.profile, "--out", tmp_path / "s",
+                  "--threads", "1")):
+        err = c.error(c.cli(*args, extra_env=w.env))
+        assert (err["code"], err["at"]) == ("invalid", "scene.json#/display_bindings/0/base"), (args[0], err)
+        assert not (tmp_path / "b").exists() and not (tmp_path / "s").exists(), args[0]
+    assert c.snapshot(store) == before
+
+
+def _reseal_with_brow_l_renamed(build: Path, new_name: str) -> str:
+    """Rename channel brow_l in the brow skin member of a sealed build, then reseal it the way build.json seals itself:
+    every reference to that member gets the new bytes' sha256 (and length), and build_id is recomputed over the
+    canonical record without it. Returns the new build_id."""
+    record = json.loads((build / "build.json").read_bytes())
+    (ref,) = [s["display_binding"]["skin"] for s in record["surfaces"] if s["display_binding"] and "brow_l" in
+              json.loads((build / s["display_binding"]["skin"]["path"]).read_bytes())["names"]]
+    skin = json.loads((build / ref["path"]).read_bytes())
+    skin["names"] = [new_name if n == "brow_l" else n for n in skin["names"]]
+    data = json.dumps(skin).encode("utf-8")
+    (build / ref["path"]).write_bytes(data)
+    old = ref["sha256"]
+    hits = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("sha256") == old:
+                node["sha256"] = ts.sha(data)
+                if "bytes" in node:
+                    node["bytes"] = len(data)
+                hits.append(node)
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(record)
+    assert len(hits) >= 2, hits  # the surface's binding and the files list
+    record.pop("build_id")
+    record["build_id"] = ts.sha(c.canonical(record))
+    (build / "build.json").write_bytes(c.canonical(record))
+    return record["build_id"]
+
+
+def test_a_sealed_build_whose_bindings_share_a_channel_is_refused_where_it_is_read(world, scene4, tmp_path):
+    """Mutation survivor 11b. The build.json read-back guard on its own: a sealed four-binding build, hand-edited so
+    the brow skin names eye_lid (already the eye_l skin's channel) and resealed, is refused as `invalid` at a
+    `build.json#` pointer by both readers of a sealed build: `run --candidate-build` (before its several-bindings
+    refusal) and `session advance` on a session whose build was edited the same way (session.json's build_id updated
+    too, so only the channel guard stands in the way). Nothing runs and no state is published. The legal neighbour,
+    the same reseal with a fresh name, loads: the candidate entry then gives its own `unsupported` refusal."""
+    w = world
+    store = scene4["store"]
+    built = tmp_path / "built"
+    c.ok(c.cli("build", scene4["revision"], "--store", store, "--profile", w.profile, "--out", built))
+    motion = tmp_path / "motion.json"
+    motion.write_text(json.dumps(ts.trajectory_of_root(root_doc(), ts.LM)), encoding="utf-8")
+
+    def candidate(build, name):
+        journal, runs = tmp_path / f"j_{name}", tmp_path / f"runs_{name}"
+        err = c.error(c.cli("run", build, motion, "--candidate-build", "--store", store, "--runs-dir", runs,
+                            "--name", name, "--threads", "1", extra_env=spec(w, name, journal=str(journal))))
+        assert not runs.exists() or not any(runs.iterdir()), sorted(runs.rglob("*"))
+        assert not journal.exists() or not any(journal.iterdir()), "the solver ran"
+        return err
+
+    near = shutil.copytree(built, tmp_path / "near")
+    _reseal_with_brow_l_renamed(near, "brow_x")
+    err = candidate(near, "near")
+    assert err["code"] == "unsupported", f"the resealed build with no shared channel does not load: {err}"
+    dup = shutil.copytree(built, tmp_path / "dup")
+    _reseal_with_brow_l_renamed(dup, "eye_lid")
+    err = candidate(dup, "dup")
+    assert err["code"] == "invalid" and (err["at"] or "").startswith("build.json#"), err
+
+    session = tmp_path / "s"
+    c.ok(ts.create(scene4["revision"], store, session, w.env, profile=w.profile))
+    meta = json.loads((session / "session.json").read_bytes())
+    meta["build_id"] = _reseal_with_brow_l_renamed(session / "build", "eye_lid")
+    (session / "session.json").write_bytes(c.canonical(meta))
+    journal = tmp_path / "j_session"
+    path = ts.write_segment(tmp_path, "root.json", root_doc())
+    err = c.error(ts.advance(session, "root", path, spec(w, "dup_session", journal=str(journal))))
+    assert err["code"] == "invalid" and (err["at"] or "").startswith("build.json#"), err
+    assert not journal.exists() or not any(journal.iterdir()), "the solver ran"
+    assert not ts.published_states(session)
+
+
+def test_a_driven_reference_surface_whose_final_stays_at_rest_fails_the_state_and_its_neighbour_publishes(
+        world, scene4, bound, tmp_path):
+    """Mutation survivor 16 (the 'controls had an effect' gate skipped for surfaces of unsolved objects).
+    sessions-and-results.md "分层边界": a segment that drives a bound surface's channel but whose control has no effect
+    fails the state; store-and-results-interface.md 2.9 `invalid` row: `checks.json#/surfaces/<surface_id>/layers/
+    final`. Here the eye_l reference surface (base rest) gets eye_lid ramped to (1e-16, 0, 0) mm: W @ T is not zero
+    (W[0, 0] = 1), but every eye vertex has x = 30 or 31 mm, where the spacing of doubles is 3.6e-15 mm, so rest + W @ T
+    rounds back to rest bit for bit: the control drove the surface and had no effect. The state fails with that code
+    and pointer, and nothing is published. The neighbour, the same segment ending at (1e-3, 0, 0) mm, publishes with
+    final = rest + W[:, 0] (x) row."""
+    w = world
+    eye = scene4["eye_l"]
+    assert np.all(eye["rest"][:, 0] >= 30.0) and np.spacing(30.0) > 2 * 1e-16
+    assert np.array_equal(eye["rest"] + np.outer(eye["W"][:, 0], [1e-16, 0, 0]), eye["rest"])  # the premise
+    session, parent = bound["session"], bound["root"]["state_id"]
+    n = A_END - ROOT_END
+    before = ts.published_states(session)
+    path = ts.write_segment(tmp_path, "faint.json", ts.segment(ROOT_END, A_END, landmarks={
+        "eye_lid": ts.lm_rows([0, 0, 0], [1e-16, 0.0, 0.0], n)}))
+    err = c.error(ts.advance(session, parent, path, spec(w, "faint")))
+    assert (err["code"], err["at"]) == ("invalid", f"checks.json#/surfaces/{eye['surface']}/layers/final"), err
+    assert ts.published_states(session) == before
+    rows = ts.lm_rows([0, 0, 0], [1e-3, 0.0, 0.0], n)
+    path = ts.write_segment(tmp_path, "visible.json", ts.segment(ROOT_END, A_END, landmarks={"eye_lid": rows}))
+    out = c.ok(ts.advance(session, parent, path, spec(w, "visible")))
+    d = ts.state_dir(session, out["state_id"])
+    got = array(d, streams(d)[eye["surface"], "final"])
+    want = np.stack([eye["rest"] + np.outer(eye["W"][:, 0], r) for r in rows[1:]])
+    assert got.shape == want.shape and np.abs(got - want).max() <= TOL

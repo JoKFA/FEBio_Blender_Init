@@ -192,6 +192,8 @@ HEAVY = {
     "tests/test_t47_bindings.py::test_the_layer_rules_of_3_2_hold_in_every_state": T47_SLOW,
     "tests/test_t47_bindings.py::test_build_refuses_the_binding_combinations_of_scene_and_data_1_and_writes_nothing": T47_SLOW,  # 1.1 s each, two builds
     "tests/test_t47_bindings.py::test_the_candidate_entry_refuses_the_four_binding_build_as_unsupported_before_a_run": T47_SLOW,  # 2.0 s
+    "tests/test_t47_bindings.py::test_a_sealed_build_whose_bindings_share_a_channel_is_refused_where_it_is_read": T47_SLOW,  # 2.9 s
+    "tests/test_t47_bindings.py::test_a_driven_reference_surface_whose_final_stays_at_rest_fails_the_state_and_its_neighbour_publishes": T47_SLOW,  # 1.8 s plus the shared session
     # test_t47_settings.py
     "tests/test_t47_settings.py::test_the_build_names_its_own_revision_so_a_store_with_a_newer_one_does_not_change_the_settings": T47_SLOW,  # 3.6 s
     "tests/test_t47_settings.py::test_a_published_candidate_result_inspects_and_exports_the_same_after_the_store_and_the_build_are_gone": T47_SLOW,  # 2.9 s
