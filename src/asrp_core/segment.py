@@ -1,5 +1,7 @@
 """Resolve a dense segment against a verified build and its parent's sealed endpoints."""
 
+import math
+
 import numpy as np
 
 from asrp_core import scene_v2 as v2
@@ -8,6 +10,29 @@ from asrp_core.backends import febio as writer
 from asrp_core.revision_store import RevisionError, strict_json
 
 SEAM_TOLERANCE = 1e-9
+TIME_DIGITS = 9  # FEBio prints a record's time with this many significant digits
+
+
+def frame_times_are_distinct(first, last, fps):
+    """Whether every frame after `first` up to `last` prints a time unlike the frame before it. Decided from the
+    numbers alone, a decade of time at a go: a 9-digit rendering there moves in units of `unit`, and frames further
+    apart than one unit cannot share a rendering. Where they are closer, the frames of the segment in that decade are
+    compared (two soon coincide); a spacing equal to the unit to within rounding, or more than a million such frames,
+    counts as not distinct without looking."""
+    step = 1.0 / fps
+    for exponent in range(math.floor(math.log10(max(first, 1) / fps)) - 1, math.floor(math.log10(last / fps)) + 2):
+        unit = 10.0 ** (exponent - TIME_DIGITS + 1)
+        if step > unit * (1 + 1e-9):
+            continue
+        start = max(first + 1, math.ceil(10.0 ** exponent * fps))
+        stop = min(last, math.ceil(10.0 ** (exponent + 1) * fps))
+        if start > stop:
+            continue
+        if step >= unit * (1 - 1e-9) or stop - start > 1_000_000:
+            return False
+        if any(format(f / fps, ".9g") == format((f - 1) / fps, ".9g") for f in range(start, stop + 1)):
+            return False
+    return True
 
 
 def _keys(obj, allowed, at):
@@ -52,10 +77,6 @@ def _tracks(doc, field, declared, forbidden, size, prior, at, undrivable=()):
             if field == "drivers":
                 problem = trajectory.rigid_problem(value)
                 v2.require(problem is None, row, problem)
-                try:
-                    writer.rotation_vector(np.asarray(value).reshape(4, 4)[:3, :3])
-                except ValueError as exc:
-                    raise RevisionError("invalid", str(exc), row) from exc
             if key not in declared:
                 v2.require(value == neutral, row, f"Unknown channel {key!r} is non-neutral")
             if key in undrivable:
@@ -63,7 +84,10 @@ def _tracks(doc, field, declared, forbidden, size, prior, at, undrivable=()):
         if key not in declared:
             ignored.append(key)
             continue
-        samples = [[float(v) for v in value] for value in values]
+        # one effective value per row, before anything is judged or hashed: the pose a matrix stands for, and no
+        # negative zero (it is the same number, and would make another state of the same input)
+        samples = [writer.effective_pose(value) if field == "drivers" else [float(v) + 0.0 for v in value]
+                   for value in values]
         if prior is not None:
             expected = prior[key][-1]
             if np.max(np.abs(np.subtract(samples[0], expected))) > SEAM_TOLERANCE:
@@ -88,6 +112,10 @@ def resolve(raw, filename, snapshot, parent):
     v2.require(v2.count(first) and first == (0 if root else parent["end_frame"]), at + "/start_frame")
     v2.require(v2.count(last) and last > first, at + "/end_frame")
     init = _initialization(doc, first, last, root, at)
+    if not frame_times_are_distinct(first, last, fps):  # from the frame numbers alone, before any track is built
+        raise RevisionError("unsupported", "Two neighbouring frames of this segment print the same time with "
+                            f"{TIME_DIGITS} significant digits; the solver's records could not tell them apart",
+                            at + "/end_frame", actual=last)
     mode = doc.get("interpolation", "linear")
     v2.require(mode in solver_settings.MOTION_BETWEEN_FRAMES, at + "/interpolation")
     drivers = snapshot.record["drivers"]
@@ -118,15 +146,36 @@ def resolve(raw, filename, snapshot, parent):
             v2.require(any(v != writer.IDENTITY for track in rigid.values() for v in track),
                        at + "/initialization", "A still root must declare gravity initialization")
     channels = {d["id"]: d["channel"] for d in drivers}
+
+    def row_of(d, i):
+        """Where a refusal about frame row `i` of a driver points: its own row for a direct driver; for a derived one
+        a row the caller wrote, the reference driver's or else its base's (`relative_to`), and the derived channel's
+        own row when this segment gives neither (both held from the parent)."""
+        blend = d["blend"] or {}
+        written = [channels[blend[key]] for key in ("of", "relative_to") if blend.get(key) is not None]
+        channel = next((name for name in written if name in doc["drivers"]), d["channel"])
+        return at + v2.pointer("drivers", channel, i)
+
     for d in drivers:
         if blend := d["blend"]:
             main = rigid[channels[blend["of"]]]
-            if blend["relative_to"] is None:
-                track = trajectory.blend_transforms(main, blend["factor"])
-            else:
-                track = trajectory.relative_blend_transforms(rigid[channels[blend["relative_to"]]], main,
-                                                            blend["factor"])
-            rigid[d["channel"]] = track
+            base = None if blend["relative_to"] is None else rigid[channels[blend["relative_to"]]]
+            track = []
+            for i, pose in enumerate(main):
+                try:
+                    if base is None:
+                        track.extend(trajectory.blend_transforms([pose], blend["factor"]))
+                    else:
+                        track.extend(trajectory.relative_blend_transforms([base[i]], [pose], blend["factor"]))
+                except ValueError as exc:  # a half turn has no direction to scale along
+                    raise RevisionError("invalid", f"Derived driver {d['channel']!r}: {exc}", row_of(d, i)) from exc
+            rigid[d["channel"]] = [writer.effective_pose(pose) for pose in track]
+    for d in drivers:
+        channel = d["channel"]
+        try:
+            writer.rotation_track(rigid[channel], None if root else writer.seam_rotation(parent, d["id"], channel))
+        except writer.RotationStep as exc:
+            raise RevisionError("invalid", f"Driver {channel!r}: {exc}", row_of(d, exc.row)) from exc
     effective = dict(start_frame=first, end_frame=last, interpolation=mode, initialization=init,
                      drivers=rigid, landmarks=landmarks)
     return effective, dict(drivers=ignored_d, landmarks=ignored_l)

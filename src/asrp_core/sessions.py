@@ -187,6 +187,9 @@ def _reuse(session, meta, ident, state_id):
     state that no longer matches its own digests is refused and left as it is, never computed over."""
     read = results.read_results_file(session_store.state_folder(session, state_id))
     session_store.set_current(session, meta["session_id"], state_id)
+    # A writer killed between its two publication steps left its progress file saying `publishing`; this request
+    # finished its work, and the lock says no writer is alive.
+    (session / "work" / "active.json").unlink(missing_ok=True)
     return dict(state_id=state_id, session_id=meta["session_id"], parent_state_id=ident["parent_state_id"],
                 results=f"states/{state_id}/results.json", results_sha256=read.sha256, reused=True,
                 warnings=sorted({w["code"] for w in read.manifest["status"]["warnings"]}))
@@ -194,6 +197,9 @@ def _reuse(session, meta, ident, state_id):
 
 def _advance(session, meta, args):
     v2.require(v2.number(args.timeout) and args.timeout > 0, "--timeout")
+    if meta["policy"] != sr.POLICY:  # never judged by this program's own rules in place of the pinned ones
+        raise RevisionError("unsupported", "The session is pinned to submission rules this program does not have",
+                            "session.json#/policy", sr.POLICY, meta["policy"])
     snapshot = build.load(session / "build")
     if snapshot.record["build_id"] != meta["build_id"]:
         raise RevisionError("digest_mismatch", "Session build differs", "build.json#/build_id")
@@ -211,7 +217,7 @@ def _advance(session, meta, args):
         raise RevisionError("digest_mismatch", "Parent output plan differs", "output_plan.json")
     settings = dict(solver_settings=locked, segment_settings=dict(interpolation=effective["interpolation"],
                     smooth_samples_per_substep=solver_settings.SMOOTH_SAMPLES_PER_SUBSTEP))
-    tracks, rigid, controllers, samples = backend.plan_segment(snapshot, effective, settings)
+    tracks, rigid, controllers, samples = backend.plan_segment(snapshot, effective, settings, prior)
     effective.update(curves=samples["curves"], must_points=samples["must_points"])
     ident = dict(version=1, session_id=meta["session_id"], parent_state_id=None if root else args.parent,
                  build_id=meta["build_id"], input_sha256=sr.digest(effective), settings_sha256=sr.digest(settings),
@@ -277,8 +283,18 @@ def clear_archive(args):
         folder = session_store.state_folder(session, args.state)
         if not folder.is_dir():
             raise RevisionError("missing", "No such published state in this session", "--state")
-        identity = results.read_json_member(folder, "state.json")["identity"]
-        if sr.digest(identity) != args.state or identity["session_id"] != meta["session_id"]:
+        # Before anything is removed: the session's build and the state are what this program reads. The cache
+        # bytes are not looked at.
+        record = results.read_json_member(session / "build", build.NAME)
+        if record.get("format") != build.FORMAT:
+            raise RevisionError("unsupported_format", "Unsupported build", "build.json#/format", build.FORMAT,
+                                record.get("format"))
+        if (record.get("build_id") != meta["build_id"]
+                or sr.digest({k: v for k, v in record.items() if k != "build_id"}) != meta["build_id"]):
+            raise RevisionError("digest_mismatch", "Session build differs", "build.json#/build_id")
+        identity = sr.read_identity(folder)
+        if (sr.digest(identity) != args.state or identity["session_id"] != meta["session_id"]
+                or identity["build_id"] != meta["build_id"]):
             raise RevisionError("digest_mismatch", "State identity differs from the session or its published name",
                                 "state.json#/identity")
         removed = session_store.clear_cache(session, folder)

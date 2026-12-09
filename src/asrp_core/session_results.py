@@ -56,13 +56,50 @@ def surfaces_of(record):
     return [*seed, *bound]
 
 
-def _reason(snapshot, sid, layer):
-    """Why a surface has no such layer (3.1): a rest-based binding has no `physics`; a physics-based binding on an
-    object this build does not solve has neither layer; an unbound surface has no `final`."""
-    base = snapshot.bases.get(sid)
+def _reason(base, layer):
+    """Why a surface has no such layer (3.1), `base` being its binding's or None: a rest-based binding has no
+    `physics`; a physics-based binding on an object this build does not solve has neither layer; an unbound surface
+    has no `final`."""
     if layer == "physics":
         return "display_only_surface" if base == "rest" else "object_not_solved"
     return "no_display_processing" if base is None else "object_not_solved"
+
+
+def expected_streams(record):
+    """What the sealed build says a state of it publishes, per surface and layer, in the manifest's order:
+    (object, surface, layer, available, reason, producer, base)."""
+    rigid = {row["object_id"] for row in record["bodies"]}
+    solved = {row["object_id"] for row in record["numbering"]["tissues"]}
+    bases = {row["surface_id"]: row["display_binding"]["base"] for row in record["surfaces"] if row["display_binding"]}
+    out = []
+    for row in surfaces_of(record):
+        oid, sid = row["object_id"], row["surface_id"]
+        base = bases.get(sid)
+        physics = oid in rigid or oid in solved
+        final = base == "rest" or (base == "physics" and physics)
+        for layer, available in (("physics", physics), ("final", final)):
+            producer = None
+            if available:
+                producer = "rigid_transform" if oid in rigid else ("landmark_skinning" if layer == "final"
+                                                                   else "tet_embedding")
+            out.append((oid, sid, layer, available, None if available else _reason(base, layer), producer,
+                        base if available and layer == "final" else None))
+    return out
+
+
+IDENTITY_KEYS = {"version", "session_id", "parent_state_id", "build_id", "input_sha256", "settings_sha256",
+                 "output_plan_sha256", "policy"}
+
+
+def read_identity(folder):
+    """The identity object of a state this program reads: a known state format and the eight identity members."""
+    state = results.read_json_member(folder, "state.json")
+    if not isinstance(state, dict) or state.get("format") != STATE_FORMAT:
+        raise RevisionError("unsupported_format", "Unsupported session state", "state.json#/format", STATE_FORMAT,
+                            state.get("format") if isinstance(state, dict) else None)
+    identity = state.get("identity")
+    v2.require(isinstance(identity, dict) and set(identity) == IDENTITY_KEYS, "state.json#/identity")
+    return identity
 
 
 def project(snapshot, effective, tracks, plan, raw):
@@ -120,7 +157,7 @@ def publish_manifest(folder, snapshot, ident, frames, bodies, layers, warnings, 
             rigid_tracks.append(dict(**pair, producer="rigid_transform", transforms=bodies[oid]))
         for layer in ("physics", "final"):
             values = layers[oid, sid].get(layer)
-            stream = dict(**pair, layer=layer, available=values is not None, reason=_reason(snapshot, sid, layer),
+            stream = dict(**pair, layer=layer, available=values is not None, reason=_reason(snapshot.bases.get(sid), layer),
                           producer=None, header=None, array=None, dtype=None, first_row=None, shape=None)
             if values is not None:
                 # Surface IDs are unique in a scene; the candidate results use the same layout. A second
@@ -159,12 +196,21 @@ def _verify(base, ref):
         raise RevisionError("digest_mismatch", "Published member differs from its reference", ref["path"])
 
 
+STREAM_KEYS = {"object_id", "surface_id", "layer", "available", "reason", "producer", "header", "array", "dtype",
+               "first_row", "shape"}
+REASONS = {"physics": {"display_only_surface", "object_not_solved"},
+           "final": {"no_display_processing", "object_not_solved"}}
+PRODUCERS = {"physics": {"rigid_transform", "tet_embedding"}, "final": {"landmark_skinning"}}
+
+
 def _verify_state(folder, manifest, kind, rest_base):
     """What a live state and an exported one have in common: the identity, the five evidence files, the settings
-    digest, and every stream against its header. Returns the identity."""
+    digest, the whole set of surfaces and streams its own check report implies (none missing, none more), every
+    stream against a header that says the same, each rest file against the fingerprint of the surface that names it,
+    and the warnings against the check report. Returns the identity."""
     subject = manifest["subject"]
     state_id = subject["state_id"]
-    identity = results.read_json_member(folder, "state.json")["identity"]
+    identity = read_identity(folder)
     if not v2.digest(state_id) or digest(identity) != state_id:
         raise RevisionError("digest_mismatch", "State identity differs from the state the results name",
                             "state.json#/identity")
@@ -179,19 +225,68 @@ def _verify_state(folder, manifest, kind, rest_base):
     if digest(attempt["settings"]) != identity["settings_sha256"]:
         raise RevisionError("digest_mismatch", "The kept settings differ from the state identity",
                             "attempt.json#/settings")
-    surfaces = {}
-    for s in manifest["surfaces"]:
-        v2.require(s["rest"].get("base") == rest_base, "results.json#/surfaces")
-        surfaces[s["object_id"], s["surface_id"]] = s
-    for s in manifest["streams"]:
-        if s["available"]:
-            _verify(folder, s["header"])
-            _verify(folder, s["array"])
-            header = results.read_json_member(folder, s["header"]["path"])
-            v2.require(all(header[k] == s[k] for k in ("object_id", "surface_id", "layer", "shape", "array"))
-                       and header["reference_sha256"] == surfaces[s["object_id"], s["surface_id"]]["reference_sha256"]
-                       and header["state_id"] == state_id and header["build_id"] == identity["build_id"]
-                       and header["timeline_sha256"] == digest(manifest["timeline"]), "results.json#/streams")
+    report = results.read_json_member(folder, "checks.json")
+    status = manifest["status"]
+    v2.require(isinstance(status, dict) and set(status) == {"execution", "verification_scope", "warnings"}
+               and store.canonical(status["warnings"]) == store.canonical(report["warnings"]),
+               "results.json#/status/warnings", "The manifest warnings differ from the state's check report")
+    timeline = manifest["timeline"]
+    frames = timeline["absolute_frames"]
+    v2.require(isinstance(frames, list) and frames and all(v2.count(f) for f in frames)
+               and frames == list(range(frames[0], frames[0] + len(frames)))
+               and timeline["seconds"] == [f / timeline["fps"] for f in frames], "results.json#/timeline")
+    checked = report["surfaces"]
+    surfaces = manifest["surfaces"]
+    v2.require(len({s["surface_id"] for s in surfaces}) == len(surfaces) == len(checked)
+               and all(s["surface_id"] in checked and checked[s["surface_id"]]["object_id"] == s["object_id"]
+                       for s in surfaces), "results.json#/surfaces",
+               "The manifest's surfaces are not the ones the state's check report covers")
+    streams = manifest["streams"]
+    v2.require(isinstance(streams, list) and len(streams) == 2 * len(surfaces), "results.json#/streams",
+               "A session state lists a physics and a final stream record for every surface")
+    moved = [(t["object_id"], t["surface_id"]) for t in manifest["rigid_tracks"]]
+    for i, s in enumerate(surfaces):
+        v2.require(s["rest"].get("base") == rest_base and v2.count(s["vertex_count"]), "results.json#/surfaces")
+        rest = results.rest_root(folder, s)
+        _verify(rest, s["rest"])
+        # the file a surface names must be that surface's geometry, not merely a file whose digest was copied along
+        shape = results.read_json_member(rest, s["rest"]["path"])
+        actual = v2.reference_sha256(shape["vertices_mm"], shape["faces"])
+        if actual != s["reference_sha256"] or len(shape["vertices_mm"]) != s["vertex_count"]:
+            raise RevisionError("digest_mismatch", "The rest surface differs from its reference fingerprint",
+                                s["rest"]["path"], s["reference_sha256"], actual)
+        pair = dict(object_id=s["object_id"], surface_id=s["surface_id"])
+        for layer, row in zip(("physics", "final"), streams[2 * i:2 * i + 2], strict=True):
+            at = f"results.json#/streams/{2 * i + (layer == 'final')}"
+            extra = {"base"} if layer == "final" and row.get("available") else set()
+            v2.require(isinstance(row, dict) and set(row) == STREAM_KEYS | extra
+                       and all(row[k] == v for k, v in pair.items()) and row["layer"] == layer
+                       and row["available"] is (layer in checked[s["surface_id"]]["layers"]), at,
+                       "The stream record is not the one the state's check report implies")
+            if not row["available"]:
+                v2.require(row == dict(**pair, layer=layer, available=False, reason=row["reason"], producer=None,
+                                       header=None, array=None, dtype=None, first_row=None, shape=None)
+                           and row["reason"] in REASONS[layer], at)
+                continue
+            _verify(folder, row["header"])
+            _verify(folder, row["array"])
+            header = dict(format="asrp-display/2", **pair, layer=layer, producer=row["producer"],
+                          reference_sha256=s["reference_sha256"], build_id=identity["build_id"], state_id=state_id,
+                          shape=[len(frames), s["vertex_count"], 3], coordinates=results.COORDINATES,
+                          array=row["array"], timeline_sha256=digest(timeline))
+            if layer == "final":
+                header["base"] = row["base"]
+            rigid = (s["object_id"], s["surface_id"]) in moved
+            v2.require(row["reason"] is None and row["dtype"] == "float64" and row["first_row"] == 0
+                       and row["shape"] == header["shape"] and row["header"]["format"] == header["format"]
+                       and row["producer"] in PRODUCERS[layer] and (row["producer"] == "rigid_transform") is rigid
+                       and (layer != "final" or row["base"] in v2.BASES)
+                       and results.read_json_member(folder, row["header"]["path"]) == header, at,
+                       "The stream record and its array header say different things")
+    v2.require(len(set(moved)) == len(moved) and set(moved) <= {(s["object_id"], s["surface_id"]) for s in surfaces}
+               and all(t.get("producer") == "rigid_transform" and isinstance(t.get("transforms"), list)
+                       and len(t["transforms"]) == len(frames) for t in manifest["rigid_tracks"]),
+               "results.json#/rigid_tracks")
     return identity, attempt
 
 
@@ -215,19 +310,26 @@ def verify_live(folder, manifest):
     record = results.read_json_member(session / "build", "build.json")
     if record["build_id"] != identity["build_id"] or digest({k: v for k, v in record.items() if k != "build_id"}) != record["build_id"]:
         raise RevisionError("digest_mismatch", "Different session build", "build.json#/build_id")
-    refs = {(s["object_id"], s["surface_id"]): s for s in surfaces_of(record)}
-    for s in manifest["surfaces"]:
-        sealed = refs.get((s["object_id"], s["surface_id"]))
-        v2.require(sealed and s["rest"] == dict(base="session_build", **sealed["rest"])
-                   and s["reference_sha256"] == sealed["reference_sha256"], "results.json#/surfaces")
-        _verify(results.rest_root(folder, s), s["rest"])
+    # the whole set the sealed build implies: every surface it publishes, as it seals it, and for each layer the
+    # stream it says exists (or the reason it does not), with its producer and base
+    sealed = [dict(object_id=s["object_id"], surface_id=s["surface_id"], rest=dict(base="session_build", **s["rest"]),
+                   reference_sha256=s["reference_sha256"], order_scope=s["order_scope"],
+                   vertex_count=s["vertex_count"]) for s in surfaces_of(record)]
+    v2.require(manifest["surfaces"] == sealed, "results.json#/surfaces",
+               "The manifest's surfaces are not the ones the session's build publishes")
+    said = [(s["object_id"], s["surface_id"], s["layer"], s["available"], s["reason"], s["producer"], s.get("base"))
+            for s in manifest["streams"]]
+    v2.require(said == expected_streams(record), "results.json#/streams",
+               "The manifest's streams are not the ones the session's build implies")
+    rigid = {row["object_id"] for row in record["bodies"]}
+    v2.require([(t["object_id"], t["surface_id"]) for t in manifest["rigid_tracks"]]
+               == [(s["object_id"], s["surface_id"]) for s in sealed if s["object_id"] in rigid],
+               "results.json#/rigid_tracks")
 
 
 def verify_package(folder, manifest):
     """An exported state, read with nothing but its own folder."""
     _verify_state(folder, manifest, EXPORT, None)
-    for s in manifest["surfaces"]:
-        _verify(folder, s["rest"])
 
 
 # --- carrying a state away (`results export-state`) -------------------------------------------------------------------

@@ -14,6 +14,7 @@ FEBIO_GRAVITY_SIGN = -1.0  # docs/05 pit 1: FEBio's const body load acts opposit
 REST_TOLERANCE = 1e-9  # frame 0 of every motion must be the rest pose (identity) to this
 RIGID_DENSITY = 1e-9  # t/mm^3; no meaning, every rigid body is fixed or fully prescribed
 IDENTITY = np.eye(4).ravel().tolist()
+RIGID_DOFS = ("Rx", "Ry", "Rz", "Ru", "Rv", "Rw")
 
 
 def decode_motion(raw, path, record, skin):
@@ -41,10 +42,10 @@ def decode_motion(raw, path, record, skin):
             if frame == 0:
                 v2.require(np.max(np.abs(np.asarray(matrix) - IDENTITY)) <= REST_TOLERANCE,
                            item, f"Driver {name!r} must start at rest")
-            try:
-                rotation_vector(np.asarray(matrix, dtype=float).reshape(4, 4)[:3, :3])
-            except ValueError as exc:
-                raise RevisionError("invalid", str(exc), item) from exc
+        try:
+            rotation_track(matrices)
+        except RotationStep as exc:
+            raise RevisionError("invalid", str(exc), loc + v2.pointer(exc.row)) from exc
     try:
         motion = trajectory.from_json(doc)
     except (trajectory.TrajectoryError, OverflowError, TypeError) as exc:
@@ -112,16 +113,87 @@ def _matrix(m) -> tuple[np.ndarray, np.ndarray]:
     return a[:3, :3], a[:3, 3]
 
 
-def rotation_vector(r: np.ndarray) -> np.ndarray:
-    """log(R): axis times angle (rad), for a rotation of less than pi."""
-    angle = math.acos(max(-1.0, min(1.0, (np.trace(r) - 1) / 2)))
-    w = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
-    if angle > math.pi - 1e-3:
-        raise ValueError(f"a driver turns by {math.degrees(angle):.1f} degrees in one frame relative to rest; "
-                            "rotations near 180 degrees are not supported")
-    if angle < 1e-12:
-        return w / 2
-    return w * (angle / (2 * math.sin(angle)))
+def proper_rotation(r) -> np.ndarray:
+    """The rotation nearest to an admitted 3x3 part (its polar factor). One that is a rotation already, to the last
+    digits, is returned as it is, so exact input keeps its bytes."""
+    r = np.asarray(r, dtype=float).reshape(3, 3)
+    if np.max(np.abs(r @ r.T - np.eye(3))) <= 1e-15:
+        return r
+    u, _, vt = np.linalg.svd(r)
+    if np.linalg.det(u @ vt) < 0:  # never for an admitted matrix (its determinant is positive)
+        u[:, -1] = -u[:, -1]
+    return u @ vt
+
+
+def effective_pose(m) -> list[float]:
+    """The one pose an admitted 16-number row stands for: nearest rotation, the translation as given, a last row of
+    exactly 0 0 0 1, and no negative zero. The same list is judged, hashed, sampled, solved and displayed."""
+    a = np.asarray(m, dtype=float).reshape(4, 4)
+    rows = np.concatenate((proper_rotation(a[:3, :3]), a[:3, 3:4]), axis=1)
+    return [float(v) + 0.0 for v in rows.ravel()] + [0.0, 0.0, 0.0, 1.0]
+
+
+def rotation_vector(r, previous=None) -> np.ndarray:
+    """log(R) as FEBio receives it: axis times angle (rad), the principal value (angle 0..pi), exact near a half turn.
+
+    The angle is atan2 of the skew part's length and the trace term. The axis comes from the skew part while the turn
+    is under a quarter, and from the symmetric part (cos I + (1 - cos) n n^T) above it, where the skew part fades.
+    Within 1e-9 rad of a half turn the two directions are one rotation: the side nearer to `previous` (the frame
+    before's vector) is taken, and +n when there is none to go by."""
+    r = proper_rotation(r)
+    vee = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
+    s = float(np.linalg.norm(vee)) / 2
+    c = (float(np.trace(r)) - 1) / 2
+    angle = math.atan2(s, c)
+    if angle < 1e-8:
+        return vee / 2
+    if c > 0:
+        return vee * (angle / (2 * s))
+    outer = ((r + r.T) / 2 - c * np.eye(3)) / (1 - c)  # n n^T
+    column = int(np.argmax(np.diag(outer)))
+    axis = outer[:, column] / math.sqrt(outer[column, column])
+    if math.pi - angle < 1e-9:
+        angle = math.pi
+        if previous is not None and float(axis @ np.asarray(previous, dtype=float)) < 0:
+            axis = -axis
+    elif float(axis @ vee) < 0:
+        axis = -axis
+    return axis * angle + 0.0  # no negative zero among the values that are sampled and hashed
+
+
+def rotation_track(poses, previous=None) -> list[np.ndarray]:
+    """The rotation vectors of consecutive frames of one rigid track. FEBio interpolates the three components between
+    frames, so two neighbours must be less than a half turn apart: past it the principal value flips to the other side
+    and the body would swing back almost a full turn. Raises `RotationStep` naming the later frame's row. `previous`
+    is the vector of the frame before row 0, known when row 0 continues a parent state."""
+    out = []
+    for i, pose in enumerate(poses):
+        w = rotation_vector(np.asarray(pose, dtype=float).reshape(4, 4)[:3, :3], previous)
+        if previous is not None and float(np.linalg.norm(w - np.asarray(previous, dtype=float))) >= math.pi:
+            raise RotationStep(i, "The turn from the frame before is a half turn or more; FEBio interpolates rotation "
+                               "vectors by component and would swing the body back the long way. Turn in smaller "
+                               "steps")
+        out.append(w)
+        previous = w
+    return out
+
+
+class RotationStep(ValueError):
+    def __init__(self, row, message):
+        super().__init__(message)
+        self.row = row
+
+
+def seam_rotation(prior, driver_id, channel):
+    """The rotation vector a parent state ended on for one driver: what FEBio was sent when a solver body carries all
+    three turn curves of that driver, otherwise the vector of the sealed end pose."""
+    sent = {c["dof"]: c["frame_values"][-1] for c in prior["curves"] if c["driver_id"] == driver_id}
+    if all(dof in sent for dof in ("Ru", "Rv", "Rw")):
+        return np.array([sent["Ru"], sent["Rv"], sent["Rw"]])
+    try:
+        return rotation_track(prior["drivers"][channel])[-1]
+    except RotationStep:  # a published parent passed this rule; only the end value is wanted here
+        return rotation_vector(np.asarray(prior["drivers"][channel][-1], dtype=float).reshape(4, 4)[:3, :3])
 
 
 def hermite_tangents(values) -> list[float]:
@@ -237,7 +309,8 @@ def node_output(node_ids, node_count):
   </Output>"""
 
 
-def rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
+def rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame, previous=None):
+    """`previous`: object ID -> the rotation vector of the frame before row 0 (a continuation), see rotation_track."""
     rigid, curves = [], []
     for body in bodies:
         if not body["solver"]:
@@ -247,15 +320,15 @@ def rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
         if body["motion"] == "fixed":
             name = _x(row["boundary"][0])
             rigid.append(f'    <rigid_bc name="{name}" type="rigid_fixed">\n      <rb>{domain}</rb>\n'
-                         + "\n".join(f"      <{d}_dof>1</{d}_dof>" for d in ("Rx", "Ry", "Rz", "Ru", "Rv", "Rw"))
+                         + "\n".join(f"      <{d}_dof>1</{d}_dof>" for d in RIGID_DOFS)
                          + "\n    </rigid_bc>")
             continue
         pivot = np.array(body["pivot_mm"])
-        moves, turns = [], []
+        moves = []
+        turns = rotation_track(tracks[body["object_id"]], (previous or {}).get(body["object_id"]))
         for transform in tracks[body["object_id"]]:
             rotation, translation = _matrix(transform)
-            moves.append((rotation @ pivot + translation - pivot) * k)
-            turns.append(rotation_vector(rotation))
+            moves.append((proper_rotation(rotation) @ pivot + translation - pivot) * k)
         for i, (dof, boundary) in enumerate(zip(body["dofs"], row["boundary"], strict=True)):
             if i < 3:
                 values = [p[i] for p in moves]

@@ -2,6 +2,7 @@
 
 import math
 import re
+from decimal import Decimal, InvalidOperation
 
 import numpy as np
 
@@ -35,6 +36,20 @@ def solve_log(path, code, end_frame, fps, archive):
     return converged
 
 
+def _printed_as(token, expected):
+    """Whether a record's time token is the planned time as FEBio prints it: the planned time written with 9
+    significant digits, or within half a unit of that rendering's last (ninth) digit."""
+    wanted = Decimal(format(expected, ".9g"))
+    try:
+        actual = Decimal(token)
+    except InvalidOperation:
+        return False
+    if not actual.is_finite():
+        return False
+    unit = Decimal(1).scaleb(wanted.adjusted() - 8) if wanted else Decimal(0)
+    return abs(actual - wanted) * 2 <= unit
+
+
 def _channel(path, frames, fps, ids, components, *, keep=False):
     name = path.stem
     expected_ids = set(ids)
@@ -59,10 +74,9 @@ def _channel(path, frames, fps, ids, components, *, keep=False):
                 actual = float(time[1]) if time else math.nan
                 # %g suppresses trailing zeroes. '0.3' is valid for 9/30, but cannot also denote 10/30.
                 if not math.isfinite(actual) or actual <= previous or (
-                    format(expected, ".9g") == format((frame - 1) / fps, ".9g")
-                    or abs(actual - expected) > min(0.001 / fps, 1e-5 * max(1, abs(expected)))
+                    format(expected, ".9g") == format((frame - 1) / fps, ".9g") or not _printed_as(time[1], expected)
                 ):
-                    reject(i, "time", f"Expected a distinct absolute frame time {expected:g}")
+                    reject(i, "time", f"Expected the absolute frame time {expected:.9g} as printed")
                 previous = actual
                 tokens.append(time[1])
                 if not re.fullmatch(r"\*Data\s*=\s*" + re.escape(name), source.readline().strip()):

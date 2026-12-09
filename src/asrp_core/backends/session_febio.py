@@ -58,7 +58,8 @@ def _output(plan):
             + "".join(entries) + '</logfile></Output>')
 
 
-def plan_segment(snapshot, effective, settings):
+def plan_segment(snapshot, effective, settings, prior=None):
+    """`prior`: the parent state's sealed input, for the rotation a continued body's row 0 follows on from."""
     record = snapshot.record
     first, last = effective["start_frame"], effective["end_frame"]
     fps = record["physical"]["values"]["fps"]
@@ -70,10 +71,12 @@ def plan_segment(snapshot, effective, settings):
     tracks = {body["object_id"]: effective["drivers"][channels[body["driver_id"]]] if body["driver_id"] else
               [writer.IDENTITY] * len(times) for body in record["bodies"]}
     smooth = effective["interpolation"] == "smooth"
+    before = {body["object_id"]: writer.seam_rotation(prior, body["driver_id"], channels[body["driver_id"]])
+              for body in record["bodies"] if prior is not None and body["driver_id"]}
     rigid, curves = writer.rigid_motion(record["bodies"], {r["object_id"]: r for r in numbering["body_rows"]},
                                        tracks, record["physics_length_scale"], times,
                                        substeps * settings["segment_settings"]["smooth_samples_per_substep"]
-                                       if smooth else 0)
+                                       if smooth else 0, before)
     points = [[t, dt] for t in times]
     gravity = numbering["gravity_controller"]
     must = numbering["must_points_controller"]
@@ -103,10 +106,28 @@ def write(path, snapshot, effective, values, output, rigid, controllers, *, root
                    f'<Archive>{PARENT}</Archive>\n<LoadData>\n' + "\n".join(lines)
                    + '\n</LoadData>\n<Step><step id="2">\n' + ctl + '\n</step></Step>\n</febio_restart>\n')
     path.write_bytes(content.encode("ascii"))
-    _verify(path, root, values, steps, dt, must, plot, controllers, output, numbering)
+    _verify(path, root, values, steps, dt, must, plot, controllers, output, numbering, snapshot.record["bodies"])
 
 
-def _verify(path, root, values, steps, dt, must, plot, controllers, output, numbering):
+def _rigid_operations(bodies, numbering):
+    """What the root input does to each rigid body, one entry per rigid_bc: a fixed body's six fixed degrees of
+    freedom, or a moving body's type, controller and multiplier per degree of freedom."""
+    rows = {row["object_id"]: row for row in numbering["body_rows"]}
+    out = []
+    for body in bodies:
+        if not body["solver"]:
+            continue
+        row = rows[body["object_id"]]
+        if body["motion"] == "fixed":
+            out.append((row["domain"], "rigid_fixed", tuple((d + "_dof", "1") for d in writer.RIGID_DOFS)))
+            continue
+        for i, dof in enumerate(body["dofs"]):
+            out.append((row["domain"], "rigid_displacement" if i < 3 else "rigid_rotation",
+                        (dof, row["controllers"][dof], 1.0)))
+    return sorted(out, key=repr)
+
+
+def _verify(path, root, values, steps, dt, must, plot, controllers, output, numbering, bodies):
     def check(condition, element):
         v2.require(condition, "model.feb", f"Written {element} differs from the segment plan")
 
@@ -151,10 +172,17 @@ def _verify(path, root, values, steps, dt, must, plot, controllers, output, numb
                   and request.get("delim") == ",", name)
             check([int(t) for t in request.text.split(",")] == output[name], name + " IDs")
         check([v.get("type") for v in doc.findall("Output/plotfile/var")] == ["displacement"], "plotfile")
-        actual_bcs = {(bc.findtext("rb"), bc.findtext("dof")): int(bc.find("value").get("lc"))
-                      for bc in doc.findall("Rigid/rigid_bc") if bc.find("value") is not None}
-        expected_bcs = {(body["domain"], dof): cid for body in numbering["body_rows"]
-                        for dof, cid in body["controllers"].items()}
-        check(actual_bcs == expected_bcs, "rigid_bc")
+        actual_bcs = []
+        for bc in doc.findall("Rigid/rigid_bc"):
+            if bc.get("type") == "rigid_fixed":
+                what = tuple((child.tag, child.text) for child in bc if child.tag != "rb")
+            else:
+                value = bc.find("value")
+                check(sorted(child.tag for child in bc) == ["dof", "rb", "value"], "rigid_bc")
+                what = (bc.findtext("dof"), int(value.get("lc")), float(value.text))
+            actual_bcs.append((bc.findtext("rb"), bc.get("type"), what))
+        # every operation with its type, controller, multiplier and how often it is written (a curve FEBio scales by
+        # zero, or applies twice, is another motion than the one that was sampled)
+        check(sorted(actual_bcs, key=repr) == _rigid_operations(bodies, numbering), "rigid_bc")
     except (AttributeError, ET.ParseError, ValueError, TypeError, KeyError) as exc:
         raise RevisionError("invalid", f"Malformed solver input element: {exc}", "model.feb") from exc

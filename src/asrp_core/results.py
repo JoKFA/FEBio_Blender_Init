@@ -30,6 +30,8 @@ MANIFEST_FIELDS = {"format", "subject", "scene", "coordinates", "producer", "evi
                    "surfaces", "streams", "rigid_tracks"}
 COORDINATES = {"length_unit": "mm", "up": "Z", "space": "world", "vertex_order": "source_rows_0_based"}
 ADAPTER = "asrp-legacy-results/1"
+SESSION_KINDS = ("session_state", "session_state_export")
+SESSION_EVIDENCE = (STATE_NAME, "segment.json")  # files only a session state or its exported package holds
 
 
 class ResultsRead(NamedTuple):
@@ -153,7 +155,12 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
         check_required_marker(root)
     if root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name) and kind != "session_state":
         raise RevisionError("invalid", "Expected a session state manifest", f"{name}#/subject/kind")
-    if kind in ("session_state", "session_state_export"):
+    if kind not in SESSION_KINDS and any(os.path.lexists(root / member) for member in SESSION_EVIDENCE):
+        # a session state is known by its evidence before its kind is believed: a kind that contradicts it is
+        # refused here and never handed to the reader of older runs
+        raise RevisionError("invalid", "The folder holds a session state, which its subject kind contradicts",
+                            f"{name}#/subject/kind", list(SESSION_KINDS), kind)
+    if kind in SESSION_KINDS:
         from asrp_core import session_results  # it imports this module
 
         (session_results.verify_live if kind == "session_state" else session_results.verify_package)(root, value)
