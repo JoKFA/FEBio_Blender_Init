@@ -11,7 +11,7 @@ from asrp_core.revision_store import RevisionError
 
 
 def solve_log(path, code, end_frame, fps, archive):
-    converged, final_dump, normal, failed = [], False, False, False
+    converged, tokens, final_dump, normal, failed = [], [], False, False, False
     if path.is_file():
         with path.open(encoding="ascii", errors="replace") as source:
             for line in source:
@@ -19,6 +19,7 @@ def solve_log(path, code, end_frame, fps, archive):
                 if match:
                     try:
                         converged.append(float(match[1]))
+                        tokens.append(match[1])
                     except ValueError:
                         failed = True
                     final_dump = False
@@ -28,25 +29,30 @@ def solve_log(path, code, end_frame, fps, archive):
                 failed |= febio.ERROR_TERMINATION in line or "No contact pairs found" in line
     planned = end_frame / fps
     if code or failed or not normal or not converged:
-        raise RevisionError("solver_failed", "FEBio did not finish normally or reported a solver error",
-                            path.name, actual=code)
-    if converged[-1] != float(format(planned, ".6g")) or not final_dump:
+        # FEBio's own reason, read as the candidate run reads it (checks.solve_log)
+        failure = febio.read_failure(path)
+        message = failure.message if failure else "FEBio did not finish normally or reported a solver error"
+        raise RevisionError("solver_failed", message, path.name, actual=code)
+    if any(b <= a for a, b in zip(converged, converged[1:])):
+        raise RevisionError("solver_failed", "The log's converged times do not strictly increase", path.name)
+    # the log prints times with 6 significant digits: the planned end as printed, within half a unit of its last digit
+    if not _printed_as(tokens[-1], planned, 6) or not final_dump:
         raise RevisionError("solver_failed", "Expected final convergence at the planned time followed by a final dump",
                             path.name, planned, converged[-1])
     return converged
 
 
-def _printed_as(token, expected):
-    """Whether a record's time token is the planned time as FEBio prints it: the planned time written with 9
-    significant digits, or within half a unit of that rendering's last (ninth) digit."""
-    wanted = Decimal(format(expected, ".9g"))
+def _printed_as(token, expected, digits=9):
+    """Whether a time token is the planned time as FEBio prints it: the planned time written with `digits`
+    significant digits (9 in the records, 6 in the log), or within half a unit of that rendering's last digit."""
+    wanted = Decimal(format(expected, f".{digits}g"))
     try:
         actual = Decimal(token)
     except InvalidOperation:
         return False
     if not actual.is_finite():
         return False
-    unit = Decimal(1).scaleb(wanted.adjusted() - 8) if wanted else Decimal(0)
+    unit = Decimal(1).scaleb(wanted.adjusted() - (digits - 1)) if wanted else Decimal(0)
     return abs(actual - wanted) * 2 <= unit
 
 

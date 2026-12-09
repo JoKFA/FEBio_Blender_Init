@@ -322,9 +322,9 @@ asrp session create REVISION --store STORE --profile PROFILE --out SESSION [--ex
 
 ```text
 # real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
-asrp session create dd70739bff4221a4df3995a5d49721fd35556bcefed6972d196f5ca855917734 --store store --expect-store-id 0cc3a5f2-e2b2-489b-885f-3f681ab57d87 --profile profile.json --out session_01 --threads 1
+asrp session create 80e51353995a126e4feaf7bfd34fd192ff915bcba3270dcd6f0d9d50ddb0a2ab --store store --expect-store-id 4f710750-8db8-4cdd-af36-32a5e4e9f5be --profile profile.json --out session_01 --threads 1
 # exit 0, stdout:
-{"build_id":"a6e6fd72ca17533ee1f53827705a0293519254bcfc6ef10713c8fc1d24c147e9","manifest":"session.json","revision":"dd70739bff4221a4df3995a5d49721fd35556bcefed6972d196f5ca855917734","session_id":"3b2ce55a-4049-4600-bbe6-860429d7e82e","store_id":"0cc3a5f2-e2b2-489b-885f-3f681ab57d87","warnings":[]}
+{"build_id":"6113e1681e65d9a5774331623737ca808413b02644ef561d86efbc751cfcbe53","manifest":"session.json","revision":"80e51353995a126e4feaf7bfd34fd192ff915bcba3270dcd6f0d9d50ddb0a2ab","session_id":"5b5a7b0c-25b7-4be3-802b-78d7d18a05b4","store_id":"4f710750-8db8-4cdd-af36-32a5e4e9f5be","warnings":[]}
 ```
 
 可能遇到的拒绝：
@@ -362,15 +362,15 @@ asrp session advance SESSION --parent {root|STATE} --segment FILE [--timeout SEC
 # 1. root segment (gravity settle, examples/t47/root_gravity.json)
 asrp session advance session_01 --parent root --segment root_gravity.json
 # exit 0, stdout:
-{"parent_state_id":null,"results":"states/d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b/results.json","results_sha256":"d4a340d35841e3d1f9a3f9b1056328feb1ee728c6aa1cd1ff56c2f039dbd88c1","reused":false,"session_id":"3b2ce55a-4049-4600-bbe6-860429d7e82e","state_id":"d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b","warnings":[]}
+{"parent_state_id":null,"results":"states/04725ee15adb771805d1fa9ea861c3e8838287dc5c487cffc1341a0598c2703e/results.json","results_sha256":"04ab068139eed9405043ecdaccb3ce906a00af9501cea873a872fe242fcbd62d","reused":false,"session_id":"5b5a7b0c-25b7-4be3-802b-78d7d18a05b4","state_id":"04725ee15adb771805d1fa9ea861c3e8838287dc5c487cffc1341a0598c2703e","warnings":[]}
 
 # 2. child segment from the root state (examples/t47/child_move.json)
-asrp session advance session_01 --parent d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b --segment child_move.json --timeout 600
+asrp session advance session_01 --parent 04725ee15adb771805d1fa9ea861c3e8838287dc5c487cffc1341a0598c2703e --segment child_move.json --timeout 600
 # exit 0, stdout:
-{"parent_state_id":"d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b","results":"states/b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf/results.json","results_sha256":"90acbc8403d0e9d58ba395c3293a2d9976487c2da94af0625f4236b8d11210dd","reused":false,"session_id":"3b2ce55a-4049-4600-bbe6-860429d7e82e","state_id":"b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf","warnings":[]}
+{"parent_state_id":"04725ee15adb771805d1fa9ea861c3e8838287dc5c487cffc1341a0598c2703e","results":"states/662e3d9a9021ee13fa8e8da06fc46f67d031405d84f031f239dc166c6f4703e7/results.json","results_sha256":"b72ac4554e044f1170b6e5f095485a9f4ec1dbe6bbe8c240cdef297ba7082243","reused":false,"session_id":"5b5a7b0c-25b7-4be3-802b-78d7d18a05b4","state_id":"662e3d9a9021ee13fa8e8da06fc46f67d031405d84f031f239dc166c6f4703e7","warnings":[]}
 
 # refusal: the child's landmark channel pulled back to zero at the seam (examples/t47/child_bad.json)
-asrp session advance session_01 --parent b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf --segment child_bad.json
+asrp session advance session_01 --parent 662e3d9a9021ee13fa8e8da06fc46f67d031405d84f031f239dc166c6f4703e7 --segment child_bad.json
 # exit 1, stderr:
 {"actual":[0.0,0.0,0.0],"at":"child_bad.json#/landmarks/lm_a/0","code":"invalid","expected":[0.0,0.3,0.0],"message":"Seam mismatch for 'lm_a'"}
 ```
@@ -402,9 +402,9 @@ asrp session clear-archive SESSION --state STATE
 
 ```text
 # real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
-asrp session clear-archive session_01 --state d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b
+asrp session clear-archive session_01 --state 04725ee15adb771805d1fa9ea861c3e8838287dc5c487cffc1341a0598c2703e
 # exit 0, stdout:
-{"removed":true,"session_id":"3b2ce55a-4049-4600-bbe6-860429d7e82e","state_id":"d728e3687c9a5c99b130615163cd32659d0196fe35de58bfc09b4295a6359b7b"}
+{"removed":true,"session_id":"5b5a7b0c-25b7-4be3-802b-78d7d18a05b4","state_id":"04725ee15adb771805d1fa9ea861c3e8838287dc5c487cffc1341a0598c2703e"}
 ```
 
 可能遇到的拒绝：
@@ -430,9 +430,9 @@ stdout 的 `results_sha256` 是新包自己的清单摘要，可直接交给 `re
 
 ```text
 # real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
-asrp results export-state session_01/states/b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf/results.json --out %CD%/exported_child --expect-sha256 90acbc8403d0e9d58ba395c3293a2d9976487c2da94af0625f4236b8d11210dd
+asrp results export-state session_01/states/662e3d9a9021ee13fa8e8da06fc46f67d031405d84f031f239dc166c6f4703e7/results.json --out %CD%/exported_child --expect-sha256 b72ac4554e044f1170b6e5f095485a9f4ec1dbe6bbe8c240cdef297ba7082243
 # exit 0, stdout:
-{"manifest":"results.json","results_sha256":"bb2716d424f0a8db05046bfd1a5098ac548ac5ec4e202420bf0e396b85c9d9dc","source_results_sha256":"90acbc8403d0e9d58ba395c3293a2d9976487c2da94af0625f4236b8d11210dd","state_id":"b7c5569f748f5d5e2734d0434499f8e47b98e41cfc83b7412ff4e057099dbddf"}
+{"manifest":"results.json","results_sha256":"8337a338e69a36c40ac933068bd474a88ceed3989888044b208749535a9209a4","source_results_sha256":"b72ac4554e044f1170b6e5f095485a9f4ec1dbe6bbe8c240cdef297ba7082243","state_id":"662e3d9a9021ee13fa8e8da06fc46f67d031405d84f031f239dc166c6f4703e7"}
 ```
 
 可能遇到的拒绝：

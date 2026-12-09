@@ -31,6 +31,30 @@ def _gravity(snapshot, oid, rest, display, edges, init):
                                    range(max(1, end - checks.SETTLE_FRAMES + 1), end + 1))
 
 
+SAG_WARNING = "sag_outside_estimate"
+NO_SAG_FRACTION = 1e-6  # a sag of at most this fraction of the estimate: gravity had no visible effect
+
+
+def _sag(result, oid, sid, pointer, warnings):
+    """Check c of a gravity root (3.1): the one-fixed-end estimate is no gate for a tissue held in several places. Only
+    a sag of at most NO_SAG_FRACTION of the estimate is refused; outside the band [1/SAG_FACTOR, SAG_FACTOR] x the
+    estimate the state publishes with a `sag_outside_estimate` warning."""
+    if result.passed is None:
+        return _verdict(result)
+    sag, expected = result.numbers["mean_sag_along_gravity_mm"], result.numbers["expected_sag_mm"]
+    band = [1 / plausibility.SAG_FACTOR, plausibility.SAG_FACTOR]
+    threshold = dict(refused_at_or_below_mm=NO_SAG_FRACTION * expected, warning_band_mm=result.numbers["range_mm"])
+    if sag <= NO_SAG_FRACTION * expected:
+        raise RevisionError("invalid", f"Gravity had no visible effect on the tissue: {result.message}. Lengthen the "
+                            "gravity window.", pointer, actual=sag, expected=expected)
+    if not result.passed:
+        warnings.append(dict(code=SAG_WARNING, object_id=oid, surface_id=sid, actual=sag, expected=expected,
+                             ratio=sag / expected, band=band,
+                             message="The estimate assumes a tissue fixed at one end; a tissue held in several places "
+                                     "sags less than it, which is normal"))
+    return dict(applicable=True, passed=True, reason=result.message, threshold=threshold, measurement=result.numbers)
+
+
 def _anchors(snapshot, edges, positions, columns, tracks, root):
     observations = {anchor: edge["target_object_id"] for edge in edges for level in edge["discrete"]
                     for _, anchor, _ in level["pairs"]}
@@ -80,7 +104,7 @@ def evaluate(snapshot, effective, frames, columns, positions, node_frames, track
             b = plausibility.follows_bones(hard, mesh.nodes, nodes, rest, physics, tracks)
             per_b[sid] = _gate(b, at + "b", plausibility.HARD_TOLERANCE_MM)
             c = _gravity(snapshot, oid, rest, physics, edges, effective["initialization"])
-            per_c[sid] = _gate(c, at + "c", c.numbers.get("range_mm"), ". Lengthen the gravity window.")
+            per_c[sid] = _sag(c, oid, sid, at + "c", report["warnings"])
         for name, per in (("b", per_b), ("c", per_c)):
             applicable = any(v["applicable"] for v in per.values())
             verdicts[name] = dict(applicable=applicable, passed=True if applicable else None,

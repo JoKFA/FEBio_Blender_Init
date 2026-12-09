@@ -108,7 +108,9 @@ def _scene_value(table, key, at):
     if value is None:
         return None
     pointer = f"{at}/{key}"
-    v2.require(v2.VALUE_CHECKS[key](value), pointer, "Unsupported value", actual=value)
+    # the scene's session defaults follow the settings file's rules (substeps of type int: 2.0 is refused, so the
+    # solver is never given a float step count)
+    v2.require(_FILE_CHECKS.get(key, v2.VALUE_CHECKS[key])(value), pointer, "Unsupported value", actual=value)
     return value, {"from": "scene", "pointer": pointer}
 
 

@@ -460,7 +460,7 @@ EDITS = {"every stream removed": _drop_streams, "the final streams removed": _dr
          _last_frame_is_first, "Sol's case: last frame replaced and execution failed": _sol_case,
          "subject.build_id": _at(("subject", "build_id"), "0" * 64),
          "subject.session_id": _at(("subject", "session_id"), "00000000-0000-4000-8000-000000000000"),
-         "subject.continuable": _at(("subject", "continuable"), False),
+         "subject.continuable": _at(("subject", "continuable"), lambda v: not v),
          "subject.recorded_run_id": _at(("subject", "recorded_run_id"), "run"),
          "scene.verification": _at(("scene", "verification"), "none"),
          "coordinates.length_unit": _at(("coordinates", "length_unit"), "cm"),
@@ -811,11 +811,15 @@ def test_g38_converged_times_that_do_not_strictly_increase_are_refused(world, or
     assert len(ts.calls(journal)) == 1 and ts.names(s) == []
 
 
-def test_g38_a_non_empty_file_that_is_not_a_febio_dump_is_refused_before_publishing(world):
+@pytest.mark.parametrize("kind, says", [("random64", "short"), ("bad_head", "start"), ("start_time", "end time")])
+def test_g38_a_non_empty_file_that_is_not_a_febio_dump_is_refused_before_publishing(world, kind, says):
     """Sol review, G-38 (3.2 "续算缓存"): any non-empty file was sealed as the restart archive. The run leaves 64
-    pseudo-random bytes as its archive; the advance refuses, publishes nothing and leaves the pointer alone."""
-    s = fresh(world, "g38d")
+    pseudo-random bytes, a full archive whose FEBio head (int32 6, int32 5, "solid", measured on real 4.13 dumps) is
+    broken, or a full archive stamped with the segment's start time; the advance refuses each for its own reason,
+    publishes nothing and leaves the pointer alone."""
+    s = fresh(world, "g38" + kind[:2])
     before = ts.pointer(s)
-    proc, _, journal = go(world, s, "root", moving_root(), "g38d", archive_bytes="random64")
-    refused(proc, "solver_failed")
+    proc, _, journal = go(world, s, "root", moving_root(), "g38" + kind[:2], archive_bytes=kind)
+    err = refused(proc, "solver_failed")
+    assert says in json.dumps(err).lower(), err
     assert len(ts.calls(journal)) == 1 and ts.names(s) == [] and ts.pointer(s) == before

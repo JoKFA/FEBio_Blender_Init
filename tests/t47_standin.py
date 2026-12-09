@@ -71,7 +71,8 @@ Added for the last review round (G-33, G-38), each a spec key and each changing 
   rendering (the planned end judged at the log's print precision, G-33);
 - `converged_order` (`"swap"` or `"repeat"`): the log's first two converged times swap places, or the second repeats the
   first (the last one, the planned end, is untouched: only strictly increasing times tell, G-38);
-- `archive_bytes` (`"random64"`): the archive file the run leaves behind is 64 pseudo-random bytes, not an archive (G-38).
+- `archive_bytes` (G-38): the archive file the run leaves behind is `"random64"` 64 pseudo-random bytes, `"bad_head"`
+  a full archive with its first byte flipped, or `"start_time"` a full archive stamped with the segment's start time.
 
 Defects: too_few, wrong_time, truncated_row, no_final_dump, dump_before_last, error_termination, abnormal_exit,
 short_log (the raw-record gate of 2.9 and the log reading must catch each).
@@ -84,6 +85,7 @@ import os
 import random
 import shutil
 import stat
+import struct
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -287,15 +289,23 @@ def positions(model: Model, curves: dict, t: float, spec: dict, control: dict) -
 # --- the archive -----------------------------------------------------------------------------------------------------
 
 
+# Real FEBio 4.13 dumps start with int32 6, int32 5, "solid", then the dump time and the time step as float64
+# (measured on the harness cube and the T-47 scene, 2026-12-09); the stand-in writes the same 29 bytes first.
+DUMP_HEAD = struct.pack("<ii", 6, 5) + b"solid"
+
+
 def write_archive(path: Path, doc: dict) -> None:
     body = json.dumps(doc, sort_keys=True)
-    path.write_text(json.dumps({"magic": ARCHIVE_MAGIC, "sha256": hashlib.sha256(body.encode()).hexdigest(),
-                                "body": body}), encoding="utf-8")
+    outer = json.dumps({"magic": ARCHIVE_MAGIC, "sha256": hashlib.sha256(body.encode()).hexdigest(), "body": body})
+    path.write_bytes(DUMP_HEAD + struct.pack("<dd", float(doc.get("time", 0.0)), 0.0) + outer.encode("utf-8"))
 
 
 def read_archive(path: Path) -> dict | None:
     try:
-        outer = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        if not raw.startswith(DUMP_HEAD):
+            return None
+        outer = json.loads(raw[len(DUMP_HEAD) + 16:].decode("utf-8"))
         if outer.get("magic") != ARCHIVE_MAGIC or hashlib.sha256(outer["body"].encode()).hexdigest() != outer["sha256"]:
             return None
         return json.loads(outer["body"])
@@ -480,6 +490,13 @@ def main(argv: list[str]) -> int:
         write_archive(Path(dump_name), {**state, "time": t0})  # only the start write happened
     if spec.get("archive_bytes") == "random64" and dump_level is not None:
         Path(dump_name).write_bytes(random.Random(38).randbytes(64))
+    if spec.get("archive_bytes") in ("bad_head", "start_time") and dump_level is not None:
+        raw = bytearray(Path(dump_name).read_bytes())
+        if spec["archive_bytes"] == "bad_head":
+            raw[0] ^= 0xFF  # one byte of the 13-byte head
+        else:  # a full-size dump stamped with the segment's start time: the end-of-segment write never happened
+            raw[len(DUMP_HEAD):len(DUMP_HEAD) + 8] = struct.pack("<d", float(t0))
+        Path(dump_name).write_bytes(bytes(raw))
 
     converged = [i for i, line in enumerate(lines) if line.startswith("------- converged at time")]
     if spec.get("last_converged_token") is not None and converged:

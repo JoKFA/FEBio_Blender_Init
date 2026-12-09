@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -29,6 +30,28 @@ from asrp_core.revision_store import RevisionError
 
 # The deepest file of a session must stay within Windows' 259 characters.
 MAX_OUT_PATH = 100
+# What `session create` seals in session.json#/seal and `advance` and `clear-archive` check before they act (3.2).
+SEALED = ("build_id", "output_plan", "policy", "solver_settings")
+# The restart archive's structural check (pit 24): a FEBio 4.13 dump holds the state of every node of the model, so it
+# is never shorter than one float64 3-vector per node the output plan observes. Measured: 1,827 bytes a node on the
+# 404-node T-46 cube, 2,290 on the 197-node T-47 scene; a 64-byte file is refused.
+ARCHIVE_BYTES_PER_NODE = 24
+# Every FEBio 4.13 dump measured starts with int32 6, int32 5, "solid", then the float64 time it was dumped at, which
+# for the final dump equals end_frame / fps exactly (six dumps of three root/child chains, difference 0.0).
+DUMP_HEAD = struct.pack("<ii", 6, 5) + b"solid"
+DUMP_TIME_TOLERANCE_S = 1e-9
+
+
+def _seal(meta):
+    return sr.digest({key: meta[key] for key in SEALED})
+
+
+def _check_seal(meta):
+    """The locked members of session.json as `session create` sealed them: an edit after create would make every
+    later state run with other settings than the ones its identity records."""
+    if meta.get("seal") != _seal(meta):
+        raise RevisionError("digest_mismatch", "session.json differs from what session create sealed",
+                            "session.json#/solver_settings")
 
 
 def _env(exe, threads):
@@ -72,9 +95,10 @@ def create(args):
             (stage / solver_settings.FILE_NAME).write_bytes(given)
         sid = str(uuid4())
         source = dict(revision=args.revision, store_id=created["store_id"], format=v2.FORMAT)
-        sr.put(stage, "session.json", dict(format="asrp-session/1", session_id=sid, scene=source,
-               build="build/build.json", build_id=created["build_id"], solver_settings=settings,
-               policy=sr.POLICY, output_plan="comparison" if args.comparison else "ordinary"))
+        meta = dict(format="asrp-session/1", session_id=sid, scene=source, build="build/build.json",
+                    build_id=created["build_id"], solver_settings=settings, policy=sr.POLICY,
+                    output_plan="comparison" if args.comparison else "ordinary")
+        sr.put(stage, "session.json", dict(meta, seal=_seal(meta)))
         sr.put(stage, session_store.CURRENT, dict(format=session_store.CURRENT_FORMAT, session_id=sid, state_id=None))
         (stage / "states").mkdir()
         (stage / "work").mkdir()
@@ -93,15 +117,17 @@ def _check_env(locked, exe):
                                 "session.json#/solver_settings/environment/" + key, locked[key], value)
 
 
-def _parent(root, parent_id):
+def _parent(root, parent_id, snapshot):
+    """The parent state, read whole by the reader of a live state with the build `advance` already verified, and
+    the effective input it sealed."""
     if parent_id == "root":
         return None, None
     v2.require(v2.digest(parent_id), "--parent", "Expected root or a published state ID")
     folder = store.resolved_under(root, "states/" + parent_id)
     if not folder.is_dir():
         raise RevisionError("missing", "Parent state is absent", "--parent")
-    results.read_results_file(folder)
-    return folder, results.read_json_member(folder, "input.json")
+    _, effective = sr.read_live(folder, snapshot)
+    return folder, effective
 
 
 def _copy_cache(parent, work):
@@ -152,11 +178,24 @@ def _run(folder, console_path, exe, source, root, threads, timeout, first, last,
                 wall_seconds=time.monotonic() - start, febio_version=febio.version(folder / "model.log"))
 
 
-def _seal_cache(folder, parent):
+def _seal_cache(folder, parent, output, end_s):
     cache = {}
-    for key, name in (("archive", backend.ARCHIVE), ("plot", backend.PLOT)):
+    for name in (backend.ARCHIVE, backend.PLOT):
         if not (folder / name).is_file() or not (folder / name).stat().st_size:
             raise RevisionError("solver_failed", "Missing restart output " + name, "model.log")
+    least, size = ARCHIVE_BYTES_PER_NODE * len(output["positions"]), (folder / backend.ARCHIVE).stat().st_size
+    if size < least:
+        raise RevisionError("solver_failed", "The restart archive is too short to be a FEBio dump of this model",
+                            "model.log", least, size)
+    with open(folder / backend.ARCHIVE, "rb") as archive:
+        head = archive.read(len(DUMP_HEAD) + 8)
+    if not head.startswith(DUMP_HEAD) or len(head) < len(DUMP_HEAD) + 8:
+        raise RevisionError("solver_failed", "The restart archive does not start like a FEBio dump", "model.log")
+    (dumped,) = struct.unpack("<d", head[len(DUMP_HEAD):])
+    if not abs(dumped - end_s) <= DUMP_TIME_TOLERANCE_S:
+        raise RevisionError("solver_failed", "The restart archive was not dumped at the segment's end time",
+                            "model.log", end_s, dumped)
+    for key, name in (("archive", backend.ARCHIVE), ("plot", backend.PLOT)):
         (folder / "cache").mkdir(exist_ok=True)
         (folder / name).rename(folder / "cache" / name)
         ref = sr.file_ref(folder, "cache/" + name, key)
@@ -177,15 +216,20 @@ def _session(args):
 
 
 def advance(args):
+    # the rule `session create` applies to --out, before anything is read: a moved session may break it (2.9)
+    where = str(args.session.resolve())
+    v2.require(where.isascii(), "SESSION", "The session needs an ASCII path")
+    v2.require(len(where) <= MAX_OUT_PATH, "SESSION",
+               f"The session's full path is longer than {MAX_OUT_PATH} characters", actual=len(where))
     session, meta = _session(args)
     with session_store.writer(session):
         return _advance(session, meta, args)
 
 
-def _reuse(session, meta, ident, state_id):
+def _reuse(session, meta, ident, state_id, snapshot):
     """An identical request that was already published: verify the whole state, make it current, start no solver. A
     state that no longer matches its own digests is refused and left as it is, never computed over."""
-    read = results.read_results_file(session_store.state_folder(session, state_id))
+    read, _ = sr.read_live(session_store.state_folder(session, state_id), snapshot)
     session_store.set_current(session, meta["session_id"], state_id)
     # A writer killed between its two publication steps left its progress file saying `publishing`; this request
     # finished its work, and the lock says no writer is alive.
@@ -200,13 +244,14 @@ def _advance(session, meta, args):
     if meta["policy"] != sr.POLICY:  # never judged by this program's own rules in place of the pinned ones
         raise RevisionError("unsupported", "The session is pinned to submission rules this program does not have",
                             "session.json#/policy", sr.POLICY, meta["policy"])
-    snapshot = build.load(session / "build")
+    snapshot = build.load(session / "build")  # reads and verifies only: the build's own refusal comes first
     if snapshot.record["build_id"] != meta["build_id"]:
         raise RevisionError("digest_mismatch", "Session build differs", "build.json#/build_id")
+    _check_seal(meta)  # before the solver, a reuse or the parent's cache is touched
     exe = _exe()
     locked = meta["solver_settings"]
     _check_env(locked["environment"], exe)
-    parent, prior = _parent(session, args.parent)
+    parent, prior = _parent(session, args.parent, snapshot)
     raw = results.read_member(args.segment.resolve().parent, args.segment.name)
     effective, ignored = segment.resolve(raw, args.segment.name, snapshot, prior)
     root = parent is None
@@ -224,7 +269,8 @@ def _advance(session, meta, args):
                  output_plan_sha256=sr.digest(output), policy=sr.POLICY)
     state_id = sr.digest(ident)
     if os.path.lexists(session_store.state_folder(session, state_id)):
-        return _reuse(session, meta, ident, state_id)  # before the parent's cache is looked at: reuse needs none
+        # before the parent's cache is looked at: reuse needs none
+        return _reuse(session, meta, ident, state_id, snapshot)
     first, last = effective["start_frame"], effective["end_frame"]
     fps = snapshot.record["physical"]["values"]["fps"]
     attempt = session_store.Attempt(session, last)
@@ -239,7 +285,7 @@ def _advance(session, meta, args):
         solved = _run(folder, attempt.console, exe, source, root, locked["environment"]["threads_requested"],
                       args.timeout, first, last, fps, progress)
         progress("checking", last)
-        cache = _seal_cache(folder, parent)
+        cache = _seal_cache(folder, parent, output, last / fps)
         measured, facts = session_records.observations(folder, output, first, last, fps)
         frames, bodies, columns, positions, nodes, layers = sr.project(snapshot, effective, tracks, output, measured)
         report = session_checks.evaluate(snapshot, effective, frames, columns, positions, nodes, bodies, layers)
@@ -257,8 +303,7 @@ def _advance(session, meta, args):
                           ("attempt", solved), ("state", dict(format=sr.STATE_FORMAT, identity=ident, cache=cache))):
             sr.put(folder, name + ".json", doc)
         sha = sr.publish_manifest(folder, snapshot, ident, frames, bodies, layers, report["warnings"],
-                                  {"segment.json": "asrp-segment/1", "samples.json": samples["format"],
-                                   "checks.json": sr.POLICY, "attempt.json": "json", "state.json": sr.STATE_FORMAT})
+                                  sr.EVIDENCE_FORMATS)
         progress("publishing", last)
         attempt.publish(session, state_id)
         session_store.set_current(session, meta["session_id"], state_id)
@@ -279,6 +324,7 @@ def clear_archive(args):
     no longer be continued from. Its digests are not checked: clearing is the remedy for a damaged cache."""
     session, meta = _session(args)
     with session_store.writer(session):
+        _check_seal(meta)
         v2.require(v2.digest(args.state), "--state", "Expected a published state ID")
         folder = session_store.state_folder(session, args.state)
         if not folder.is_dir():
