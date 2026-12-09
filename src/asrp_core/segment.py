@@ -16,9 +16,9 @@ TIME_DIGITS = 9  # FEBio prints a record's time with this many significant digit
 def frame_times_are_distinct(first, last, fps):
     """Whether every frame after `first` up to `last` prints a time unlike the frame before it. Decided from the
     numbers alone, a decade of time at a go: a 9-digit rendering there moves in units of `unit`, and frames further
-    apart than one unit cannot share a rendering. Where they are closer, the frames of the segment in that decade are
-    compared (two soon coincide); a spacing equal to the unit to within rounding, or more than a million such frames,
-    counts as not distinct without looking."""
+    apart than one unit cannot share a rendering. Where they are not (a spacing of one unit, give or take rounding,
+    included: whole seconds at 1 fps from 1e8 s print distinctly, G-40), the frames of the segment in that decade are
+    compared; more than a million such frames count as not distinct without looking."""
     step = 1.0 / fps
     for exponent in range(math.floor(math.log10(max(first, 1) / fps)) - 1, math.floor(math.log10(last / fps)) + 2):
         unit = 10.0 ** (exponent - TIME_DIGITS + 1)
@@ -28,7 +28,7 @@ def frame_times_are_distinct(first, last, fps):
         stop = min(last, math.ceil(10.0 ** (exponent + 1) * fps))
         if start > stop:
             continue
-        if step >= unit * (1 - 1e-9) or stop - start > 1_000_000:
+        if stop - start > 1_000_000:
             return False
         if any(format(f / fps, ".9g") == format((f - 1) / fps, ".9g") for f in range(start, stop + 1)):
             return False

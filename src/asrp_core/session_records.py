@@ -9,9 +9,12 @@ import numpy as np
 from asrp_core import checks, febio
 from asrp_core.revision_store import RevisionError
 
+NO_CONTACT = "No contact pairs found"
+
 
 def solve_log(path, code, end_frame, fps, archive):
-    converged, tokens, final_dump, normal, failed = [], [], False, False, False
+    # `reasons`: the failures this reader recognises beyond FEBio's error box, each in plain words (G-43)
+    converged, tokens, final_dump, normal, failed, reasons = [], [], False, False, False, []
     if path.is_file():
         with path.open(encoding="ascii", errors="replace") as source:
             for line in source:
@@ -21,20 +24,25 @@ def solve_log(path, code, end_frame, fps, archive):
                         converged.append(float(match[1]))
                         tokens.append(match[1])
                     except ValueError:
-                        failed = True
+                        reasons.append(f"The log's converged time {match[1]!r} is not a number")
                     final_dump = False
                 if f"Restart point created. Archive name is {archive}." in line and converged:
                     final_dump = True
                 normal |= febio.NORMAL_TERMINATION in line
-                failed |= febio.ERROR_TERMINATION in line or "No contact pairs found" in line
+                failed |= febio.ERROR_TERMINATION in line
+                if NO_CONTACT in line and NO_CONTACT not in reasons:
+                    reasons.append(NO_CONTACT)
     planned = end_frame / fps
-    if code or failed or not normal or not converged:
-        # FEBio's own reason, read as the candidate run reads it (checks.solve_log)
+    if code or failed or reasons or not normal or not converged:
+        # FEBio's own reason, read as the candidate run reads it (checks.solve_log), then every other one recognised
         failure = febio.read_failure(path)
-        message = failure.message if failure else "FEBio did not finish normally or reported a solver error"
+        said = ([failure.message] if failure else []) + reasons
+        message = "; ".join(said) or "FEBio did not finish normally or reported a solver error"
         raise RevisionError("solver_failed", message, path.name, actual=code)
-    if any(b <= a for a, b in zip(converged, converged[1:])):
-        raise RevisionError("solver_failed", "The log's converged times do not strictly increase", path.name)
+    # FEBio prints these times with 6 significant digits, so healthy steps at a large absolute time print equal tokens
+    # (measured: three steps at 10000 s all print `10000`): a tie is no fault, a time that goes back is (G-40)
+    if any(b < a for a, b in zip(converged, converged[1:])):
+        raise RevisionError("solver_failed", "The log's converged times go back", path.name)
     # the log prints times with 6 significant digits: the planned end as printed, within half a unit of its last digit
     if not _printed_as(tokens[-1], planned, 6) or not final_dump:
         raise RevisionError("solver_failed", "Expected final convergence at the planned time followed by a final dump",

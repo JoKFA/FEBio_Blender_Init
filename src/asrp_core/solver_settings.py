@@ -120,13 +120,11 @@ def resolve(manifest, declared, *, executable_name, executable_sha256, threads_r
     solver, defaults = _tables(manifest)
     values, sources = {}, {}
     for key, default in _TABLE.items():
-        found = None
+        # the scene's declaration is judged even where the settings file wins: an invalid one is refused (G-42)
+        found = (_scene_value(defaults, key, "scene.json#/session_defaults") if key in MOVED else
+                 _scene_value(solver, key, "scene.json#/solver") if key == "analysis" else None)
         if key in declared:
             found = declared[key], {"from": "settings", "pointer": f"{FILE_NAME}#/{key}"}
-        elif key in MOVED:
-            found = _scene_value(defaults, key, "scene.json#/session_defaults")
-        elif key == "analysis":
-            found = _scene_value(solver, key, "scene.json#/solver")
         if found is None:
             if default is None:
                 raise RevisionError("invalid", f"Neither a settings file nor the scene's session defaults give {key}, "
@@ -144,9 +142,9 @@ def segment_settings(manifest, declared):
     the `--settings` file, else the scene's session defaults, else "linear". Sessions take it from the segment file."""
     _, defaults = _tables(manifest)
     key = "motion_between_frames"
+    found = _scene_value(defaults, key, "scene.json#/session_defaults")  # judged even where the file wins (G-42)
     if key in declared:
         interpolation = declared[key]
     else:
-        found = _scene_value(defaults, key, "scene.json#/session_defaults")
         interpolation = MOTION_BETWEEN_FRAMES[0] if found is None else found[0]
     return dict(interpolation=interpolation, smooth_samples_per_substep=SMOOTH_SAMPLES_PER_SUBSTEP)

@@ -48,8 +48,9 @@ def _seal(meta):
 
 def _check_seal(meta):
     """The locked members of session.json as `session create` sealed them: an edit after create would make every
-    later state run with other settings than the ones its identity records."""
-    if meta.get("seal") != _seal(meta):
+    later state run with other settings than the ones its identity records. A member that is gone is as much a change
+    as an edited one (G-41)."""
+    if any(key not in meta for key in SEALED) or meta.get("seal") != _seal(meta):
         raise RevisionError("digest_mismatch", "session.json differs from what session create sealed",
                             "session.json#/solver_settings")
 
@@ -241,13 +242,14 @@ def _reuse(session, meta, ident, state_id, snapshot):
 
 def _advance(session, meta, args):
     v2.require(v2.number(args.timeout) and args.timeout > 0, "--timeout")
-    if meta["policy"] != sr.POLICY:  # never judged by this program's own rules in place of the pinned ones
+    # never judged by this program's own rules in place of the pinned ones; a missing policy is the seal's refusal
+    if "policy" in meta and meta["policy"] != sr.POLICY:
         raise RevisionError("unsupported", "The session is pinned to submission rules this program does not have",
                             "session.json#/policy", sr.POLICY, meta["policy"])
     snapshot = build.load(session / "build")  # reads and verifies only: the build's own refusal comes first
+    _check_seal(meta)  # before the solver, a reuse or the parent's cache is touched
     if snapshot.record["build_id"] != meta["build_id"]:
         raise RevisionError("digest_mismatch", "Session build differs", "build.json#/build_id")
-    _check_seal(meta)  # before the solver, a reuse or the parent's cache is touched
     exe = _exe()
     locked = meta["solver_settings"]
     _check_env(locked["environment"], exe)
@@ -265,8 +267,8 @@ def _advance(session, meta, args):
     tracks, rigid, controllers, samples = backend.plan_segment(snapshot, effective, settings, prior)
     effective.update(curves=samples["curves"], must_points=samples["must_points"])
     ident = dict(version=1, session_id=meta["session_id"], parent_state_id=None if root else args.parent,
-                 build_id=meta["build_id"], input_sha256=sr.digest(effective), settings_sha256=sr.digest(settings),
-                 output_plan_sha256=sr.digest(output), policy=sr.POLICY)
+                 build_id=meta["build_id"], scene=sr.scene_of(snapshot.record), input_sha256=sr.digest(effective),
+                 settings_sha256=sr.digest(settings), output_plan_sha256=sr.digest(output), policy=sr.POLICY)
     state_id = sr.digest(ident)
     if os.path.lexists(session_store.state_folder(session, state_id)):
         # before the parent's cache is looked at: reuse needs none

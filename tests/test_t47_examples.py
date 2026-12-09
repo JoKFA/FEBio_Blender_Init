@@ -21,8 +21,8 @@ PAGE = Path(__file__).resolve().parents[1] / "docs" / "architecture" / "store-an
 FILES = ("root_gravity.json", "child_move.json", "child_bad.json", "session.json", "state.json", "results.json",
          "session-create.stdout.json", "advance-root.stdout.json", "advance-child.stdout.json",
          "advance-refusal.stderr.json", "clear-archive.stdout.json", "export-state.stdout.json")
-IDENTITY = {"version", "session_id", "parent_state_id", "build_id", "input_sha256", "settings_sha256",
-            "output_plan_sha256", "policy"}
+IDENTITY = {"version", "scene", "session_id", "parent_state_id", "build_id", "input_sha256", "settings_sha256",
+            "output_plan_sha256", "policy"}  # G-39: the identity names its scene
 
 
 def sha_canonical(value) -> str:
@@ -48,7 +48,7 @@ def agree(x: dict, page: str, raw_segments: dict[str, bytes]) -> None:
     assert session["format"] == "asrp-session/1" and session["build"] == "build/build.json"
     assert (create["session_id"], create["build_id"]) == (session["session_id"], session["build_id"])
     assert (create["revision"], create["store_id"]) == (session["scene"]["revision"], session["scene"]["store_id"])
-    # the two published states (3.2: state_id = sha256 of the canonical eight-field identity)
+    # the two published states (3.2: state_id = sha256 of the canonical nine-field identity, scene included, G-39)
     assert a["parent_state_id"] is None and a["session_id"] == b["session_id"] == session["session_id"]
     assert b["parent_state_id"] == a["state_id"] != b["state_id"]
     assert set(state["identity"]) == IDENTITY and state["format"] == "asrp-session-state/1"
@@ -57,6 +57,8 @@ def agree(x: dict, page: str, raw_segments: dict[str, bytes]) -> None:
     assert (ident["parent_state_id"], ident["session_id"], ident["build_id"]) == (a["state_id"], session["session_id"],
                                                                                    session["build_id"])
     assert ident["policy"] == session["policy"] == "asrp-session-checks/1" and ident["version"] == 1
+    assert ident["scene"] == session["scene"] == {"format": "asrp-scene/2", "store_id": create["store_id"],
+                                                   "revision": create["revision"]}  # G-39
     for out in (a, b):
         assert out["results"] == f"states/{out['state_id']}/results.json" and out["reused"] is False
     # the child's results manifest (3.2: 11 top keys, 9 subject keys; the digest is of the canonical bytes)

@@ -69,8 +69,12 @@ Added for the last review round (G-33, G-38), each a spec key and each changing 
   ` *  ERROR  *` header and the closing row of stars) before the termination banner, as real FEBio prints a failure;
 - `last_converged_token` (text): the log's LAST `converged at time` line carries this text instead of the 6-digit
   rendering (the planned end judged at the log's print precision, G-33);
-- `converged_order` (`"swap"` or `"repeat"`): the log's first two converged times swap places, or the second repeats the
-  first (the last one, the planned end, is untouched: only strictly increasing times tell, G-38);
+- `converged_order` (`"swap"`, `"repeat"` or `"ties"`): the log's first two converged times swap places (a time goes
+  back: refused, G-38/G-40), or the second repeats the first, or the last three all carry the planned end's text, as
+  real FEBio prints steps at a large absolute time that its 6 digits cannot tell apart (G-40: ties are healthy; the
+  last one, the planned end, is untouched);
+- `no_contact_pairs` (true, G-43): the log says `No contact pairs found` just before the normal termination banner and
+  everything else is a good run (exit 0, NORMAL TERMINATION): the session must refuse it with that reason;
 - `archive_bytes` (G-38): the archive file the run leaves behind is `"random64"` 64 pseudo-random bytes, `"bad_head"`
   a full archive with its first byte flipped, or `"start_time"` a full archive stamped with the segment's start time.
 
@@ -501,7 +505,10 @@ def main(argv: list[str]) -> int:
     converged = [i for i, line in enumerate(lines) if line.startswith("------- converged at time")]
     if spec.get("last_converged_token") is not None and converged:
         lines[converged[-1]] = f"------- converged at time : {spec['last_converged_token']}"
-    if spec.get("converged_order") and len(converged) >= 3:
+    if spec.get("converged_order") == "ties" and len(converged) >= 3:
+        for k in converged[-3:-1]:
+            lines[k] = lines[converged[-1]]
+    elif spec.get("converged_order") and len(converged) >= 3:
         a, b = converged[:2]
         lines[a], lines[b] = (lines[b], lines[a]) if spec["converged_order"] == "swap" else (lines[a], lines[a])
 
@@ -568,6 +575,8 @@ def main(argv: list[str]) -> int:
             lines += [rule, " *" + "ERROR".center(73) + "*", *(f" *  {text}".ljust(75) + "*" for text in spec["error_box"]), rule]
         lines.append(" E R R O R   T E R M I N A T I O N")
     else:
+        if spec.get("no_contact_pairs"):
+            lines.append(" No contact pairs found")
         lines += ["", " N O R M A L   T E R M I N A T I O N", ""]
     if log is not None:
         log.write_text("\n".join(lines) + "\n", encoding="ascii")

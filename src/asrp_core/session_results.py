@@ -34,6 +34,8 @@ EVIDENCE_FORMATS = {"attempt.json": "json", "checks.json": POLICY, "samples.json
 EVIDENCE = tuple(EVIDENCE_FORMATS)
 # a rigid surface's physics array against the transforms of its track: the same product, so only rounding may differ
 RIGID_TOLERANCE_MM = 1e-9
+# A published transform is an effective pose (backends.febio.effective_pose): a polar factor, orthonormal to rounding.
+RIGID_ORTHONORMAL_TOLERANCE = 1e-12
 
 
 def put(folder, name, doc):
@@ -126,30 +128,41 @@ def stream_record(row, layer, plan, base, frames, header=None, array=None):
     return record
 
 
-def manifest_of(kind, ident, scene, timeline, surfaces, streams, tracks, warnings, evidence):
+def manifest_of(kind, ident, timeline, surfaces, streams, tracks, warnings, evidence):
     """The whole `results.json` of a state from what it was computed from. The writer publishes it; every reader
-    derives it again from the sealed evidence and compares it with the published one in one piece."""
+    derives it again from the sealed evidence and compares it with the published one in one piece. The scene is the
+    one the state identity names (G-39), so a package proves its scene as a live state does."""
     state_id = digest(ident)
     subject = dict(SUBJECTS[kind], kind=kind, id="session-state." + state_id, recorded_run_id=None, state_id=state_id,
                    session_id=ident["session_id"], build_id=ident["build_id"], parent_state_id=ident["parent_state_id"])
-    return dict(format=results.FORMAT, subject=subject, scene=dict(scene, verification="sealed_build"),
+    return dict(format=results.FORMAT, subject=subject, scene=dict(ident["scene"], verification="sealed_build"),
                 coordinates=results.COORDINATES, producer=dict(writer=WRITER, adapter=None),
                 status=dict(execution="complete", verification_scope="sealed_build", warnings=warnings),
                 evidence=evidence, surfaces=surfaces, streams=streams, timeline=timeline, rigid_tracks=tracks)
 
 
-IDENTITY_KEYS = {"version", "session_id", "parent_state_id", "build_id", "input_sha256", "settings_sha256",
+IDENTITY_KEYS = {"version", "session_id", "parent_state_id", "build_id", "scene", "input_sha256", "settings_sha256",
                  "output_plan_sha256", "policy"}
 
 
+def scene_of(record):
+    """The scene a state identity names: the session build's `{format, store_id, revision}`."""
+    return dict(record["result_seed"]["scene"])
+
+
 def read_identity(folder):
-    """The identity object of a state this program reads: a known state format and the eight identity members."""
+    """The identity object of a state this program reads: a known state format and the nine identity members, the
+    scene among them a v2 scene's store and revision."""
     state = results.read_json_member(folder, "state.json")
     if not isinstance(state, dict) or state.get("format") != STATE_FORMAT:
         raise RevisionError("unsupported_format", "Unsupported session state", "state.json#/format", STATE_FORMAT,
                             state.get("format") if isinstance(state, dict) else None)
     identity = state.get("identity")
     v2.require(isinstance(identity, dict) and set(identity) == IDENTITY_KEYS, "state.json#/identity")
+    scene = identity["scene"]
+    v2.require(isinstance(scene, dict) and set(scene) == {"format", "store_id", "revision"}
+               and scene["format"] == v2.FORMAT and store.is_uuid4(scene["store_id"]) and v2.digest(scene["revision"]),
+               "state.json#/identity/scene")
     return identity
 
 
@@ -218,7 +231,7 @@ def publish_manifest(folder, snapshot, ident, frames, bodies, layers, warnings, 
                 put(folder, path + ".json", header_of(row, layer, plan, base, ident, timeline, array))
                 header = file_ref(folder, path + ".json", HEADER_FORMAT)
             streams.append(stream_record(row, layer, plan, base, len(frames), header, array))
-    manifest = manifest_of(LIVE, ident, record["result_seed"]["scene"], timeline, surfaces, streams, tracks, warnings,
+    manifest = manifest_of(LIVE, ident, timeline, surfaces, streams, tracks, warnings,
                            [file_ref(folder, name, fmt) for name, fmt in sorted(evidence.items())])
     put(folder, "results.json", manifest)
     return digest(manifest)
@@ -289,17 +302,33 @@ def _implied_live(identity, frames, sealed):
                    if by_object[row["object_id"]]["driver_id"] else [IDENTITY] * len(frames))
               for row in rows if row["object_id"] in rigid]
     surfaces = [surface_record(row, dict(base="session_build", **row["rest"])) for row in rows]
-    return record["result_seed"]["scene"], timeline, surfaces, plans, tracks
+    return timeline, surfaces, plans, tracks
+
+
+def _rigid_problem(m):
+    """Why one published transform is not a proper rigid matrix, or None: 16 finite numbers, an orthonormal rotation
+    block of determinant +1 and a last row of exactly 0 0 0 1."""
+    if not (isinstance(m, list) and len(m) == 16 and all(v2.number(v) for v in m)):
+        return "A rigid transform is 16 finite numbers"
+    a = np.asarray(m, dtype=float).reshape(4, 4)
+    if a[3].tolist() != [0.0, 0.0, 0.0, 1.0]:
+        return "A rigid transform's last row is exactly 0 0 0 1"
+    if not np.all(np.abs(a[:3, :3] @ a[:3, :3].T - np.eye(3)) <= RIGID_ORTHONORMAL_TOLERANCE):
+        return "A rigid transform's rotation block is orthonormal"
+    if np.linalg.det(a[:3, :3]) <= 0:
+        return "A rigid transform's rotation block has determinant +1"
+    return None
 
 
 def _implied_package(folder, manifest, frames, report, rests):
-    """An exported state has no build: its surfaces and layers are the ones its check report covers, each rest file's
-    geometry gives its fingerprint and size, and a final layer's base is the one its array header (evidence) names.
-    What no file of a package says is taken from the manifest and pinned elsewhere: the scene's store and revision
-    (only their format is implied), the order of the surfaces, the frame rate (bound by every header's timeline
-    digest) and the rigid transforms (bound by the rigid arrays)."""
-    scene = manifest["scene"] if isinstance(manifest["scene"], dict) else {}
-    scene = dict(store_id=scene.get("store_id"), revision=scene.get("revision"), format=v2.FORMAT)
+    """An exported state has no build: its scene is the one its identity names, its surfaces and layers are the ones
+    its check report covers, each rest file's geometry gives its fingerprint and size, and a final layer's base is the
+    one its array header (evidence) names. What no file of a package says is taken from the manifest and pinned
+    elsewhere: the order of the surfaces, the frame rate (bound by every header's timeline digest) and the rigid
+    transforms. No evidence file of a package carries the effective rigid transforms (`input.json` stays in the live
+    state; `samples.json` keeps only the solver curves of moving solver bodies, about the pivot the build holds;
+    `segment.json` is the raw request, without the held, derived and projected poses), so each transform is checked
+    to be a proper rigid matrix here and bound to the rigid arrays in `_read_state`."""
     timeline = manifest["timeline"] if isinstance(manifest["timeline"], dict) else {}
     fps = timeline.get("fps")
     timeline = timeline_of(fps if v2.number(fps) and fps > 0 else 1.0, frames)
@@ -327,9 +356,15 @@ def _implied_package(folder, manifest, frames, report, rests):
         rigid = "physics" in present and oid not in report["objects"]
         plans.append((row, layout(rigid, oid in report["objects"], base), base))
         if rigid:
-            tracks.append(dict(object_id=oid, surface_id=sid, producer="rigid_transform",
-                               transforms=tracked.get((oid, sid))))
-    return scene, timeline, surfaces, plans, tracks
+            transforms = tracked.get((oid, sid))
+            at = f"results.json#/rigid_tracks/{len(tracks)}/transforms"
+            v2.require(isinstance(transforms, list) and len(transforms) == len(frames), at,
+                       "A rigid track has one transform per published frame")
+            for j, m in enumerate(transforms):
+                problem = _rigid_problem(m)
+                v2.require(problem is None, f"{at}/{j}", problem)
+            tracks.append(dict(object_id=oid, surface_id=sid, producer="rigid_transform", transforms=transforms))
+    return timeline, surfaces, plans, tracks
 
 
 def _read_state(folder, manifest, kind, sealed=None):
@@ -376,9 +411,9 @@ def _read_state(folder, manifest, kind, sealed=None):
     frames = _sealed_frames(folder, identity)
     # 2. the manifest the sealed evidence implies, compared in one piece
     if sealed is None:
-        scene, timeline, surfaces, plans, tracks = _implied_package(folder, manifest, frames, report, rests)
+        timeline, surfaces, plans, tracks = _implied_package(folder, manifest, frames, report, rests)
     else:
-        scene, timeline, surfaces, plans, tracks = _implied_live(identity, frames, sealed)
+        timeline, surfaces, plans, tracks = _implied_live(identity, frames, sealed)
 
     def reference(path, fmt):
         return dict(refs[path], format=fmt) if path in refs else file_ref(folder, path, fmt)
@@ -391,7 +426,7 @@ def _read_state(folder, manifest, kind, sealed=None):
                 path = stream_path(row["surface_id"], layer)
                 header, array = reference(path + ".json", HEADER_FORMAT), reference(path + ".npy", "npy")
             streams.append(stream_record(row, layer, plan[layer], base, len(frames), header, array))
-    implied = manifest_of(kind, identity, scene, timeline, surfaces, streams, tracks, report["warnings"],
+    implied = manifest_of(kind, identity, timeline, surfaces, streams, tracks, report["warnings"],
                           [dict(refs[name], format=fmt) for name, fmt in sorted(EVIDENCE_FORMATS.items())])
     if store.canonical(implied) != store.canonical(manifest):
         at = _first_difference(implied, manifest, "results.json#")
@@ -459,6 +494,9 @@ def verify_live(folder, manifest, snapshot=None):
             return results.read_json_member(build, row["rest"]["path"])["vertices_mm"]
     if record["build_id"] != identity["build_id"] or digest({k: v for k, v in record.items() if k != "build_id"}) != record["build_id"]:
         raise RevisionError("digest_mismatch", "Different session build", "build.json#/build_id")
+    if identity["scene"] != scene_of(record):
+        raise RevisionError("digest_mismatch", "State identity names another scene than the session's build",
+                            "state.json#/identity/scene")
     if snapshot is None:
         for row in surfaces_of(record):
             _verify(build, row["rest"])

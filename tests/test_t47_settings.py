@@ -339,6 +339,18 @@ def test_a_settings_file_changes_the_settings_on_the_same_build_and_is_copied(ba
         assert base_run["record"]["solver_settings"]["environment"] != run["record"]["solver_settings"]["environment"]
 
 
+def test_a_settings_file_with_only_rhoi_keeps_the_scenes_substeps(base, env, exe, tmp_path):
+    """G-44 (restored from 9f097e6^; adapted only to the settings-file helper the fixtures have now): the candidate path's
+    guard of G-17. A file that gives only `numerical_damping_rhoi` overrides it and inherits the scene's substeps, each
+    recorded with its own source."""
+    spec = dict(DEFAULT, rhoi=0.5)
+    run = published(base, "rhoi_only", env, "--settings",
+                    canonical_settings(tmp_path, "rhoi_only.json", numerical_damping_rhoi=0.5))
+    check_model(run["feb"], spec)
+    check_record(run["record"], spec, {"analysis", "substeps_per_frame"}, exe,
+                 from_settings=frozenset({"numerical_damping_rhoi"}))
+
+
 def test_the_build_names_its_own_revision_and_another_revision_is_the_same_build_but_for_it(base, two, exe):
     """The store holds the base revision and a later hand-edited one: the build of the later one gets the later
     settings; the record seals the revision, so the two builds differ in nothing else, member for member."""
@@ -440,6 +452,14 @@ def refused_case(kind: str, base: dict, declared: dict, tmp_path: Path):
         assert c.ok(c.cli("build", rev, "--store", store, "--profile", "legacy-v1", "--out", out))["revision"] == rev
         return (dict(case=dict(base, build=out, rev=rev), store=store, code="invalid", watch=store),
                 "scene.json#/session_defaults/substeps_per_frame")
+    if kind == "substeps_float_with_a_valid_file":  # G-42: the declaration is refused although the file wins
+        store = copy_store(base, tmp_path)
+        rev = b.hand_edit(store, base["rev"], lambda m: m["session_defaults"]["substeps_per_frame"].update(value=2.0))
+        out = tmp_path / "build"
+        assert c.ok(c.cli("build", rev, "--store", store, "--profile", "legacy-v1", "--out", out))["revision"] == rev
+        path = canonical_settings(tmp_path, "three.json", substeps_per_frame=3)
+        return (dict(case=dict(base, build=out, rev=rev), store=store, more=("--settings", path), code="invalid",
+                     watch=store), "scene.json#/session_defaults/substeps_per_frame")
     if kind == "old_format_build":
         return dict(build=old_format_build(base, tmp_path / "old_build"), code="unsupported_format"), "build.json#/format"
     if kind == "wrong_frame_rate":  # a 30 fps motion against a scene declared at 24
@@ -453,7 +473,7 @@ def refused_case(kind: str, base: dict, declared: dict, tmp_path: Path):
 
 @pytest.mark.parametrize("kind", ["no_store_option", "other_identity", "missing_revision",
                                   "altered_revision", "runs_inside_store", "substeps_nowhere", "substeps_float",
-                                  "old_format_build", "wrong_frame_rate", "bad_settings_file"])
+                                  "substeps_float_with_a_valid_file", "old_format_build", "wrong_frame_rate", "bad_settings_file"])
 def test_a_candidate_run_that_the_store_the_file_or_the_build_forbids_is_refused_before_a_run_exists(
         base, declared, tmp_path, kind):
     kwargs, at = refused_case(kind, base, declared, tmp_path)
@@ -644,6 +664,23 @@ def test_substeps_declared_nowhere_is_refused_at_settings_and_a_file_that_gives_
     assert settings["values"]["substeps_per_frame"] == 5 and settings["values"]["numerical_damping_rhoi"] == 0.0
     assert settings["sources"]["substeps_per_frame"] == settings_source("substeps_per_frame")
     assert settings["sources"]["numerical_damping_rhoi"] == {"from": "default"}
+
+
+def test_a_scene_default_of_2_0_is_refused_by_session_create_even_when_the_settings_file_gives_an_integer(world, tmp_path):
+    """G-42 (2.4): `scene.json#/session_defaults/substeps_per_frame: 2.0` is an invalid declaration, refused at that
+    pointer whether or not `--settings` supplies its own (integer) value; the refusal leaves no session and does not
+    touch the store."""
+    w = world
+    store = shutil.copytree(w["store"], tmp_path / "store")
+    revision = b.hand_edit(store, w["revision"],
+                           lambda m: m["session_defaults"]["substeps_per_frame"].update(value=2.0))
+    before = c.snapshot(store)
+    three = canonical_settings(tmp_path, "three.json", substeps_per_frame=3)
+    for k, more in enumerate(((), ("--settings", three))):
+        out = tmp_path / f"s{k}"
+        err = c.error(ts.create(revision, store, out, w["env"], profile=w["profile"], more=more))
+        assert (err["code"], err["at"]) == ("invalid", "scene.json#/session_defaults/substeps_per_frame"), (k, err)
+        assert not out.exists() and c.snapshot(store) == before
 
 
 def bad(**keys):

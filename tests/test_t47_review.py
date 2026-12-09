@@ -41,7 +41,7 @@ import t46_scene as t46
 import t47_session as ts
 import test_t47_session as s2
 
-from asrp_core import session_records, trajectory
+from asrp_core import segment, session_records, trajectory
 from asrp_core.revision_store import RevisionError
 
 PI = math.pi
@@ -463,6 +463,8 @@ EDITS = {"every stream removed": _drop_streams, "the final streams removed": _dr
          "subject.continuable": _at(("subject", "continuable"), lambda v: not v),
          "subject.recorded_run_id": _at(("subject", "recorded_run_id"), "run"),
          "scene.verification": _at(("scene", "verification"), "none"),
+         "scene.revision": _at(("scene", "revision"), "0" * 64),
+         "scene.store_id": _at(("scene", "store_id"), "00000000-0000-4000-8000-000000000001"),
          "coordinates.length_unit": _at(("coordinates", "length_unit"), "cm"),
          "producer.writer": _at(("producer", "writer"), "someone-else"),
          "status.verification_scope": _at(("status", "verification_scope"), "none"),
@@ -485,17 +487,57 @@ def r_reason(m):
     return next(r for r in m["streams"] if not r["available"])["reason"]
 
 
+def _rest_vertices(folder: Path, m: dict, surface_id: str) -> np.ndarray:
+    surface = next(s for s in m["surfaces"] if s["surface_id"] == surface_id)
+    path = Path(folder) / surface["rest"]["path"]
+    if not path.is_file():  # a live state: its rest surface is the session's build/ member
+        path = Path(folder).parent.parent / "build" / surface["rest"]["path"]
+    return np.asarray(json.loads(path.read_bytes())["vertices_mm"], dtype=float)
+
+
+def _non_rigid_track(folder: Path):
+    """G-39: the first rigid track's transforms replaced by matrices that are NOT rigid yet act on the rest vertices
+    exactly as the sealed ones do. The fixture's rigid surface has three vertices, so its design matrix (rows
+    [x y z 1], 3 x 4) has a null space: adding any multiple of a null vector to a row of the affine part changes no
+    transformed vertex (hand: every v_h . n = 0) but makes the rotation block non-orthonormal. The independent array
+    comparison cannot see it; only a rigid-matrix check or the evidence can."""
+    def edit(m):
+        track = m["rigid_tracks"][0]
+        vertices = _rest_vertices(folder, m, track["surface_id"])
+        design = np.hstack([vertices, np.ones((len(vertices), 1))])
+        assert np.linalg.matrix_rank(design) < 4, "the fixture surface fixes all of a rigid matrix: no null space"
+        null = np.linalg.svd(design)[2][-1]
+        assert np.abs(design @ null).max() < 1e-12
+        for i, row in enumerate(track["transforms"]):
+            matrix = np.asarray(row, dtype=float).reshape(4, 4)
+            matrix[0] += 0.5 * null
+            assert not np.allclose(matrix[:3, :3] @ matrix[:3, :3].T, np.eye(3), atol=1e-3)
+            track["transforms"][i] = [float(x) for x in matrix.ravel()]
+    return edit
+
+
+FOLDER_EDITS = {"a rigid track that is not rigid but moves the rest vertices like the sealed one": _non_rigid_track}
+ALL_EDITS = [*EDITS, *FOLDER_EDITS]
+
+
+def edit_of(label: str, folder: Path):
+    return EDITS[label] if label in EDITS else FOLDER_EDITS[label](folder)
+
+
 @pytest.mark.parametrize("where", ["live", "package"])
-@pytest.mark.parametrize("label", list(EDITS))
+@pytest.mark.parametrize("label", ALL_EDITS)
 def test_g24_a_manifest_that_says_less_or_other_than_its_evidence_is_refused_by_every_reader(world, kept, tmp_path,
                                                                                             where, label):
     """Review finding 3, G-24: the full set of surfaces and streams the sealed build (live) or the carried evidence
     (package) implies, `base` in the stream/header comparison, the package's rest file against the declared surface's
     fingerprint, the warnings against checks.json. G-36: a state reads as `complete`, and its rigid tracks match the
-    sealed input and the arrays. Inspect and both exports refuse the edited manifest."""
+    sealed input and the arrays. G-39: the scene (store and revision) is named by the state identity, so a package
+    proves it and an edited one is refused; a package's rigid tracks come from its own evidence, so a matrix that is
+    not rigid but acts the same on the rest vertices is refused too. Inspect and both exports refuse the edited
+    manifest."""
     s, live, package = kept
     folder = live if where == "live" else package
-    original = rewrite(folder / "results.json", EDITS[label])
+    original = rewrite(folder / "results.json", edit_of(label, folder))
     try:
         outcomes = _readers(folder, world, tmp_path)
     finally:
@@ -504,14 +546,14 @@ def test_g24_a_manifest_that_says_less_or_other_than_its_evidence_is_refused_by_
     assert accepted == [], (where, label, accepted)
 
 
-@pytest.mark.parametrize("edit", list(EDITS.values()), ids=list(EDITS))
-def test_g24_reuse_verifies_the_state_with_the_same_complete_reader(world, kept, edit):
+@pytest.mark.parametrize("label", ALL_EDITS)
+def test_g24_reuse_verifies_the_state_with_the_same_complete_reader(world, kept, label):
     """G-24, G-36: `session advance` reusing a published state runs the same verifier: a live root whose manifest lost
     its streams, says it did not complete or carries another rigid track is not reused (2.9: a damaged state with the
     same identity is refused, never computed over)."""
     s, live, _ = kept
     before = ts.pointer(s)
-    original = rewrite(live / "results.json", edit)
+    original = rewrite(live / "results.json", edit_of(label, live))
     try:
         proc, _ = ts.advance_in(world, s, "root", world.seg["root"], "g24_reuse")
     finally:
@@ -760,6 +802,17 @@ def test_g33_a_failed_solve_carries_the_reason_febio_wrote_in_its_log(world):
     assert len(ts.calls(journal)) == 1 and ts.names(s) == []
 
 
+def test_g43_a_log_that_says_no_contact_pairs_found_keeps_that_reason_in_the_failure(world):
+    """Astra re-check, G-43: FEBio ends normally (exit 0, NORMAL TERMINATION) but its log says `No contact pairs found`,
+    which the session already refuses as `solver_failed`; the message is that plain reason, not the generic
+    "did not finish normally or reported a solver error"."""
+    s = fresh(world, "g43")
+    proc, _, journal = go(world, s, "root", moving_root(), "g43", no_contact_pairs=True)
+    err = refused(proc, "solver_failed", "model.log")
+    assert "no contact pairs found" in err["message"].lower(), err
+    assert len(ts.calls(journal)) == 1 and ts.names(s) == []
+
+
 @pytest.mark.parametrize("token, ok", [("0.1333334", True), ("0.133334", False)])
 def test_g33_the_last_converged_time_is_judged_at_six_digits_within_half_a_unit(world, token, ok):
     """Agy review 2b, G-33: frame 4 of 30 fps is 0.1333333... s, which `.6g` writes 0.133333 (hand fact below). A log
@@ -777,14 +830,24 @@ def test_g33_the_last_converged_time_is_judged_at_six_digits_within_half_a_unit(
 # --- G-37: the locked settings are sealed at create ------------------------------------------------------------------------
 
 
+def _substeps_changed(m):
+    m["solver_settings"]["values"].update(substeps_per_frame=3)
+
+
+def _plan_missing(m):
+    del m["output_plan"]  # G-41: a missing sealed member is as much a change as an edited one
+
+
 @pytest.mark.parametrize("command, edit", [
-    ("advance", lambda m: m["solver_settings"]["values"].update(substeps_per_frame=3)),
-    ("clear-archive", lambda m: m["solver_settings"]["values"].update(substeps_per_frame=3))],
-    ids=["advance-settings", "clear-settings"])
+    ("advance", _substeps_changed), ("clear-archive", _substeps_changed),
+    ("advance", _plan_missing), ("clear-archive", _plan_missing)],
+    ids=["advance-settings", "clear-settings", "advance-plan-missing", "clear-plan-missing"])
 def test_g37_a_session_edited_after_create_is_refused_by_digest_before_it_runs_or_removes_anything(world, command, edit):
     """Sol review, agy note, G-37 (3.2 "会话封存"): editing a locked member of session.json (the substeps)
     changes what the next state is computed with while its identity records the old values. `advance` and `clear-archive`
-    check the seal first: `digest_mismatch` at session.json#/solver_settings, no solver, nothing published or removed."""
+    check the seal first: `digest_mismatch` at session.json#/solver_settings, no solver, nothing published or removed.
+    G-41: a session.json missing a sealed member (here `output_plan`) is refused the same way, not as `invalid` with no
+    location."""
     s = rooted(world, f"g37_{command}")
     state = ts.sd(s, "root")
     before = ts.tree(state)
@@ -801,14 +864,32 @@ def test_g37_a_session_edited_after_create_is_refused_by_digest_before_it_runs_o
 # --- G-38: the restart cache is checked before it is sealed -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("order", ["swap", "repeat"])
-def test_g38_converged_times_that_do_not_strictly_increase_are_refused(world, order):
-    """Sol review, G-38: the log's converged times must strictly increase. The stand-in swaps its first two (or repeats
-    the first) and leaves the last at the planned end, so only the order tells."""
-    s = fresh(world, "g38o")
-    proc, _, journal = go(world, s, "root", moving_root(), f"g38_{order}", converged_order=order)
-    refused(proc, "solver_failed", "model.log")
-    assert len(ts.calls(journal)) == 1 and ts.names(s) == []
+@pytest.mark.parametrize("order, ok", [("swap", False), ("repeat", True), ("ties", True)])
+def test_g40_converged_times_may_tie_but_never_go_back(world, order, ok):
+    """Sol review G-38, narrowed by G-40: FEBio prints converged times with 6 significant digits, so healthy steps at a
+    large absolute time print equal tokens (Astra measured `10000, 10000, 10000`). The stand-in swaps the first two
+    times (a time goes back, like Sol's 0.2 -> 0.1 -> 0.3: refused), repeats the first (a tie: accepted), or prints
+    the last three times as the planned end's text (a tie at the end: accepted). The last time is the planned end in
+    all three."""
+    s = fresh(world, "g40o")
+    proc, _, journal = go(world, s, "root", moving_root(), f"g40_{order}", converged_order=order)
+    assert len(ts.calls(journal)) == 1
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert ts.names(s) == [json.loads(proc.stdout)["state_id"]]
+    else:
+        refused(proc, "solver_failed", "model.log")
+        assert ts.names(s) == []
+
+
+def test_g40_two_frames_that_print_distinct_nine_digit_times_are_distinct():
+    """G-40 second half: at 1 fps frames 100,000,000 and 100,000,001 are at 100000000 s and 100000001 s, which 9
+    significant digits write as `100000000` and `100000001` (hand fact below), so a segment across them is not
+    refused for coinciding times. Astra's `observe.py` saw the preflight refuse the pair. (If the implementer finds it
+    is no formatting fault and records it instead, this test goes.)"""
+    assert format(100000000 / 1, ".9g") == "100000000" and format(100000001 / 1, ".9g") == "100000001"
+    assert segment.frame_times_are_distinct(100000000, 100000001, 1) is True
+    assert segment.frame_times_are_distinct(300000000, 300000001, 30) is False  # the hand fact of G-26 above
 
 
 @pytest.mark.parametrize("kind, says", [("random64", "short"), ("bad_head", "start"), ("start_time", "end time")])
