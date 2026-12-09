@@ -56,6 +56,8 @@ EYE_W = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0], [0.25, 0.75]])
 BROW_W = np.array([[1.0, 0.0], [0.7, 0.3], [0.3, 0.7], [0.0, 1.0]])
 PATCH_W = np.ones((3, 1))
 EYE_END = [0.4, -0.2, 0.6]
+LM_A_END = [0.0, 0.0, 0.5]  # where the root leaves lm_a; every child here omits it, so it holds there
+HOLD_END = A_END + 3
 BROW_L_END, BROW_R_END = [0.0, 0.3, 0.5], [-0.2, 0.0, 0.25]
 
 
@@ -252,7 +254,7 @@ def test_build_and_session_create_carry_every_binding_with_its_base(world, scene
 def root_doc(end: int = ROOT_END) -> dict:
     still = [ts.EYE] * (SETTLE + 1)
     plate = still + ts.ramp(ts.EYE, ts.translation(0.5, -0.25, 0.4), end - SETTLE)[1:]
-    lm_a = [[0.0, 0.0, 0.0]] * (SETTLE + 1) + ts.lm_rows([0, 0, 0], [0.0, 0.0, 0.5], end - SETTLE)[1:]
+    lm_a = [[0.0, 0.0, 0.0]] * (SETTLE + 1) + ts.lm_rows([0, 0, 0], LM_A_END, end - SETTLE)[1:]
     return ts.segment(0, end, initialization={"kind": "gravity", "settle_until_frame": SETTLE},
                       drivers={"plate_drive": plate}, landmarks={"lm_a": lm_a})
 
@@ -273,9 +275,10 @@ def bound(world, scene4):
     session = w.tmp / "sb"
     c.ok(ts.create(scene4["revision"], scene4["store"], session, w.env, profile=w.profile))
     out = {"session": session}
-    for name, parent, doc in (("root", "root", root_doc()), ("eye", None, eye_doc()), ("brow", None, brow_doc())):
+    for name, parent, doc in (("root", "root", root_doc()), ("eye", "root", eye_doc()), ("brow", "root", brow_doc()),
+                              ("eye_hold", "eye", ts.segment(A_END, HOLD_END))):
         path = ts.write_segment(w.tmp / "seg4", f"{name}.json", doc)
-        proc = ts.advance(session, parent or out["root"]["state_id"], path, spec(w, name))
+        proc = ts.advance(session, "root" if name == "root" else out[parent]["state_id"], path, spec(w, name))
         out[name] = c.ok(proc)
         out[name]["dir"] = ts.state_dir(session, out[name]["state_id"])
         out[name]["doc"] = doc
@@ -305,7 +308,7 @@ def want_final(rest: np.ndarray, w: np.ndarray, rows: list[list[float]], channel
     return rest[None, :, :] + np.einsum("vk,fkc->fvc", w, t)
 
 
-def test_an_eye_only_segment_moves_the_eye_surface_by_w_times_t_and_nothing_else(scene4, bound):
+def test_an_eye_only_segment_moves_the_eye_surface_by_w_times_t_and_nothing_else(world, scene4, bound):
     eye, brow = scene4["eye_l"], scene4["brow"]
     d = bound["eye"]["dir"]
     s = streams(d)
@@ -317,11 +320,20 @@ def test_an_eye_only_segment_moves_the_eye_surface_by_w_times_t_and_nothing_else
     assert np.abs(got - want).max() <= TOL
     assert np.abs(got - eye["rest"]).max() > 0.5, "the eye surface did not move"
     assert np.abs(array(d, s[brow["surface"], "final"]) - brow["rest"]).max() <= TOL  # not driven: at rest
+    assert_tissue_holds_lm_a(world, scene4, d, s)
+
+
+def assert_tissue_holds_lm_a(world, scene4, d: Path, s: dict) -> None:
+    """3.1 and R-7: a child that omits lm_a holds the root's end value LM_A_END, so the tissue's final is
+    physics + W[:, 0] (x) LM_A_END at every published frame (W from tests/t47_session.make_v1, column 0 = lm_a)."""
     tissue = scene4["tissue_surface"]
-    assert np.abs(array(d, s[tissue, "final"]) - array(d, s[tissue, "physics"])).max() <= TOL  # lm held at zero
+    physics = array(d, s[tissue, "physics"])
+    lift = np.outer(world.v1["W"][:, 0], LM_A_END)
+    assert np.abs(lift).max() > 0.1  # the judge: the held control is not zero on this surface
+    assert np.abs(array(d, s[tissue, "final"]) - (physics + lift[None])).max() <= TOL
 
 
-def test_a_forehead_only_segment_moves_the_brow_surface_by_both_channels(scene4, bound):
+def test_a_forehead_only_segment_moves_the_brow_surface_by_both_channels(world, scene4, bound):
     eye, brow = scene4["eye_l"], scene4["brow"]
     d = bound["brow"]["dir"]
     s = streams(d)
@@ -332,6 +344,7 @@ def test_a_forehead_only_segment_moves_the_brow_surface_by_both_channels(scene4,
     got = array(d, s[brow["surface"], "final"])
     assert got.shape == want.shape and np.abs(got - want).max() <= TOL
     assert np.abs(array(d, s[eye["surface"], "final"]) - eye["rest"]).max() <= TOL  # the eye was never moved here
+    assert_tissue_holds_lm_a(world, scene4, d, s)
 
 
 @pytest.mark.parametrize("state", ["root", "eye", "brow"])
@@ -430,3 +443,137 @@ def test_a_nonzero_row_on_an_unsolved_base_physics_channel_is_refused_before_sol
     for layer in ("final", "physics"):
         x = s[scene4["patch"]["surface"], layer]
         assert not x["available"] and x["reason"] == "object_not_solved", (layer, x)
+
+
+# --- G-20: a held eye control, build refusals, the candidate path ---------------------------------------------------
+
+
+def test_a_child_that_omits_the_eye_channels_holds_the_eye_where_the_eye_segment_left_it(world, scene4, bound):
+    """3.1 and R-7: after the eye segment, a child that names no landmark holds eye_lid at EYE_END, so the eye's final
+    is rest + W[:, 0] (x) EYE_END at every published frame (A_END + 1 .. HOLD_END), not rest and not the ramp."""
+    eye = scene4["eye_l"]
+    d = bound["eye_hold"]["dir"]
+    s = streams(d)
+    held = eye["rest"] + np.outer(eye["W"][:, 0], EYE_END)
+    assert np.abs(held - eye["rest"]).max() == pytest.approx(0.6)
+    got = array(d, s[eye["surface"], "final"])
+    assert got.shape == (HOLD_END - A_END, len(eye["rest"]), 3), got.shape
+    assert np.abs(got - held[None]).max() <= TOL
+    assert_tissue_holds_lm_a(world, scene4, d, s)
+
+
+def _surface_of(m: dict, name: str) -> str:
+    (row,) = [o for o in m["objects"] if o["display_name"] == name]
+    return row["surface_id"]
+
+
+def _vertex_count(m: dict, surface_id: str) -> int:
+    (row,) = [x for x in m["surfaces"] if x["id"] == surface_id]
+    return row["vertex_count"]
+
+
+def _duplicate_channel(store, m, lips):
+    m["display_bindings"][2] = skin_entry(store, lips, "brow", _surface_of(m, "brow"), ["eye_lid", "brow_r"],
+                                          BROW_W, "rest")
+
+
+def _rest_on_solved_tissue(store, m, lips):
+    m["display_bindings"][0]["base"] = "rest"
+
+
+def _binding_on_rigid(store, m, lips):
+    skull = _surface_of(m, "skull")
+    m["display_bindings"].append(skin_entry(store, lips, "skull", skull, ["skull_pull"],
+                                            np.ones((_vertex_count(m, skull), 1)), "physics"))
+
+
+def _same_binding_on_a_reference_surface(store, m, lips):
+    _, sid = add_reference_object(store, m, "knob", PATCH_V, [[0, 1, 2]])
+    m["display_bindings"].append(skin_entry(store, lips, "knob", sid, ["skull_pull"], PATCH_W, "physics"))
+
+
+BUILD_REFUSALS = {
+    # label: (what to change in the four-binding manifest, code, pointer or None, its legal neighbour or None for
+    # the four-binding scene itself) -- scene-and-data.md section 1, G-20 (5)
+    "duplicate_channel_names": (_duplicate_channel, "invalid", None, None),
+    "rest_base_on_the_solved_tissue": (_rest_on_solved_tissue, "unsupported", "scene.json#/display_bindings/0", None),
+    "binding_on_a_rigid_surface": (_binding_on_rigid, "unsupported", "scene.json#/display_bindings/4",
+                                   _same_binding_on_a_reference_surface),
+}
+
+
+def _variant(scene4, change) -> str:
+    store = scene4["store"]
+    m = copy.deepcopy(scene4["manifest"])
+    lips = {k: v for k, v in m["display_bindings"][0].items() if k != "base"}
+    if change is not None:
+        change(store, m, lips)
+    return write_revision(store, m)
+
+
+@pytest.mark.parametrize("label", sorted(BUILD_REFUSALS))
+def test_build_refuses_the_binding_combinations_of_scene_and_data_1_and_writes_nothing(world, scene4, tmp_path, label):
+    w = world
+    change, code, at, neighbour = BUILD_REFUSALS[label]
+    store = scene4["store"]
+    bad = _variant(scene4, change)
+    before = c.snapshot(store)
+    out = tmp_path / "bad"
+    err = c.error(c.cli("build", bad, "--store", store, "--profile", w.profile, "--out", out))
+    assert err["code"] == code, (label, err)
+    if at is not None:  # "位置指向那条绑定": the binding itself or a member of it
+        assert err["at"] == at or err["at"].startswith(at + "/"), (label, err)
+    assert not out.exists(), f"{label}: the refusal left {out}"
+    assert c.snapshot(store) == before, f"{label}: the refusal changed the store"
+    good = _variant(scene4, neighbour)  # the legal neighbour: the same scene without the refused combination
+    c.ok(c.cli("build", good, "--store", store, "--profile", w.profile, "--out", tmp_path / "good"))
+    assert (tmp_path / "good" / "build.json").is_file()
+
+
+def test_the_candidate_entry_refuses_the_four_binding_build_as_unsupported_before_a_run(world, scene4, tmp_path):
+    """G-20 (3): `asrp run --candidate-build` gets no new feature; a build with more than one binding (or a binding on
+    an object it does not solve) is refused as `unsupported`, before a run folder or a solver run exists. Its
+    behaviour on today's scenes is the T-46 tests' and this file's return-to-neutral test."""
+    w = world
+    build = tmp_path / "build"
+    c.ok(c.cli("build", scene4["revision"], "--store", scene4["store"], "--profile", w.profile, "--out", build))
+    motion = tmp_path / "motion.json"
+    motion.write_text(json.dumps(ts.trajectory_of_root(root_doc(), ts.LM)), encoding="utf-8")
+    journal = tmp_path / "journal"
+    runs = tmp_path / "runs"
+    err = c.error(c.cli("run", build, motion, "--candidate-build", "--store", scene4["store"], "--runs-dir", runs,
+                        "--name", "cold", "--threads", "1", extra_env=spec(w, "candidate4", journal=str(journal))))
+    assert err["code"] == "unsupported", err
+    assert not runs.exists() or not any(runs.iterdir()), sorted(runs.rglob("*"))
+    assert not journal.exists() or not any(journal.iterdir()), "the solver ran"
+
+
+def test_each_refusal_variant_has_exactly_the_combination_it_is_named_for(scene4):
+    """Harness proof for BUILD_REFUSALS, read back from the store: the bad manifest has the refused combination and
+    its neighbour does not, and nothing else about the bindings differs."""
+    store = scene4["store"]
+
+    def bindings(revision):
+        m = manifest_of(store, revision)
+        roles = {o["surface_id"]: o["role"] for o in m["objects"]}
+        rows = []
+        for b in m["display_bindings"]:
+            names = json.loads((store / "blobs" / b["blob"]["sha256"]).read_bytes())["names"]
+            rows.append((roles[b["surface_id"]], b["base"], tuple(names)))
+        return rows
+
+    def duplicates(rows):
+        names = [n for _, _, ns in rows for n in ns]
+        return len(names) != len(set(names))
+
+    four = bindings(scene4["revision"])
+    assert not duplicates(four) and [r[:2] for r in four] == [("tissue", "physics"), ("reference_only", "rest"),
+                                                              ("reference_only", "rest"), ("reference_only", "physics")]
+    dup = bindings(_variant(scene4, _duplicate_channel))
+    assert duplicates(dup) and [r[:2] for r in dup] == [r[:2] for r in four]
+    rest = bindings(_variant(scene4, _rest_on_solved_tissue))
+    assert rest[0][:2] == ("tissue", "rest") and rest[1:] == four[1:]
+    rigid = bindings(_variant(scene4, _binding_on_rigid))
+    near = bindings(_variant(scene4, _same_binding_on_a_reference_surface))
+    assert rigid[:4] == near[:4] == four and rigid[4] == ("bone", "physics", ("skull_pull",))
+    assert near[4] == ("reference_only", "physics", ("skull_pull",)) and not duplicates(rigid + near[4:4])

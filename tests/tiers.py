@@ -181,7 +181,14 @@ HEAVY = {
     "tests/test_t47_transactions.py::test_session_create_onto_an_existing_folder_is_a_conflict_and_leaves_it_as_it_was": T47_SLOW,  # 0.4 s
     # test_t47_bindings.py
     "tests/test_t47_bindings.py::test_returning_to_neutral_gives_frames_0_to_14_of_a_cold_start_within_1e_9_mm": T47_SLOW,  # 6.3 s
-    "tests/test_t47_bindings.py::test_a_nonzero_row_on_an_unsolved_base_physics_channel_is_refused_before_solving_and_zeros_publish": T47_SLOW,  # two advances; not timed until slice 4 is green
+    "tests/test_t47_bindings.py::test_a_nonzero_row_on_an_unsolved_base_physics_channel_is_refused_before_solving_and_zeros_publish": T47_SLOW,  # 1.6 s plus the shared session (4.4 s)
+    # the four tests below share one session fixture (4.4 s setup: create, root and three children)
+    "tests/test_t47_bindings.py::test_an_eye_only_segment_moves_the_eye_surface_by_w_times_t_and_nothing_else": T47_SLOW,
+    "tests/test_t47_bindings.py::test_a_forehead_only_segment_moves_the_brow_surface_by_both_channels": T47_SLOW,
+    "tests/test_t47_bindings.py::test_a_child_that_omits_the_eye_channels_holds_the_eye_where_the_eye_segment_left_it": T47_SLOW,
+    "tests/test_t47_bindings.py::test_the_layer_rules_of_3_2_hold_in_every_state": T47_SLOW,
+    "tests/test_t47_bindings.py::test_build_refuses_the_binding_combinations_of_scene_and_data_1_and_writes_nothing": T47_SLOW,  # 1.1 s each, two builds
+    "tests/test_t47_bindings.py::test_the_candidate_entry_refuses_the_four_binding_build_as_unsupported_before_a_run": T47_SLOW,  # 2.0 s
     # test_t47_settings.py
     "tests/test_t47_settings.py::test_the_build_names_its_own_revision_so_a_store_with_a_newer_one_does_not_change_the_settings": T47_SLOW,  # 3.6 s
     "tests/test_t47_settings.py::test_a_published_candidate_result_inspects_and_exports_the_same_after_the_store_and_the_build_are_gone": T47_SLOW,  # 2.9 s
