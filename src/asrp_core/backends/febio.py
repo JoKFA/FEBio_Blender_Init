@@ -145,10 +145,11 @@ def rotation_vector(r, previous=None) -> np.ndarray:
     s = float(np.linalg.norm(vee)) / 2
     c = (float(np.trace(r)) - 1) / 2
     angle = math.atan2(s, c)
-    if angle < 1e-8:
-        return vee / 2
     if c > 0:
-        return vee * (angle / (2 * s))
+        # Under a quarter turn the trace formula is well conditioned; keeping it exactly keeps the sealed solver
+        # inputs (T-43 baselines, jaw turns of a few degrees) byte for byte.
+        angle = math.acos(max(-1.0, min(1.0, c)))
+        return vee / 2 if angle < 1e-12 else vee * (angle / (2 * math.sin(angle))) + 0.0
     outer = ((r + r.T) / 2 - c * np.eye(3)) / (1 - c)  # n n^T
     column = int(np.argmax(np.diag(outer)))
     axis = outer[:, column] / math.sqrt(outer[column, column])
