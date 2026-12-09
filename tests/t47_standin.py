@@ -38,6 +38,14 @@ The spec is JSON in the file named by ASRP_T47_SPEC. Keys: `defect` (one name, l
 its arguments, the files in its working folder with their sha256 before it ran, and a copy of its input), `fail_on`
 (`"root"` or `"restart"`: apply the defect only to that kind of run).
 
+Added for the slice 3 judge tests (kill safety, the writer lock, the time-out), with `ready` (a file path):
+- `hang` (`"root"` or `"restart"`): that kind of run writes its log up to its first time step, then writes `ready`
+  (`{"pid": <its own process id>}`) and sleeps until it is killed: a solver killed mid-run, or one that needs a time-out;
+- `hang_after_first_dump` (true): a restart writes its FIRST archive (at its start, as real FEBio does with -dump=2)
+  and its log so far, then writes `ready` and sleeps until killed: the kill after a continuation's first archive write.
+A restart with -dump=2 really writes the archive file at its start (state at its start time), then again at its end.
+
+
 Defects: too_few, no_records, too_many, wrong_time, wrong_end, duplicate_time, truncated_row, missing_id, foreign_id,
 nan, inf, coarse_time, no_final_dump, dump_before_last, error_termination, abnormal_exit, short_log. The silent
 failures of spike.md section 3 that the raw-record gate must catch show up as: too_many (no <step_size>: more steps and
@@ -52,6 +60,7 @@ import os
 import shutil
 import stat
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -253,7 +262,7 @@ def read_archive(path: Path) -> dict | None:
         if outer.get("magic") != ARCHIVE_MAGIC or hashlib.sha256(outer["body"].encode()).hexdigest() != outer["sha256"]:
             return None
         return json.loads(outer["body"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):  # AttributeError: JSON that is not an object
         return None
 
 
@@ -304,6 +313,18 @@ def journal(spec: dict, argv: list[str], inputs: list[Path]) -> None:
     for p in inputs:
         if p.is_file():
             shutil.copyfile(p, d / ("input_" + p.name))
+
+
+def hang(spec: dict, log: Path | None, lines: list[str]) -> None:
+    """Write the log so far and the `ready` file (this process's id), then sleep until killed."""
+    if log is not None:
+        log.write_text("\n".join(lines) + "\n", encoding="ascii")
+    ready = spec.get("ready")
+    if ready:
+        Path(ready + ".part").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        os.replace(ready + ".part", ready)
+    while True:
+        time.sleep(3600)
 
 
 def fatal(log: Path | None, message: str) -> int:
@@ -378,6 +399,13 @@ def main(argv: list[str]) -> int:
     lines = [" FEBio version 4.13.0 (stand-in)", ""]
     if restart and dump_level == 2:
         lines += dump_lines(dump_name)
+        write_archive(Path(dump_name), {"time": t0, "model": model_text, "curves": {str(k): v for k, v in curves.items()},
+                                        "outputs": outputs, "dump_name": dump_name, "dump_level": dump_level,
+                                        "plot": plot})
+        if spec.get("hang_after_first_dump"):
+            hang(spec, log, lines)
+    if spec.get("hang") == ("restart" if restart else "root"):
+        hang(spec, log, lines + [f"===== beginning time step 1 : {times[0] if times else t0:g} ====="])
     records = []
     for i, t in enumerate(times, 1):
         lines.append(f"===== beginning time step {i} : {t:g} =====")

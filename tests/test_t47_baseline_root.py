@@ -67,8 +67,20 @@ def test_lips_ours_as_one_session_root_matches_the_sealed_arrays(tmp_path):
     store = tmp_path / "store"
     revision = c.imported(c.cli("scene", "migrate-v1", inputs, "--store", store, timeout=3600))["revision"]
     session = tmp_path / "session"
+    # slice 3 (card change (7), G-17): the migration puts the substeps (and rhoi, interpolation when declared) into
+    # scene.json#/session_defaults, never into scene.json#/solver; the session takes them from there, no --settings
+    migrated = json.loads((store / "scenes" / revision / "scene.json").read_bytes())
+    moved = ("substeps_per_frame", "numerical_damping_rhoi", "motion_between_frames")
+    assert not set(moved) & set(migrated["solver"]), sorted(migrated["solver"])
+    declared = {k: getattr(scene.solver, k).value for k in moved if getattr(scene.solver, k, None) is not None}
+    assert "substeps_per_frame" in declared, "the lips scene declares its substeps (the baseline was run with them)"
+    assert {k: v["value"] for k, v in migrated["session_defaults"].items()} == declared
     c.ok(c.cli("session", "create", revision, "--store", store, "--profile", "legacy-v1", "--out", session,
                "--threads", "1", timeout=3600))
+    locked = json.loads((session / "session.json").read_bytes())["solver_settings"]
+    assert locked["values"]["substeps_per_frame"] == declared["substeps_per_frame"]
+    assert locked["sources"]["substeps_per_frame"] == {"from": "scene",
+                                                       "pointer": "scene.json#/session_defaults/substeps_per_frame"}
     proc = c.cli("session", "advance", session, "--parent", "root", "--segment", segment, timeout=7200)
     out = c.ok(proc)
     state = Path(session) / out["results"]

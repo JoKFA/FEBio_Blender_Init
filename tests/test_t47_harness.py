@@ -433,3 +433,119 @@ def test_whole_input_has_one_step_per_segment_and_the_curves_joined():
     assert [p[0] for p in doc.curves[3]] == pytest.approx([0.0, 0.3, 0.5, 0.7])
     assert ts.evaluate(doc.curves[3], 0.6) == pytest.approx(X_END * 0.6 / 0.3)
     assert [n.get("data") for n in doc.node_data()] == ["x;y;z", "vx;vy;vz"]
+
+
+# --- slice 3: the hanging stand-in, the kill, the CPU-count lever, the slice 3 segments ---------------------------------
+
+
+def _popen_standin(folder, args, spec):
+    import os
+
+    p = folder / "spec.json"
+    p.write_text(json.dumps(spec), encoding="utf-8")
+    return subprocess.Popen([sys.executable, str(sti.HERE), *args], cwd=folder,
+                            env={**os.environ, sti.SPEC_ENV: str(p)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def test_a_root_told_to_hang_hangs_after_its_first_step_reports_its_pid_and_dies_with_its_tree(tmp_path):
+    d = tmp_path / "root"
+    d.mkdir()
+    (d / "model.feb").write_text(root_feb(), encoding="iso-8859-1")
+    ready = tmp_path / "ready.json"
+    proc = _popen_standin(d, ["-i", "model.feb", "-o", "model.log", "-p", "model.xplt", "-dump=2", "s.dmp"],
+                          {"hang": "root", "ready": str(ready)})
+    try:
+        pid = ts.wait_ready(ready, proc, timeout=60)
+        # the venv's python.exe is a launcher that starts the real interpreter as its child, so the pid the stand-in
+        # reports is usually NOT proc.pid: killing proc.pid's tree below must still reach it
+        assert ts.alive(pid)
+        log = (d / "model.log").read_text()
+        assert "beginning time step 1" in log and "converged" not in log
+        assert not (d / "positions.txt").exists() and not (d / "s.dmp").exists()
+        assert proc.poll() is None
+    finally:
+        ts.kill_tree(proc.pid)
+        proc.communicate(timeout=60)
+    assert ts.gone(pid) and not ts.alive(pid)
+
+
+def test_a_restart_told_to_hang_after_its_first_dump_has_written_the_archive_at_its_start_time(tmp_path, root_run):
+    d = child_folder(tmp_path, root_run)
+    ready = tmp_path / "ready.json"
+    proc = _popen_standin(d, ["-r", "model.feb", "-o", "model.log"], {"hang_after_first_dump": True, "ready": str(ready)})
+    try:
+        pid = ts.wait_ready(ready, proc, timeout=60)
+        assert sti.read_archive(d / "s.dmp")["time"] == pytest.approx(0.3)  # the start, not the end (0.5)
+        log = (d / "model.log").read_text()
+        assert log.count("Restart point created. Archive name is s.dmp.") == 1 and "converged" not in log
+        assert not (d / "positions.txt").exists()
+    finally:
+        ts.kill_tree(proc.pid)
+        proc.communicate(timeout=60)
+    assert ts.gone(pid)
+
+
+def test_a_restart_told_to_hang_mid_run_has_also_written_its_first_archive(tmp_path, root_run):
+    d = child_folder(tmp_path, root_run)
+    ready = tmp_path / "ready.json"
+    proc = _popen_standin(d, ["-r", "model.feb", "-o", "model.log"], {"hang": "restart", "ready": str(ready)})
+    try:
+        ts.wait_ready(ready, proc, timeout=60)
+        assert sti.read_archive(d / "s.dmp")["time"] == pytest.approx(0.3)
+        assert "beginning time step 1" in (d / "model.log").read_text()
+    finally:
+        ts.kill_tree(proc.pid)
+        proc.communicate(timeout=60)
+
+
+def test_hang_for_the_other_kind_of_run_does_not_hang(tmp_path, root_run):
+    d = child_folder(tmp_path, root_run)
+    p = run(d, "-r", "model.feb", "-o", "model.log", spec={"hang": "root", "ready": str(tmp_path / "ready.json")})
+    assert p.returncode == 0 and not (tmp_path / "ready.json").exists()
+    assert sti.read_archive(d / "s.dmp")["time"] == pytest.approx(0.5)
+
+
+def test_python_cpu_count_sets_the_thread_count_the_product_would_use(tmp_path):
+    """The lever of the environment_mismatch test: Python 3.13's PYTHON_CPU_COUNT changes os.cpu_count() in a child
+    process, so febio.threads_used (min(requested, cpu count)) and the thread variables follow it."""
+    import os
+
+    code = "import os; from asrp_core import febio; print(os.cpu_count(), febio.threads_used(4))"
+    for n, want in (("1", "1 1"), ("2", "2 2"), ("4", "4 4")):
+        out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHON_CPU_COUNT": n},
+                             capture_output=True, text=True, timeout=60)
+        assert out.stdout.split() == want.split(), (n, out.stdout, out.stderr)
+
+
+def test_the_slice_3_segments_are_legal_and_say_what_their_tests_claim():
+    import test_t47_session as s
+    import test_t47_transactions as x
+
+    after_root = (ts.effective([s.root_doc()]), ts.landmark_tracks([s.root_doc()]))
+    after_a = (ts.effective(s.CHAIN[:2]), ts.landmark_tracks(s.CHAIN[:2]))
+    _legal(x.root_with_settle(2))
+    for tag in range(2, 9):
+        _legal(s.probe_doc(tag), after_root)
+    _legal(ts.segment(s.ROOT_END, s.ROOT_END + 2), after_root)
+    # the explicit hold repeats the parent's end values exactly (not just within the seam tolerance)
+    hold = x.explicit_hold_of_b()
+    for name in ("plate_drive", "head"):
+        end = after_a[0][name][s.A_END].ravel()
+        assert all(np.array_equal(np.array(r), end) for r in hold["drivers"][name]), name
+    assert all(r == ts.EYE for r in hold["drivers"]["lid_drive"])
+    for name in ts.LM:
+        end = after_a[1][name][s.A_END]
+        assert all(np.array_equal(np.array(r), end) for r in hold["landmarks"][name]), name
+    assert hold["interpolation"] == "linear" and hold != s.child_b_doc()
+    # the seam case is off by more than nothing and less than the tolerance
+    seam = x.a_with_seam_inside_tolerance()
+    delta = abs(seam["drivers"]["plate_drive"][0][3] - s.child_a_doc()["drivers"]["plate_drive"][0][3])
+    assert 0 < delta <= ts.SEAM_TOLERANCE
+    # unknown channels are all identity / all zero and the rest is A
+    ghost = x.a_with_unknown_identity_channels()
+    assert all(r == ts.EYE for r in ghost["drivers"]["ghost"]) and all(r == [0.0] * 3 for r in ghost["landmarks"]["lm_ghost"])
+    assert {k: v for k, v in ghost["drivers"].items() if k != "ghost"} == s.child_a_doc()["drivers"]
+    # the lid moves (frame 0 at rest: the root never named it) and nothing else differs from A
+    doc = s.child_a_doc()
+    lid = ts.ramp(ts.EYE, ts.translation(0.0, 0.0, 0.3), s.A_END - s.ROOT_END)
+    assert lid[0] == ts.EYE and lid[-1] != ts.EYE and len(lid) == len(doc["drivers"]["plate_drive"])

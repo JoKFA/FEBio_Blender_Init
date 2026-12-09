@@ -9,10 +9,24 @@ What the documents say, and what is judged here:
 - `build.json` is `asrp-build/2`; its `physical` part holds three settings and their sources (gravity_mm_per_s2, damping,
   fps) and nothing of the session or the segment: no substeps, rhoi, retries, target iterations, step-size fallback,
   quasi-Newton method, analysis type, interpolation. `build_id` is the canonical digest of the whole record without its
-  `build_id`; the record seals the scene revision, so editing a session declaration is a new revision and a new build.
+  `build_id`; the record seals the scene revision, so another revision is another build.
 - the candidate run needs `--store`. It resolves the session settings ONCE from the scene revision the build names, in
   the store, and writes them into `candidate-run.json` (`solver_settings`: values, sources, environment; and
   `segment_settings`: interpolation, smooth_samples_per_substep). What it sends to the solver is the same.
+
+Updated in slice 3 for the card's dated change (7) and G-17 (2.4 "这三项不在场景里"): substeps, rhoi and the
+interpolation are no longer scene settings. Migration writes what a v1 scene declares into
+`scene.json#/session_defaults`; the run takes each from its `--settings` file (copied as `settings.json`), then
+`session_defaults`, then the default (substeps have none). What changed in the expected values, and why:
+- a value taken from the scene is recorded `{"from":"scene","pointer":"scene.json#/session_defaults/<key>"}` (was:
+  any text naming the scene and the key); a default is exactly `{"from":"default"}`;
+- the hand-edited second revision changes `session_defaults` (was: `solver`, which is now refused as the old placement);
+  its build still differs from the base build only by the revision it names;
+- the altered-revision case changes a `session_defaults` value (was: `solver`); still `digest_mismatch`;
+- substeps declared nowhere: the build is made (the build does not read session settings) and the run is refused
+  `invalid` at `--settings` (was: refused at the build or the run, with `substeps_per_frame` somewhere in the error);
+- new: another substeps value through `--settings` on the same revision runs the same build (change (7) cancels the
+  part of change (5) that made a changed substeps declaration a new revision).
 - a wrong store, a store without the revision, a missing `--store`, a runs folder inside the store: refused before any
   run folder exists and before the solver starts; the store is read only; a published result needs the store no more.
 
@@ -172,14 +186,21 @@ def check_plate_curve(feb: ET.Element, spec: dict) -> None:
 # --- hand expectations on what is recorded ---------------------------------------------------------------------------
 
 
-def check_sources(sources: dict, from_scene: set) -> None:
+def check_sources(sources: dict, from_scene: set, from_settings: frozenset = frozenset()) -> None:
+    """2.4: `{"from":"settings","pointer":"settings.json#/<key>"}`, `{"from":"scene","pointer":
+    "scene.json#/session_defaults/<key>"}` or `{"from":"default"}`. `analysis` stays a scene setting
+    (scene.json#/solver/analysis): the page fixes only that it comes from the scene."""
     assert set(sources) == set(values_of(DEFAULT)), sorted(sources)
     for key, entry in sources.items():
         text = json.dumps(entry).lower()
-        if key in from_scene:
+        if key in from_settings:
+            assert entry == {"from": "settings", "pointer": f"settings.json#/{key}"}, (key, entry)
+        elif key == "analysis" and key in from_scene:
             assert "scene" in text and key in text, f"{key} must say it came from the scene, with the field: {entry}"
+        elif key in from_scene:
+            assert entry == {"from": "scene", "pointer": f"scene.json#/session_defaults/{key}"}, (key, entry)
         else:
-            assert "default" in text and "scene" not in text, f"{key} must say it is a default: {entry}"
+            assert entry == {"from": "default"}, f"{key} must say it is a default: {entry}"
 
 
 def check_environment(environment: dict, exe: Path, threads: int) -> None:
@@ -194,11 +215,12 @@ def check_environment(environment: dict, exe: Path, threads: int) -> None:
     assert variables["OMP_NUM_THREADS"] == str(min(threads, os.cpu_count() or 1))
 
 
-def check_record(record: dict, spec: dict, from_scene: set, exe: Path, threads: int = 1) -> None:
+def check_record(record: dict, spec: dict, from_scene: set, exe: Path, threads: int = 1,
+                 from_settings: frozenset = frozenset()) -> None:
     settings = record["solver_settings"]
     assert set(settings) == {"values", "sources", "environment"}, sorted(settings)
     assert settings["values"] == values_of(spec)
-    check_sources(settings["sources"], from_scene)
+    check_sources(settings["sources"], from_scene, from_settings)
     check_environment(settings["environment"], exe, threads)
     assert record["segment_settings"] == {"interpolation": spec["interpolation"], "smooth_samples_per_substep": 4}
 
@@ -290,15 +312,15 @@ def smooth_run(smooth, env):
 
 
 def declare_r1(manifest: dict) -> None:
-    """The base revision with a session declaration changed: four substeps, rhoi .5, linear motion between frames
-    declared (shapes copied from the fps entry; the fields exist only as declarations)."""
-    solver = manifest["solver"]
-    solver["substeps_per_frame"]["value"] = 4
+    """The base revision with its session defaults changed: four substeps, rhoi .5, linear motion between frames
+    declared (shapes copied from the substeps entry migration wrote; slice 3: these live in `session_defaults`)."""
+    defaults = manifest["session_defaults"]
+    defaults["substeps_per_frame"]["value"] = 4
     for key, value in (("numerical_damping_rhoi", 0.5), ("motion_between_frames", "linear")):
-        entry = copy.deepcopy(solver["fps"])
+        entry = copy.deepcopy(defaults["substeps_per_frame"])
         entry["value"] = value
         entry["source"][0]["pointer"] = f"/solver/{key}/value"
-        solver[key] = entry
+        defaults[key] = entry
 
 
 @pytest.fixture(scope="module")
@@ -464,7 +486,7 @@ def test_a_store_whose_revision_was_altered_is_refused_by_its_digest(base, tmp_p
     other = shutil.copytree(base["store"], tmp_path / "other_store")
     path = other / "scenes" / base["rev"] / "scene.json"
     manifest = json.loads(path.read_bytes())
-    manifest["solver"]["substeps_per_frame"]["value"] = 3  # still canonical JSON, no longer the bytes of its revision
+    manifest["session_defaults"]["substeps_per_frame"]["value"] = 3  # canonical JSON, not the bytes of its revision
     path.write_bytes(c.canonical(manifest))
     refuse(base, tmp_path, store=other, code="digest_mismatch", watch=other)
 
@@ -479,20 +501,15 @@ def test_a_runs_folder_inside_the_store_is_refused_and_the_store_is_untouched(ba
 
 
 def test_a_scene_that_does_not_declare_its_substeps_is_refused_and_nothing_is_defaulted(base, tmp_path):
-    """The page: the substeps have no default, the scene must declare them. The refusal comes at the build or at the
-    run's start, never as a run with a made-up value; it names the field."""
+    """2.4 (slice 3): the substeps have no default; with neither a `--settings` file nor `session_defaults` giving
+    them, the candidate run is refused `invalid` at `--settings` before any run folder, never run with a made-up
+    value. The build does not read session settings, so it is made."""
     store = shutil.copytree(base["store"], tmp_path / "store")
-    rev = b.hand_edit(store, base["rev"], lambda m: m["solver"].pop("substeps_per_frame"))
+    rev = b.hand_edit(store, base["rev"], lambda m: m["session_defaults"].pop("substeps_per_frame"))
     out = tmp_path / "build"
-    proc = c.cli("build", rev, "--store", store, "--profile", "legacy-v1", "--out", out)
-    if proc.returncode != 0:
-        err = c.error(proc)
-        assert "substeps_per_frame" in err["at"] + err["message"], err
-        assert not out.exists()
-        return
-    assert c.ok(proc)["revision"] == rev
+    assert c.ok(c.cli("build", rev, "--store", store, "--profile", "legacy-v1", "--out", out))["revision"] == rev
     err = refuse(dict(base, build=out, rev=rev), tmp_path, store=store, code="invalid", watch=store)
-    assert "substeps_per_frame" in err["at"] + err["message"], err
+    assert err["at"] == "--settings", err
 
 
 def test_the_store_is_read_only_for_a_good_run(two):
@@ -584,11 +601,12 @@ def test_a_reader_recomputes_the_build_id_from_the_record_alone(request, which):
     assert hashlib.sha256(c.canonical(changed)).hexdigest() != record["build_id"]
 
 
-def test_changing_a_session_declaration_is_a_new_revision_and_a_new_build_that_differs_only_by_the_revision(
+def test_another_revision_that_differs_in_its_session_defaults_is_a_build_that_differs_only_by_the_revision(
         base, two):
-    """The page: the record seals the scene revision, so editing a declared substeps value is a new version and a new
-    build. The record holds nothing of that declaration, so once the revision is taken out of it the two builds are
-    the same record, member for member."""
+    """The record seals the scene revision, so another revision (here: hand-edited session defaults) is another build;
+    the record holds nothing of the session defaults, so once the revision is taken out of it the two builds are the
+    same record, member for member. (Slice 3, change (7): to change the substeps a user gives `--settings`, which needs
+    no new revision at all; see the next test.)"""
     assert two["built1"]["build_id"] != two["built0"]["build_id"] and two["built1"]["revision"] == two["rev1"]
 
     def without_revision(case_build, revision):
@@ -600,6 +618,67 @@ def test_changing_a_session_declaration_is_a_new_revision_and_a_new_build_that_d
     assert first == second, "the build records differ in more than the scene revision they name"
     members = {k: v for k, v in tree(base["build"]).items() if k != "build.json"}
     assert members == {k: v for k, v in tree(two["build1"]).items() if k != "build.json"}
+
+
+def settings_path(folder: Path, name: str = "run_settings.json", **keys) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(c.canonical({"format": "asrp-session-settings/1", **keys}))
+    return path
+
+
+SETTINGS_SPEC = dict(DEFAULT, substeps=3, rhoi=-2.0, interpolation="smooth")
+
+
+def test_a_settings_file_changes_substeps_rhoi_and_interpolation_on_the_same_build_and_is_copied(
+        base, env, exe, tmp_path):
+    """2.4 (slice 3): the file comes first; three substeps (29 x 3 time steps of 1/90 s), rhoi -2 and smooth motion
+    reach the solver on the SAME build, the record says each came from `settings.json`, and the file is copied there
+    byte for byte. The base scene declares one substep and nothing else, so every value differs from what it gives."""
+    path = settings_path(tmp_path, substeps_per_frame=3, numerical_damping_rhoi=-2.0, motion_between_frames="smooth")
+    before = tree(base["build"])
+    run = published(base, "with_settings", env, "--settings", path)
+    assert tree(base["build"]) == before
+    assert run["manifest"]["subject"]["build_id"] == base["built"]["build_id"]
+    check_model(run["feb"], SETTINGS_SPEC)
+    check_plate_curve(run["feb"], SETTINGS_SPEC)
+    check_record(run["record"], SETTINGS_SPEC, {"analysis"}, exe,
+                 from_settings=frozenset({"substeps_per_frame", "numerical_damping_rhoi"}))
+    check_result(run, base, SETTINGS_SPEC)
+    assert (run["folder"] / "settings.json").read_bytes() == path.read_bytes()
+
+
+def test_a_settings_file_with_only_rhoi_keeps_the_scenes_substeps(base, env, exe, tmp_path):
+    spec = dict(DEFAULT, rhoi=0.5)
+    run = published(base, "rhoi_only", env, "--settings", settings_path(tmp_path, numerical_damping_rhoi=0.5))
+    check_model(run["feb"], spec)
+    check_record(run["record"], spec, {"analysis", "substeps_per_frame"}, exe,
+                 from_settings=frozenset({"numerical_damping_rhoi"}))
+
+
+@pytest.mark.parametrize("label, raw, code, pointer", [
+    ("missing_file", None, "missing", None),
+    ("other_format", c.canonical({"format": "asrp-session-settings/9", "substeps_per_frame": 2}), "unsupported_format",
+     "#/format"),
+    ("unknown_key", c.canonical({"format": "asrp-session-settings/1", "dtmin": 0.1}), "invalid", "#/dtmin"),
+    ("substeps_zero", c.canonical({"format": "asrp-session-settings/1", "substeps_per_frame": 0}), "invalid",
+     "#/substeps_per_frame"),
+    ("rhoi_out_of_range", c.canonical({"format": "asrp-session-settings/1", "numerical_damping_rhoi": 2.0}), "invalid",
+     "#/numerical_damping_rhoi"),
+    ("unknown_interpolation", c.canonical({"format": "asrp-session-settings/1", "motion_between_frames": "cubic"}),
+     "invalid", "#/motion_between_frames"),
+    ("duplicate_key", b'{"format":"asrp-session-settings/1","substeps_per_frame":2,"substeps_per_frame":3}', "invalid",
+     ""),
+])
+def test_a_bad_settings_file_is_refused_by_the_candidate_run_before_a_run_exists(base, tmp_path, label, raw, code,
+                                                                                 pointer):
+    name = f"bad_{label}.json"
+    path = tmp_path / name
+    if raw is not None:
+        path.write_bytes(raw)
+    err = refuse(base, tmp_path, more=("--settings", path), code=code, watch=base["store"])
+    if pointer is not None:
+        assert err["at"] == name + pointer, err
 
 
 def test_the_thread_count_of_a_run_changes_the_run_record_and_not_the_build(base, base_run, env, exe, tmp):

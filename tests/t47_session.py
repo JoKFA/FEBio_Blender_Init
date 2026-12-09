@@ -79,7 +79,12 @@ def _triangle(path: Path, offset) -> None:
 
 BONE_REST = {"skull": [[0.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 1.0, -1.0]],
              "plate": [[0.0, 0.0, 11.0], [1.0, 0.0, 11.0], [0.0, 1.0, 11.0]],
-             "corner": [[3.0, -1.0, 4.0], [4.0, -1.0, 4.0], [3.0, 0.0, 4.0]]}
+             "corner": [[3.0, -1.0, 4.0], [4.0, -1.0, 4.0], [3.0, 0.0, 4.0]],
+             "lid": [[12.0, 12.0, 2.0], [13.0, 12.0, 2.0], [12.0, 13.0, 2.0]]}
+# slice 3: an optional fourth rigid body `lid`, prescribed by its own direct driver `lid_drive` and the target of no
+# attachment, so the build gives it no solver body and no solver curve (build.py: a body is a solver body only when an
+# attachment targets it); moving it changes no number sent to FEBio, only the effective input (3.2: a new state_id)
+LID_PIVOT = (8.0, 8.0, -2.0)
 
 
 HOLDS = {
@@ -100,9 +105,11 @@ HOLDS = {
 }
 
 
-def make_v1(folder: Path, *, solver: dict | None = None, holds: str = "boxed", E: float | None = None) -> dict:
+def make_v1(folder: Path, *, solver: dict | None = None, holds: str = "boxed", E: float | None = None,
+            extra_bone: bool = False) -> dict:
     """The v1 scene folder. Returns the display vertices (rest, geometric mm), the tet nodes (geometric mm) and their
-    tets, the skin weights W (display vertex x landmark), which display vertices each attachment takes, and the path."""
+    tets, the skin weights W (display vertex x landmark), which display vertices each attachment takes, and the path.
+    `extra_bone`: add the unattached prescribed `lid` with its direct driver `lid_drive` (slice 3)."""
     table = HOLDS[holds]
     attachments = [(name, target, kind, stiff, lambda d, sel=sel: [i for i, p in enumerate(d) if sel(p)])
                    for name, (target, kind, stiff, sel) in table.items() if target != "corner"]
@@ -111,7 +118,7 @@ def make_v1(folder: Path, *, solver: dict | None = None, holds: str = "boxed", E
     display = out["display"]
     corner_target, _, corner_stiff, corner_sel = table["tissue_on_corner"]
     corner_rows = [i for i, p in enumerate(display) if corner_sel(p)]
-    for bone in ("skull", "plate", "corner"):
+    for bone in ("skull", "plate", "corner") + (("lid",) if extra_bone else ()):
         rest = BONE_REST[bone]
         cs._obj(folder / f"{bone}.obj", rest, [[0, 1, 2]])
     s = sc.load(out["scene"])
@@ -129,6 +136,9 @@ def make_v1(folder: Path, *, solver: dict | None = None, holds: str = "boxed", E
     drivers = [sc.Driver("head", sc.Hinge(list(HEAD_PIVOT), [0.0, 0.0, 1.0], "ours"), absent_means_rest=True),
                sc.Driver("plate_drive", sc.Hinge(list(PLATE_PIVOT), [1.0, 0.0, 0.0], "ours")),
                sc.Driver("corner_drive", None, sc.Blend("plate_drive", ours(CORNER_FACTOR), "head"))]
+    if extra_bone:
+        bones.append(sc.Bone("lid", ref("lid.obj"), sc.SourceObj("lid.obj", "0"), ours(None), "prescribed", "lid_drive"))
+        drivers.append(sc.Driver("lid_drive", sc.Hinge(list(LID_PIVOT), [1.0, 0.0, 0.0], "ours")))
     atts = [dataclasses.replace(a, source=TISSUE) for a in s.attachments]
     atts.append(sc.Attachment("tissue_on_corner", TISSUE, corner_target, "spring", ours(corner_stiff),
                               [[int(v), 1.0] for v in corner_rows]))
@@ -605,6 +615,85 @@ def febio_exe() -> Path | None:
         if candidate and Path(candidate).is_file() and "standin" not in Path(candidate).name:
             return Path(candidate)
     return None
+
+
+# --- slice 3: the current pointer, settings files, real processes ---------------------------------------------------
+
+
+def current(session: Path) -> str | None:
+    """The state the session's pointer names (3.2: current.json holds session_id and state_id)."""
+    return json.loads((Path(session) / "current.json").read_bytes())["state_id"]
+
+
+def settings_file(folder: Path, name: str = "my_settings.json", *, raw: bytes | None = None, **keys) -> Path:
+    """An `asrp-session-settings/1` file (2.4): `keys` after the format, written as given (not canonical: the page's
+    own example is not in key order either), or `raw` bytes."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(raw if raw is not None else json.dumps({"format": "asrp-session-settings/1", **keys}).encode())
+    return path
+
+
+def popen_cli(*args, extra_env: dict):
+    """`python -m asrp_core.cli ARGS` as a child process that the test can kill (stdout and stderr to pipes)."""
+    import subprocess
+
+    return subprocess.Popen(c.argv(*args), cwd=c.REPO, env=c.env(extra_env), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8")
+
+
+def wait_ready(ready: Path, proc, timeout: float = 120) -> int:
+    """Wait until the stand-in wrote `ready` (it is hanging now); return the stand-in's own process id."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not Path(ready).is_file():
+        if proc.poll() is not None:
+            out, err = proc.communicate()
+            raise AssertionError(f"the command ended (exit {proc.returncode}) before the solver hung\n{out}\n{err}")
+        assert time.monotonic() < deadline, "the stand-in never reached its hang"
+        time.sleep(0.05)
+    return int(json.loads(Path(ready).read_text(encoding="utf-8"))["pid"])
+
+
+def kill_tree(pid: int) -> None:
+    """Kill a real process and every process it started (Windows: taskkill /T /F), as a user's kill would."""
+    import subprocess
+
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60)
+
+
+def alive(pid: int) -> bool:
+    """Whether a process with this id is still running (Windows API: an exit code of STILL_ACTIVE)."""
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        return code.value == 259
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def gone(pid: int, timeout: float = 20) -> bool:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return not alive(pid)
+
+
+def pc2_header(path: Path) -> dict:
+    """The 32-byte little-endian PC2 header (3: POINTCACHE2, version, points, start, sample rate, samples)."""
+    import struct
+
+    magic, version, points, start, rate, samples = struct.unpack("<12siiffi", Path(path).read_bytes()[:32])
+    return {"magic": magic, "version": version, "points": points, "start": start, "rate": rate, "samples": samples}
 
 
 def run_febio(folder: Path, args: list[str], *, timeout: float = 1800):
