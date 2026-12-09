@@ -141,7 +141,7 @@ def test_the_published_physics_layer_equals_one_go(run):
 # Units measured with a throwaway run (E:/audit/asrp_t47/spike_stress): positions and velocities are FEBio lengths
 # (mm x K, so the difference is divided by K); stress is in MPa unchanged (E is written in MPa, strain has no length).
 # "All elements" (3.2, ruling in 84a8051) are the deformable and spring elements without the rigid stubs, FEBio's
-# numbering kept: on this fixture 384 tets (ids 1..384) and 60 springs (ids 388..447); the springs' stress is zero.
+# numbering kept: on this fixture 384 tets and 60 springs numbered after the tets and stubs; the springs' stress is zero.
 # The state files are positions.txt, velocities.txt and stresses.txt (3.2). One go asks for the same ids explicitly.
 
 @pytest.fixture(scope="module")
@@ -246,4 +246,7 @@ def test_the_comparison_lineage_writes_spring_stress_rows_and_real_tissue_stress
         peak = max(float(np.abs(last[e]).max()) for e in tets)
         print(f"{name}: {len(tets)} tissue rows, largest |stress| {peak:.3e} MPa at frame {max(frames)}; "
               f"{springs} spring rows")
-        assert peak > 1e-4, f"{name}: the tissue stress is all zero"
+        # The still root carries only its own weight: rho*g*h ~ 1.06e-9 t/mm3 * 9810 mm/s2 * 6 mm ~ 6e-5 MPa, so
+        # 1e-4 would refuse a correct root; moving segments stretch the springs to ~5e-3 MPa.
+        floor = 1e-5 if name == CHAIN[0][0] else 1e-4
+        assert peak > floor, f"{name}: the tissue stress is all zero"

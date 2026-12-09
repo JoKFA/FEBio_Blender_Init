@@ -15,7 +15,7 @@ PARENT = "parent.dmp"
 
 def output_plan(snapshot, kind):
     nodes = set()
-    elements = set()
+    deformable, stubs = [], []
     numbering = snapshot.record["numbering"]
     for tissue in numbering["tissues"]:
         oid = tissue["object_id"]
@@ -26,19 +26,23 @@ def output_plan(snapshot, kind):
             nodes.update(first + int(n) for n in np.unique(snapshot.meshes[oid].tets))
             for embedding in snapshot.embeddings[oid].values():
                 nodes.update(first + int(n) for n in np.unique(embedding.nodes))
-        elements.update(range(tissue["elements"][0], tissue["elements"][1] + 1))
+        deformable.extend(range(tissue["elements"][0], tissue["elements"][1] + 1))
     for body in numbering["body_rows"]:
         for ids in body["nodesets"].values():
             nodes.update(ids)
-        if kind == "comparison" and body["element"] is not None:
-            nodes.update(body["stub"])
-            elements.add(body["element"])
+        if body["element"] is not None:
+            stubs.append(body["element"])
+            if kind == "comparison":
+                nodes.update(body["stub"])
     plan = dict(kind=kind, positions=sorted(nodes))
     if kind == "comparison":
+        # FEBio numbers the springs on from the largest Mesh/Elements ID, stubs included. A stub belongs to a
+        # rigid body: its stress is zero, and FEBio 4.13 crashes on a restart that inherits a request for it.
         spring_count = sum(len(level["pairs"]) for row in snapshot.attachments_by_id.values()
                            for level in row["discrete"])
-        first_spring = max(elements, default=0) + 1
-        plan.update(velocities=sorted(nodes), stresses=sorted(elements) + list(range(first_spring, first_spring + spring_count)))
+        first_spring = max(deformable + stubs, default=0) + 1
+        plan.update(velocities=sorted(nodes),
+                    stresses=sorted(deformable) + list(range(first_spring, first_spring + spring_count)))
     return plan
 
 
@@ -46,8 +50,10 @@ def _output(plan):
     ids = ",".join(map(str, plan["positions"]))
     entries = [f'<node_data data="x;y;z" name="positions" delim="," file="positions.txt">{ids}</node_data>']
     if plan["kind"] == "comparison":
+        elements = ",".join(map(str, plan["stresses"]))
         entries.extend([f'<node_data data="vx;vy;vz" name="velocities" delim="," file="velocities.txt">{ids}</node_data>',
-                        '<element_data data="sx;sy;sz;sxy;syz;sxz" name="stresses" delim="," file="stresses.txt"/>'])
+                        '<element_data data="sx;sy;sz;sxy;syz;sxz" name="stresses" delim="," file="stresses.txt">'
+                        f'{elements}</element_data>'])
     return ('<Output><plotfile type="febio"><var type="displacement"/></plotfile><logfile>'
             + "".join(entries) + '</logfile></Output>')
 
@@ -143,10 +149,7 @@ def _verify(path, root, values, steps, dt, must, plot, controllers, output, numb
             name = request.get("name")
             check((request.tag, request.get("data")) == fields[name] and request.get("file") == name + ".txt"
                   and request.get("delim") == ",", name)
-            if name == "stresses":
-                check(not request.text, "all-element stress")
-            else:
-                check([int(t) for t in request.text.split(",")] == output[name], name + " node IDs")
+            check([int(t) for t in request.text.split(",")] == output[name], name + " IDs")
         check([v.get("type") for v in doc.findall("Output/plotfile/var")] == ["displacement"], "plotfile")
         actual_bcs = {(bc.findtext("rb"), bc.findtext("dof")): int(bc.find("value").get("lc"))
                       for bc in doc.findall("Rigid/rigid_bc") if bc.find("value") is not None}

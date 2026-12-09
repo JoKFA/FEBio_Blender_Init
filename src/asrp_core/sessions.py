@@ -26,6 +26,9 @@ from asrp_core.cli_common import error_exit, write_json
 from asrp_core.doctor import febio_exe
 from asrp_core.revision_store import RevisionError
 
+# The deepest file of a session must stay within Windows' 259 characters.
+MAX_OUT_PATH = 100
+
 
 def _env(exe, threads):
     return dict(executable_name=exe.name, executable_sha256=sr.file_ref(exe.parent, exe.name, "executable")["sha256"],
@@ -56,9 +59,13 @@ def create(args):
     out = args.out.resolve()
     v2.require(not out.is_relative_to(root) and str(out).isascii(), "--out",
                "The session needs an ASCII path outside its scene store")
+    v2.require(len(str(out)) <= MAX_OUT_PATH, "--out",
+               f"The session's full path is longer than {MAX_OUT_PATH} characters", actual=len(str(out)))
+    text = str(args.threads)
+    v2.require(text.isascii() and text.isdigit() and int(text) > 0, "--threads", "Expected a positive integer")
+    args.threads = int(text)
     if os.path.lexists(out):
         raise RevisionError("conflict", "Session output exists", "--out")
-    v2.require(args.threads > 0, "--threads")
     exe = _exe()
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".session-") as temp:
@@ -276,7 +283,7 @@ def add_commands(sub):
     start.add_argument("--profile", required=True)
     start.add_argument("--out", type=Path, required=True)
     start.add_argument("--expect-store-id")
-    start.add_argument("--threads", type=int, default=febio.DEFAULT_THREADS)
+    start.add_argument("--threads", default=febio.DEFAULT_THREADS)  # judged in create: a bad value is `invalid`
     start.add_argument("--comparison", action="store_true")
     start.set_defaults(operation=create, func=command)
     step = ops.add_parser("advance", allow_abbrev=False)

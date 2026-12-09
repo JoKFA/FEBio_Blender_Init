@@ -44,8 +44,7 @@ def _channel(path, frames, fps, ids, components, *, keep=False):
     previous = (frames.start - 1) / fps
 
     def reject(i, field, message):
-        # The public execution-gate pointer is rooted in the position record timeline (G-11).
-        raise RevisionError("invalid", f"{name}: {message}", f"positions.txt#/records/{i}/{field}")
+        raise RevisionError("invalid", f"{name}: {message}", f"{path.name}#/records/{i}/{field}")
 
     i = 0
     try:
@@ -94,10 +93,13 @@ def observations(folder, plan, first, last, fps):
     positions, pos = _channel(folder / "positions.txt", frames, fps, plan["positions"], 3, keep=True)
     facts = {"positions": pos}
     if plan["kind"] == "comparison":
-        _, velocity = _channel(folder / "velocities.txt", frames, fps, plan["velocities"], 3)
-        _, stress = _channel(folder / "stresses.txt", frames, fps, plan["stresses"], 6)
-        facts.update(velocity=velocity, stress=stress)
-        for name, channel in facts.items():
-            if channel["raw_times"] != pos["raw_times"] or channel["record_steps"] != pos["record_steps"]:
-                raise RevisionError("invalid", f"{name} and position timelines differ", "positions.txt#/records/0/time")
+        for key, file, ids, width in (("velocity", "velocities.txt", plan["velocities"], 3),
+                                      ("stress", "stresses.txt", plan["stresses"], 6)):
+            _, channel = _channel(folder / file, frames, fps, ids, width)
+            for field, member in (("rows", "record_steps"), ("time", "raw_times")):
+                if channel[member] != pos[member]:
+                    i = next(i for i, (a, b) in enumerate(zip(channel[member], pos[member], strict=True)) if a != b)
+                    raise RevisionError("invalid", f"{key} and position timelines differ",
+                                        f"{file}#/records/{i}/{field}")
+            facts[key] = channel
     return positions, facts
