@@ -167,7 +167,7 @@ def test_root_records_must_points_only_and_writes_the_archive_once(root_run):
         want = expected_positions(t)
         for n, *xyz in rows:
             assert np.abs(np.array(xyz) - want[n]).max() < 1e-10, (t, n)
-    log = (root_run / "model.log").read_text()
+    log = (root_run / "model.log").read_text(encoding="utf-8")
     assert log.count("Restart point created. Archive name is s.dmp.") == 1
     assert log.rindex("Restart point created") > log.rindex("converged at time")
     assert ts.converged_times(root_run / "model.log") == pytest.approx([0.05, 0.1, 0.15, 0.2, 0.25, 0.3], abs=1e-6)
@@ -186,7 +186,7 @@ def test_restart_continues_from_the_archive_in_a_fresh_folder(tmp_path, root_run
         assert [r[0] for r in rows] == OUT_IDS  # the output plan comes from the root, through the archive
         for n, *xyz in rows:
             assert np.abs(np.array(xyz) - want[n]).max() < 1e-10
-    log = (d / "model.log").read_text()
+    log = (d / "model.log").read_text(encoding="utf-8")
     # a continuation writes twice, at its start and at its end, to the name the archive remembers
     assert log.count("Restart point created. Archive name is s.dmp.") == 2
     assert (d / "s.dmp").is_file()
@@ -211,7 +211,7 @@ def test_restart_refusals_copied_from_febio(tmp_path, root_run, case, message):
         (d / "parent.dmp").write_bytes(raw.replace(b"0.3", b"0.2", 1))
     p = run(d, "-r", "model.feb", "-o", "model.log")
     assert p.returncode == 1
-    assert message in (d / "model.log").read_text()
+    assert message in (d / "model.log").read_text(encoding="utf-8")
     assert not (d / "positions.txt").exists()
 
 
@@ -251,10 +251,10 @@ def test_each_misbehaviour_is_visible_in_the_raw_files(tmp_path, defect):
     (d / "model.feb").write_text(root_feb(0.5), encoding="iso-8859-1")
     p = run(d, "-i", "model.feb", "-o", "model.log", "-p", "model.xplt", "-dump=2", "s.dmp", spec={"defect": defect})
     good = [0.1, 0.2, 0.3, 0.4, 0.5]
-    text = (d / "positions.txt").read_text()
+    text = (d / "positions.txt").read_text(encoding="utf-8")
     recs = ts.records(d / "positions.txt") if defect not in ("truncated_row",) else None
     times = [round(t, 9) for t, _ in recs] if recs is not None else None
-    log = (d / "model.log").read_text()
+    log = (d / "model.log").read_text(encoding="utf-8")
     checks = {
         "too_few": lambda: times == good[:-1],
         "no_records": lambda: times == [] and text == "",
@@ -291,7 +291,7 @@ def test_journal_records_what_the_solver_was_given(tmp_path, root_run):
     d = child_folder(tmp_path, root_run)
     j = tmp_path / "journal"
     assert run(d, "-r", "model.feb", "-o", "model.log", spec={"journal": str(j)}).returncode == 0
-    (call,) = [json.loads((p / "call.json").read_text()) for p in sorted(j.iterdir())]
+    (call,) = [json.loads((p / "call.json").read_text(encoding="utf-8")) for p in sorted(j.iterdir())]
     assert sorted(call["files"]) == ["model.feb", "model.xplt", "parent.dmp", "spec.json"]
     assert (j / "000" / "input_model.feb").read_text(encoding="iso-8859-1") == restart_doc()
 
@@ -459,7 +459,7 @@ def test_a_root_told_to_hang_hangs_after_its_first_step_reports_its_pid_and_dies
         # the venv's python.exe is a launcher that starts the real interpreter as its child, so the pid the stand-in
         # reports is usually NOT proc.pid: killing proc.pid's tree below must still reach it
         assert ts.alive(pid)
-        log = (d / "model.log").read_text()
+        log = (d / "model.log").read_text(encoding="utf-8")
         assert "beginning time step 1" in log and "converged" not in log
         assert not (d / "positions.txt").exists() and not (d / "s.dmp").exists()
         assert proc.poll() is None
@@ -476,7 +476,7 @@ def test_a_restart_told_to_hang_after_its_first_dump_has_written_the_archive_at_
     try:
         pid = ts.wait_ready(ready, proc, timeout=60)
         assert sti.read_archive(d / "s.dmp")["time"] == pytest.approx(0.3)  # the start, not the end (0.5)
-        log = (d / "model.log").read_text()
+        log = (d / "model.log").read_text(encoding="utf-8")
         assert log.count("Restart point created. Archive name is s.dmp.") == 1 and "converged" not in log
         assert not (d / "positions.txt").exists()
     finally:
@@ -492,7 +492,7 @@ def test_a_restart_told_to_hang_mid_run_has_also_written_its_first_archive(tmp_p
     try:
         ts.wait_ready(ready, proc, timeout=60)
         assert sti.read_archive(d / "s.dmp")["time"] == pytest.approx(0.3)
-        assert "beginning time step 1" in (d / "model.log").read_text()
+        assert "beginning time step 1" in (d / "model.log").read_text(encoding="utf-8")
     finally:
         ts.kill_tree(proc.pid)
         proc.communicate(timeout=60)
@@ -617,16 +617,16 @@ def test_stress_of_deformable_and_spring_elements_is_written_by_a_root_and_carri
 
 @pytest.mark.parametrize("stress", [True, [2], [1, 2, 3, 4]], ids=["implicit_all", "stubs_only", "explicit_all"])
 def test_a_restart_asked_for_element_data_of_rigid_stubs_crashes_like_febio_4_13_and_a_root_does_not(tmp_path, stress):
-    """Measured by the implementer (C:/Users/User/AppData/Local/Temp/t47stress_647, v3 and v7): the root runs to
+    """Measured by the implementer (t47stress_647 in the system temp folder, variants v3 and v7): the root runs to
     NORMAL TERMINATION; the restart dies at its first output point, its log cut off, no records."""
     root, _ = _stress_root(tmp_path, stress)
-    assert "N O R M A L   T E R M I N A T I O N" in (root / "model.log").read_text()
+    assert "N O R M A L   T E R M I N A T I O N" in (root / "model.log").read_text(encoding="utf-8")
     if stress is True:
         assert [r[0] for r in ts.records(root / "stress.txt")[0][1]] == [1, 2, 3, 4]
     d = child_folder(tmp_path, root)
     p = run(d, "-r", "model.feb", "-o", "model.log")
     assert p.returncode in (0xC0000005, -1073741819), p.returncode
-    log = (d / "model.log").read_text()
+    log = (d / "model.log").read_text(encoding="utf-8")
     assert "Nonlinear solution status" in log and "T E R M I N A T I O N" not in log
     assert not (d / "positions.txt").exists() and not (d / "stress.txt").exists()
 

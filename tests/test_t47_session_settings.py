@@ -355,6 +355,7 @@ def repointed_build(cube: dict, revision: str, dest: Path) -> Path:
     record = json.loads((dest / "build.json").read_bytes())
     record.pop("build_id")
     record["scene"]["revision"] = revision
+    record["result_seed"]["scene"]["revision"] = revision  # build.load checks the seed against the scene too
     record["build_id"] = ts.sha(c.canonical(record))
     (dest / "build.json").write_bytes(c.canonical(record))
     return dest

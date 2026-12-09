@@ -47,6 +47,21 @@ def _export_playback(args: argparse.Namespace) -> int:
     return 0
 
 
+def _export_state(args: argparse.Namespace) -> int:
+    from asrp_core import session_results
+
+    try:
+        done = session_results.export_state(Path(args.target), Path(args.out), args.expect_sha256)
+    except RevisionError as exc:
+        return error_exit(exc)
+    except OSError as exc:
+        return error_exit(RevisionError("io", str(exc), exc.filename))
+    except (ValueError, RuntimeError, ArithmeticError, TypeError, LookupError) as exc:  # never a traceback
+        return error_exit(RevisionError("invalid", str(exc)))
+    write_json(sys.stdout, done)
+    return 0
+
+
 def add_results_commands(sub) -> None:
     parser = sub.add_parser("results", help="read results manifests")
     commands = parser.add_subparsers(dest="results_command", required=True)
@@ -59,6 +74,12 @@ def add_results_commands(sub) -> None:
     export.add_argument("--out", required=True, metavar="D")
     export.add_argument("--expect-sha256", type=_sha256_text, metavar="H")
     export.set_defaults(func=_export_playback)
+    carry = commands.add_parser("export-state", allow_abbrev=False,
+                                help="copy one session state into a folder that reads without its session")
+    carry.add_argument("target", metavar="results.json-or-folder")
+    carry.add_argument("--out", required=True, metavar="D")
+    carry.add_argument("--expect-sha256", type=_sha256_text, metavar="H")
+    carry.set_defaults(func=_export_state)
     command = commands.add_parser("inspect", help="print the results manifest of a results.json or an old package",
                                   allow_abbrev=False)
     command.add_argument("target", metavar="results.json-or-folder")

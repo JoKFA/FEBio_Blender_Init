@@ -46,7 +46,7 @@ Added for the slice 3 judge tests (kill safety, the writer lock, the time-out), 
 A restart with -dump=2 really writes the archive file at its start (state at its start time), then again at its end.
 
 Element data (the comparison lineage, G-15), as real FEBio 4.13 does it (measured: E:/audit/asrp_t47/spike_stress and
-the implementer's C:/Users/User/AppData/Local/Temp/t47stress_647, one folder per variant):
+the implementer's t47stress_647 runs in the system temp folder, one folder per variant):
 - an element_data with no id list means every element FEBio numbers: the Mesh/Elements ids in file order, then every
   <delem> numbered on from the largest; rigid-stub and spring rows are all zero;
 - a RESTART whose inherited element_data covers any rigid-stub element crashes at its first output point (access

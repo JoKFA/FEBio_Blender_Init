@@ -16,6 +16,7 @@ from asrp_core import (
     segment,
     session_checks,
     session_records,
+    session_store,
     solver_settings,
 )
 from asrp_core import revision_store as store
@@ -45,15 +46,6 @@ def _exe():
     return exe
 
 
-def _replace_json(path, value):
-    temp = path.with_name("." + str(uuid4()) + ".tmp")
-    try:
-        temp.write_bytes(store.canonical(value))
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
-
-
 def create(args):
     root = args.store.resolve()
     out = args.out.resolve()
@@ -67,18 +59,23 @@ def create(args):
     if os.path.lexists(out):
         raise RevisionError("conflict", "Session output exists", "--out")
     exe = _exe()
+    given, declared = None, {}
+    if args.settings is not None:
+        given, declared = solver_settings.read_file(args.settings.resolve(), interpolation=False)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".session-") as temp:
         stage = Path(temp) / "session"
         created = build.create(root, args.revision, args.profile, stage / "build", args.expect_store_id)
-        solver = store.read_manifest(root, args.revision)["solver"]
-        settings = solver_settings.resolve(solver, **_env(exe, args.threads))
+        settings = solver_settings.resolve(store.read_manifest(root, args.revision), declared,
+                                           **_env(exe, args.threads))
+        if given is not None:
+            (stage / solver_settings.FILE_NAME).write_bytes(given)
         sid = str(uuid4())
         source = dict(revision=args.revision, store_id=created["store_id"], format=v2.FORMAT)
         sr.put(stage, "session.json", dict(format="asrp-session/1", session_id=sid, scene=source,
                build="build/build.json", build_id=created["build_id"], solver_settings=settings,
                policy=sr.POLICY, output_plan="comparison" if args.comparison else "ordinary"))
-        sr.put(stage, "current.json", dict(format="asrp-session-current/1", session_id=sid, state_id=None))
+        sr.put(stage, session_store.CURRENT, dict(format=session_store.CURRENT_FORMAT, session_id=sid, state_id=None))
         (stage / "states").mkdir()
         (stage / "work").mkdir()
         if not store.install_new(stage, out):
@@ -126,14 +123,14 @@ def _copy_cache(parent, work):
             raise RevisionError("digest_mismatch", "Private cache copy differs from parent record", at)
 
 
-def _run(folder, exe, source, root, threads, timeout, first, last, fps, progress):
+def _run(folder, console_path, exe, source, root, threads, timeout, first, last, fps, progress):
     args = febio.command(source.name, "model.log", backend.PLOT, exe)
     args += ["-dump=2", backend.ARCHIVE] if root else ["-dump=2"]
     if not root:
         args[1] = "-r"
     start = time.monotonic()
     # Keep console output outside FEBio's working directory: on entry, a restart sees exactly three files.
-    with (folder.parent / "solver-console.txt").open("wb") as console:
+    with console_path.open("wb") as console:
         proc = febio.launch(args, folder, console, threads)
         try:
             last_seen = None
@@ -171,12 +168,32 @@ def _seal_cache(folder, parent):
     return cache
 
 
-def advance(args):
+def _session(args):
     session = args.session.resolve()
-    v2.require(v2.number(args.timeout) and args.timeout > 0, "--timeout")
     meta = results.read_json_member(session, "session.json")
     if meta["format"] != "asrp-session/1":
         raise RevisionError("unsupported_format", "Unsupported session", "session.json#/format")
+    return session, meta
+
+
+def advance(args):
+    session, meta = _session(args)
+    with session_store.writer(session):
+        return _advance(session, meta, args)
+
+
+def _reuse(session, meta, ident, state_id):
+    """An identical request that was already published: verify the whole state, make it current, start no solver. A
+    state that no longer matches its own digests is refused and left as it is, never computed over."""
+    read = results.read_results_file(session_store.state_folder(session, state_id))
+    session_store.set_current(session, meta["session_id"], state_id)
+    return dict(state_id=state_id, session_id=meta["session_id"], parent_state_id=ident["parent_state_id"],
+                results=f"states/{state_id}/results.json", results_sha256=read.sha256, reused=True,
+                warnings=sorted({w["code"] for w in read.manifest["status"]["warnings"]}))
+
+
+def _advance(session, meta, args):
+    v2.require(v2.number(args.timeout) and args.timeout > 0, "--timeout")
     snapshot = build.load(session / "build")
     if snapshot.record["build_id"] != meta["build_id"]:
         raise RevisionError("digest_mismatch", "Session build differs", "build.json#/build_id")
@@ -200,17 +217,12 @@ def advance(args):
                  build_id=meta["build_id"], input_sha256=sr.digest(effective), settings_sha256=sr.digest(settings),
                  output_plan_sha256=sr.digest(output), policy=sr.POLICY)
     state_id = sr.digest(ident)
-    attempt_id = str(uuid4())
-    work = session / "work" / attempt_id
-    folder = work / "solve"
-    folder.mkdir(parents=True)
+    if os.path.lexists(session_store.state_folder(session, state_id)):
+        return _reuse(session, meta, ident, state_id)  # before the parent's cache is looked at: reuse needs none
     first, last = effective["start_frame"], effective["end_frame"]
-    active = session / "work" / "active.json"
     fps = snapshot.record["physical"]["values"]["fps"]
-
-    def progress(phase, done=None):
-        _replace_json(active, dict(attempt_id=attempt_id, phase=phase, last_frame=done, end_frame=last))
-
+    attempt = session_store.Attempt(session, last)
+    folder, progress = attempt.folder, attempt.phase
     try:
         progress("preparing")
         if parent:
@@ -218,8 +230,8 @@ def advance(args):
         source = folder / ("model.feb" if root else "continue.rst")
         backend.write(source, snapshot, effective, locked["values"], output, rigid, controllers, root=root)
         progress("solving")
-        attempt = _run(folder, exe, source, root, locked["environment"]["threads_requested"],
-                       args.timeout, first, last, fps, progress)
+        solved = _run(folder, attempt.console, exe, source, root, locked["environment"]["threads_requested"],
+                      args.timeout, first, last, fps, progress)
         progress("checking", last)
         cache = _seal_cache(folder, parent)
         measured, facts = session_records.observations(folder, output, first, last, fps)
@@ -228,25 +240,23 @@ def advance(args):
         if not root:
             source.rename(folder / "model.feb")
         (folder / "segment.json").write_bytes(raw)
-        attempt.update(attempt_id=attempt_id, settings=settings, records=facts, ignored_channels=ignored)
-        for name, doc in (("input", effective), ("samples", samples), ("checks", report), ("output_plan", output),
-                          ("attempt", attempt), ("state", dict(format="asrp-session-state/1", identity=ident,
-                                                              cache=cache))):
-            sr.put(folder, name + ".json", doc)
-        evidence = {"segment.json": "asrp-segment/1", "samples.json": samples["format"], "state.json":
-                    "asrp-session-state/1", "input.json": "json", "output_plan.json": "json", "attempt.json": "json",
-                    "checks.json": sr.POLICY, "model.feb": "febio/4.0", "model.log": "text", "positions.txt": "text"}
+        # The solver's own files stay in the live state and are no part of an exported one; their digests are kept
+        # here, in an evidence file, so a live state is still verified whole.
+        kept = {"model.feb": "febio/4.0", "model.log": "text", "positions.txt": "text"}
         if mode == "comparison":
-            evidence.update({"velocities.txt": "text", "stresses.txt": "text"})
-        sha = sr.publish_manifest(folder, snapshot, ident, frames, bodies, layers, report["warnings"], evidence)
+            kept.update({"velocities.txt": "text", "stresses.txt": "text"})
+        solved.update(attempt_id=attempt.id, settings=settings, records=facts, ignored_channels=ignored,
+                      solver_files=[sr.file_ref(folder, name, fmt) for name, fmt in sorted(kept.items())])
+        for name, doc in (("input", effective), ("samples", samples), ("checks", report), ("output_plan", output),
+                          ("attempt", solved), ("state", dict(format=sr.STATE_FORMAT, identity=ident, cache=cache))):
+            sr.put(folder, name + ".json", doc)
+        sha = sr.publish_manifest(folder, snapshot, ident, frames, bodies, layers, report["warnings"],
+                                  {"segment.json": "asrp-segment/1", "samples.json": samples["format"],
+                                   "checks.json": sr.POLICY, "attempt.json": "json", "state.json": sr.STATE_FORMAT})
         progress("publishing", last)
-        if not store.install_new(folder, session / "states" / state_id):
-            raise RevisionError("conflict", "State already published", state_id)
-        _replace_json(session / "current.json", dict(format="asrp-session-current/1", session_id=meta["session_id"],
-                                                     state_id=state_id))
-        active.unlink()
-        (work / "solver-console.txt").unlink()
-        work.rmdir()
+        attempt.publish(session, state_id)
+        session_store.set_current(session, meta["session_id"], state_id)
+        attempt.finish()
     except KeyboardInterrupt:
         progress("cancelled")
         raise
@@ -256,6 +266,23 @@ def advance(args):
     return dict(state_id=state_id, session_id=meta["session_id"], parent_state_id=ident["parent_state_id"],
                 results=f"states/{state_id}/results.json", results_sha256=sha, reused=False,
                 warnings=sorted({w["code"] for w in report["warnings"]}))
+
+
+def clear_archive(args):
+    """Delete the restart cache of one published state. The results, the identity and the pointer stay; the state can
+    no longer be continued from. Its digests are not checked: clearing is the remedy for a damaged cache."""
+    session, meta = _session(args)
+    with session_store.writer(session):
+        v2.require(v2.digest(args.state), "--state", "Expected a published state ID")
+        folder = session_store.state_folder(session, args.state)
+        if not folder.is_dir():
+            raise RevisionError("missing", "No such published state in this session", "--state")
+        identity = results.read_json_member(folder, "state.json")["identity"]
+        if sr.digest(identity) != args.state or identity["session_id"] != meta["session_id"]:
+            raise RevisionError("digest_mismatch", "State identity differs from the session or its published name",
+                                "state.json#/identity")
+        removed = session_store.clear_cache(session, folder)
+    return dict(removed=removed, session_id=meta["session_id"], state_id=args.state)
 
 
 def command(args):
@@ -285,6 +312,7 @@ def add_commands(sub):
     start.add_argument("--expect-store-id")
     start.add_argument("--threads", default=febio.DEFAULT_THREADS)  # judged in create: a bad value is `invalid`
     start.add_argument("--comparison", action="store_true")
+    start.add_argument("--settings", type=Path)
     start.set_defaults(operation=create, func=command)
     step = ops.add_parser("advance", allow_abbrev=False)
     step.add_argument("session", type=Path)
@@ -292,3 +320,7 @@ def add_commands(sub):
     step.add_argument("--parent", required=True)
     step.add_argument("--timeout", type=float, default=3600)
     step.set_defaults(operation=advance, func=command)
+    clear = ops.add_parser("clear-archive", allow_abbrev=False)
+    clear.add_argument("session", type=Path)
+    clear.add_argument("--state", required=True)
+    clear.set_defaults(operation=clear_archive, func=command)

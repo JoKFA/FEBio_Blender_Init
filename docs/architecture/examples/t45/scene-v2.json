@@ -297,6 +297,7 @@
     "kind": "ziva_static",
     "sha256": "abcd52df3d295a529877f51d0f698edbf89f85df538caa051c2e7e1f75666efc"
   },
+  "session_defaults": {},
   "simplifications": [],
   "solver": {},
   "source_to_id": {

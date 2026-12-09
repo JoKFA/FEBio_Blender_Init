@@ -180,7 +180,16 @@ def check_plate_curve(feb: ET.Element, spec: dict) -> None:
     midway = per // 2
     for f, v in ((0, 0.125), (3, 0.90625), (4, 1.0)):
         assert list(curve[f * per + midway]) == pytest.approx([(f + 0.5) / fps, v], abs=1e-12)
-    assert list(curve[3 * per + per // 8]) == pytest.approx([(3 + 1 / 8) / fps, 0.78466796875], abs=1e-12)
+    assert hermite(0.75, 1.0, 0.25, 0.0, 1 / 8) == pytest.approx(0.78466796875, abs=1e-15)  # the docstring's hand value
+    k = max(1, per // 8)  # a point a little into frame 3 to 4: s = k / per (1/8 for two substeps, 1/12 for three)
+    s = k / per
+    assert list(curve[3 * per + k]) == pytest.approx([(3 + s) / fps, hermite(0.75, 1.0, 0.25, 0.0, s)], abs=1e-12)
+
+
+def hermite(v0: float, v1: float, m0: float, m1: float, s: float) -> float:
+    """The cubic Hermite basis of check_plate_curve's docstring, written out by hand."""
+    return ((2 * s**3 - 3 * s**2 + 1) * v0 + (s**3 - 2 * s**2 + s) * m0 + (-2 * s**3 + 3 * s**2) * v1
+            + (s**3 - s**2) * m1)
 
 
 # --- hand expectations on what is recorded ---------------------------------------------------------------------------

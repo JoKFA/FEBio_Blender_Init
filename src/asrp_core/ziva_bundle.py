@@ -424,9 +424,10 @@ def adopt(root):
     solvers = [n for n in kinds if kinds[n] == "zSolver"]
     require(len(solvers) <= 1, ATTRS + "#", "Multiple solvers")
     if solvers:
-        scene.manifest["solver"] = capture.fields(solvers[0]).optional((
-            ("fps", "framesPerSecond", _positive, None), ("substeps_per_frame", "substeps", _positive_int, None),
-            ("damping", "massDamping", _scalar, None)))
+        fields = capture.fields(solvers[0])
+        scene.manifest["solver"] = fields.optional((
+            ("fps", "framesPerSecond", _positive, None), ("damping", "massDamping", _scalar, None)))
+        scene.manifest["session_defaults"] = fields.optional((("substeps_per_frame", "substeps", _positive_int, None),))
     for name, kind in kinds.items():
         if kind == "zAttachment":
             _attachment(capture, scene, name, objects, surfaces, modes)

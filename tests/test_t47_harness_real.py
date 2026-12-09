@@ -73,9 +73,9 @@ def chain(tmp_path_factory):
     path = cs.motion(tmp, plate, fps=ts.FPS, name="motion.json")
     import json
 
-    d = json.loads(path.read_text())
+    d = json.loads(path.read_text(encoding="utf-8"))
     d["drivers"]["head"] = head
-    path.write_text(json.dumps(d))
+    path.write_text(json.dumps(d), encoding="utf-8")
     p = c.cli("run", tmp / "build", path, "--candidate-build", "--store", store, "--runs-dir", tmp / "runs", "--name",
               "m", "--threads", "1", timeout=900)
     assert p.returncode == 0, p.stdout + p.stderr

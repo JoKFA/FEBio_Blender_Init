@@ -107,8 +107,8 @@ def _run_solver(folder, fps, frames, exe, timeout, threads, *, start_time):
                 exit_code=proc.returncode, normal_termination=True)
 
 
-def _scene_solver(record, store_root, expected_store_id):
-    """The `solver` table of the scene revision the build names, read (only read) from the store it was built from."""
+def _scene_manifest(record, store_root, expected_store_id):
+    """The manifest of the scene revision the build names, read (only read) from the store it was built from."""
     try:
         identity = store.open_store(store_root, expected_store_id)
     except RevisionError as exc:
@@ -119,17 +119,21 @@ def _scene_solver(record, store_root, expected_store_id):
     if identity != scene["store_id"]:
         raise RevisionError("store_mismatch", "The store is not the one the build was made from",
                             "store.json#/store_id", scene["store_id"], identity)
-    return store.read_manifest(store_root, scene["revision"])["solver"]
+    return store.read_manifest(store_root, scene["revision"])
 
 
 def _start(build_dir, motion_path, store_root, runs, proposed_name, exe, args):
     snapshot = build.load(build_dir)
-    solver = _scene_solver(snapshot.record, store_root, args.expect_store_id)
+    manifest = _scene_manifest(snapshot.record, store_root, args.expect_store_id)
+    given, declared = None, {}
+    if args.settings is not None:
+        given, declared = solver_settings.read_file(Path(args.settings).resolve(), interpolation=True)
     executable_hash = store.sha256(exe.read_bytes())
     settings = solver_settings.resolve(
-        solver, executable_name=exe.name, executable_sha256=executable_hash, threads_requested=args.threads,
-        threads_effective=febio.threads_used(args.threads), thread_env=febio.thread_env(args.threads))
-    segment = solver_settings.scene_segment_settings(solver)
+        manifest, declared, executable_name=exe.name, executable_sha256=executable_hash,
+        threads_requested=args.threads, threads_effective=febio.threads_used(args.threads),
+        thread_env=febio.thread_env(args.threads))
+    segment = solver_settings.segment_settings(manifest, declared)
     tissues = snapshot.record["numbering"]["tissues"]
     if len(tissues) != 1:
         build.unsupported("build.json#/numbering/tissues/1", "legacy-v1 requires one migrated tissue",
@@ -164,6 +168,9 @@ def _start(build_dir, motion_path, store_root, runs, proposed_name, exe, args):
             results_candidate.SAMPLES: store.canonical(samples),
             run.FEB_NAME: feb_text.encode("ascii"),
         })
+        if given is not None:
+            payloads[solver_settings.FILE_NAME] = given
+            formats[solver_settings.FILE_NAME] = solver_settings.FILE_FORMAT
         for name, data in payloads.items():
             target = folder / name
             target.parent.mkdir(parents=True, exist_ok=True)

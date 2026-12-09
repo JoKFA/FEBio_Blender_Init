@@ -577,7 +577,7 @@ def output_items(doc: "Input") -> list[dict]:
 
 def converged_times(log: Path) -> list[float]:
     return [float(x) for x in re.findall(r"^-+ converged at time\s*:\s*([0-9.eE+-]+)", Path(log).read_text(
-        errors="replace"), re.M)]
+        encoding="utf-8", errors="replace"), re.M)]
 
 
 def copy_tree(src: Path, dst: Path) -> Path:

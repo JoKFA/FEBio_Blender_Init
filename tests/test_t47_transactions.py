@@ -517,7 +517,7 @@ def test_a_time_out_is_solver_failed_kills_the_solver_and_changes_nothing(world,
     assert err["code"] == "solver_failed" and err["at"] == "--timeout", err
     assert time.monotonic() - started < 240
     assert ready.is_file(), "the solver never started: this is not a time-out"
-    assert ts.gone(json.loads(ready.read_text())["pid"]), "the timed-out solver is still running"
+    assert ts.gone(json.loads(ready.read_text(encoding="utf-8"))["pid"]), "the timed-out solver is still running"
     unchanged(s, snaps, ptr, listing)
     assert files_under(s.path / "work") and (active(s) or {}).get("phase") == "failed", active(s)  # G-9
     out, _ = advance_ok(w, s, s.states["root"], segment, "timeout_again")

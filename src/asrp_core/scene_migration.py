@@ -7,6 +7,7 @@ from asrp_core import skinning, tetmesh, v1_revision
 from asrp_core.revision_store import RevisionError, strict_json
 from asrp_core.scene_v2 import pointer, require, source
 from asrp_core.scene_view import read_obj
+from asrp_core.solver_settings import MOVED
 
 FILE = "scene.json"
 
@@ -114,7 +115,9 @@ def adopt(root):
         mm_per_scene_unit=_param(units["mm_per_scene_unit"]["value"], "units", "mm_per_scene_unit", "value"),
         physics_length_scale=scale, axes_from_source=units["axes_from_source"]))
     manifest = scene.manifest
-    manifest.update(solver=_values(tree["solver"], "solver"), simplifications=tree.get("simplifications") or [],
+    declared = _values(tree["solver"], "solver")
+    manifest.update(solver={key: value for key, value in declared.items() if key not in MOVED},
+                    session_defaults={key: declared[key] for key in MOVED if key in declared}, simplifications=tree.get("simplifications") or [],
                     warnings=sorted(set(frozen.warnings)))
     drivers, objects, surfaces = {}, {}, {}
     for i, row in enumerate(tree["drivers"]):

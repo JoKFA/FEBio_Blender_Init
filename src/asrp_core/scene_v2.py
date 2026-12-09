@@ -5,7 +5,7 @@ from uuid import uuid4
 from asrp_core import revision_store as store
 from asrp_core.revision_store import RevisionError, canonical, sha256
 from asrp_core.scene_view import COORDINATES, reference_sha256
-from asrp_core.solver_settings import MOTION_BETWEEN_FRAMES, NEWMARK_RHOI
+from asrp_core.solver_settings import MOTION_BETWEEN_FRAMES, MOVED, NEWMARK_RHOI
 
 FORMAT = "asrp-scene/2"
 REST = "asrp-rest-mesh/1"
@@ -89,7 +89,7 @@ class Scene:
     def __init__(self, kind, origin_digest, coordinates):
         self.manifest = dict(format_version=FORMAT, origin=dict(kind=kind, sha256=origin_digest),
                              coordinates=dict(COORDINATES, **coordinates), source_to_id={}, display_binding=None,
-                             solver={}, simplifications=[], warnings=[], **{table: [] for table in KINDS})
+                             solver={}, session_defaults={}, simplifications=[], warnings=[], **{table: [] for table in KINDS})
         self.payloads = {}
 
     @property
@@ -228,7 +228,9 @@ FIELD_NAMES = {
     "objects": "enabled model_compression_resistance collisions tet_size_mm motion mass_t",
     "materials": "model E_mpa nu density_t_per_mm3 volume_conservation",
     "attachments": "kind mode correspondence maintain_offset K_n_per_mm3 stiffness_n_per_mm damping envelope",
-    "solver": "analysis fps substeps_per_frame damping gravity_mm_per_s2 numerical_damping_rhoi motion_between_frames",
+    "solver": "analysis fps damping gravity_mm_per_s2",
+    # what a session takes when its `--settings` file leaves a value out; no build reads it (card T-47 change 7)
+    "session_defaults": " ".join(MOVED),
 }
 
 
@@ -328,8 +330,11 @@ def validate(manifest, *, admit=True):
     links, source keys, blob descriptors and the handling reasons its view shows. The parameter value ranges run
     only when a revision is created, so a later, stricter range never makes an old revision unreadable."""
     at = "scene.json#"
+    if isinstance(manifest, dict) and isinstance(manifest.get("solver"), dict):
+        # First, so a revision from before the three session settings left `solver` is refused at that key.
+        _keys(manifest["solver"], at + "/solver", (), FIELD_NAMES["solver"].split())
     _keys(manifest, at, (*KINDS, "format_version", "origin", "coordinates", "source_to_id",
-                         "display_binding", "solver", "simplifications", "warnings"))
+                         "display_binding", "solver", "session_defaults", "simplifications", "warnings"))
     _shape(manifest["origin"], dict(kind=_one_of("ziva_static", "scene_v1"), sha256=digest), at + "/origin")
     capture = manifest["origin"]["kind"] == "ziva_static"
     coord = manifest["coordinates"]
@@ -344,8 +349,10 @@ def validate(manifest, *, admit=True):
     if "axes_from_source" in coord:
         require(isinstance(coord["axes_from_source"], str), at + "/coordinates/axes_from_source")
     _fields(manifest["solver"], "solver", at + "/solver", admit=admit)
+    _fields(manifest["session_defaults"], "session_defaults", at + "/session_defaults", admit=admit)
     if capture:
-        _keys(manifest["solver"], at + "/solver", (), ("fps", "substeps_per_frame", "damping"))
+        _keys(manifest["solver"], at + "/solver", (), ("fps", "damping"))
+        _keys(manifest["session_defaults"], at + "/session_defaults", (), ("substeps_per_frame",))
     for key in ("simplifications", "warnings"):
         _shape(manifest[key], [lambda value: isinstance(value, str)], at + "/" + key)
     require(manifest["warnings"] == sorted(set(manifest["warnings"])), at + "/warnings")

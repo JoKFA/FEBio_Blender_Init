@@ -17,6 +17,7 @@ from asrp_core.revision_store import RevisionError, canonical, logical_path, sha
 
 FORMAT = "asrp-results/1"
 RESULTS_NAME = "results.json"
+STATE_NAME = "state.json"
 REQUIRED_NAME = "results-required.json"
 REQUIRED_FORMAT = "asrp-results-required/1"
 BINDING_NAME = "scene-binding.json"
@@ -85,6 +86,12 @@ def check_required_marker(root: Path) -> None:
                             REQUIRED_FORMAT, marker.get("format") if isinstance(marker, dict) else None)
 
 
+def rest_root(root: Path, surface: dict) -> Path:
+    """The folder a surface's rest file is read from: the results' own folder, or the session's sealed build for a
+    live session state (`rest.base` is `session_build`; the state folder is SESSION/states/<id>)."""
+    return root.parent.parent / "build" if surface["rest"].get("base") == "session_build" else root
+
+
 def inspect(target: Path) -> ResultsRead:
     """Dispatch on the kind of input. An explicit results.json that is absent is `missing`; a folder with a
     results.json is read strictly and never falls back; without one the order is: results-required marker, run
@@ -101,8 +108,9 @@ def inspect(target: Path) -> ResultsRead:
     root = target.resolve()
     if os.path.lexists(root / RESULTS_NAME):
         return read_results_file(root)
-    if root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name):
-        raise RevisionError("missing", "Published session state requires results.json", RESULTS_NAME)
+    if (root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name)) or os.path.lexists(root / STATE_NAME):
+        # a session state, live or exported: never handed to the readers of older run folders
+        raise RevisionError("missing", "A session state requires results.json", RESULTS_NAME)
     if os.path.lexists(root / REQUIRED_NAME):
         check_required_marker(root)
         raise RevisionError("missing", "The run requires results.json, which has not been published (absent)",
@@ -145,10 +153,10 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
         check_required_marker(root)
     if root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name) and kind != "session_state":
         raise RevisionError("invalid", "Expected a session state manifest", f"{name}#/subject/kind")
-    if kind == "session_state":
-        from asrp_core.session_results import verify_live
+    if kind in ("session_state", "session_state_export"):
+        from asrp_core import session_results  # it imports this module
 
-        verify_live(root, value)
+        (session_results.verify_live if kind == "session_state" else session_results.verify_package)(root, value)
         return read
     if kind == "candidate_cold_start":
         from asrp_core import results_candidate

@@ -247,6 +247,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"ERROR  {message}")
         return 2
 
+    if getattr(args, "settings", None) is not None:
+        return usage("--settings needs --candidate-build")
     if not (args.store is not None or args.expect_store_id is not None or args.job is not None):
         # the plain form refuses exactly as it did before the store form existed
         if args.scene or args.trajectory:
@@ -559,6 +561,8 @@ def main(argv: list[str] | None = None) -> int:
                         "1 gives bit-identical results, more gives results within 1e-9 mm")
     r.add_argument("--candidate-build", action="store_true", help="cold start from a sealed build and trajectory")
     r.add_argument("--keep-xplt", action="store_true", help="retain the native FEBio plot from a successful run")
+    r.add_argument("--settings", metavar="FILE", help="with --candidate-build: a session settings file (substeps, "
+                                                      "rhoi, motion between frames); it comes before the scene's defaults")
     r.set_defaults(func=cmd_run)
 
     b = sub.add_parser("build", allow_abbrev=False, help="seal a v2 scene revision as a reusable solver build")

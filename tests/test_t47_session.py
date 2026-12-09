@@ -100,7 +100,7 @@ def journal_env(w, name: str, **spec):
 def calls(folder) -> list[dict]:
     if not folder.is_dir():
         return []
-    return [json.loads((p / "call.json").read_text()) for p in sorted(folder.iterdir())]
+    return [json.loads((p / "call.json").read_text(encoding="utf-8")) for p in sorted(folder.iterdir())]
 
 
 @pytest.fixture(scope="module")

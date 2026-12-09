@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from asrp_core import build, checks, plausibility, playback, results, trajectory
+from asrp_core import build, checks, plausibility, playback, results, solver_settings, trajectory
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.revision_store import RevisionError
@@ -250,6 +250,18 @@ def _derive(root, data, need, snapshot):
     v2.require(len(check["records"]["record_times"]) == frames - 1, CHECKS + "#/records")
     if execution["keep_xplt"]:
         evidence.append(need("model.xplt", "febio-xplt"))
+    # The run's `--settings` file, kept when one was given: what it declares is what the record says came from it.
+    name, declared = solver_settings.FILE_NAME, {}
+    if name in data:
+        evidence.append(need(name, solver_settings.FILE_FORMAT))
+        declared = solver_settings.parse(data[name], name, interpolation=True)
+    recorded = execution["solver_settings"]
+    from_file = {key: recorded["values"][key] for key, source in recorded["sources"].items()
+                 if source.get("from") == "settings"}
+    v2.require(from_file == {key: value for key, value in declared.items() if key in recorded["values"]}
+               and declared.get("motion_between_frames", execution["segment_settings"]["interpolation"])
+               == execution["segment_settings"]["interpolation"],
+               RUN + "#/solver_settings/sources", "The run record's settings differ from its settings file")
     surfaces, streams, tracks = [], [], []
     for row in record["result_seed"]["surfaces"]:
         ref = row["rest"]
