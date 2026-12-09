@@ -633,7 +633,7 @@ def test_legal_inputs_next_to_the_refusals(world, tmp_path):
                     landmarks={**child_a_doc()["landmarks"], "lm_ghost": [[0.0, 0.0, 0.0]] * (n + 1)})
     # a second session from the same revision, so this request is not the same state as the chain's A (reuse is
     # slice 3); its root is the chain's root
-    other = tmp_path / "session2"
+    other = world.tmp / "session2"  # slice 3: a session folder's full path must stay within 100 characters (2.9)
     c.ok(ts.create(world.revision, world.store, other, world.env, profile=world.profile))
     env, _ = journal_env(world, f"legal_root_{tmp_path.name}")
     root2 = c.ok(ts.advance(other, "root", world.segments["root"], env))

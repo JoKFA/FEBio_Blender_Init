@@ -96,7 +96,8 @@ def advance_ok(w, s: Session, parent: str, segment: Path, tag: str, *more, **kw)
 
 def session(w, tag: str, chain=("root", "a"), *, store: Path | None = None, env: dict | None = None,
             threads: int = 1, more=()) -> Session:
-    path = w.tmp / "sessions" / tag
+    w.counter += 1
+    path = w.tmp / "s" / f"{w.counter:03d}"  # short: 2.9 refuses an --out longer than 100 characters
     created = c.ok(ts.create(w.revision, store or w.store, path, env or w.env, profile=w.profile, threads=threads,
                              more=more))
     s = Session(path, created)
@@ -799,6 +800,8 @@ def test_the_session_sequence_runs_with_the_eight_v1_modules_unimportable_and_re
     package never even tries to import one of them (no fall-back to the old run reader, 2.5); a state or package whose
     manifest is missing or damaged is refused with the page's codes."""
     w = world
+    tmp_path = w.tmp / "o8"  # a short folder: 2.9 refuses a session --out longer than 100 characters
+    tmp_path.mkdir()
     tag = iter(range(1000))
 
     def run(*args, env=None, ok=True, strict=False):
@@ -978,14 +981,26 @@ CREATE_REFUSALS = {
                                       out.parent / "会话"], None, "invalid", None, 1),
     "profile_field": (lambda w, out: [w.revision, "--store", w.store, "--profile", _bad_profile(w), "--out", out],
                       None, "invalid", None, 1),
+    # 2.9 (ruling in 84a8051): the full path of --out may hold at most 100 characters
+    "out_too_long": (lambda w, out: [w.revision, "--store", w.store, "--profile", w.profile, "--out",
+                                     _path_of_length(out.parent, 101)], None, "invalid", "--out", 1),
 }
 
 
+def _path_of_length(parent: Path, n: int) -> Path:
+    """An absolute path of exactly n characters under `parent` (one ASCII folder name)."""
+    parent = Path(parent).resolve()
+    path = parent / ("p" * (n - len(str(parent)) - 1))
+    assert len(str(path)) == n and path.is_absolute(), (len(str(path)), path)
+    return path
+
+
 @pytest.mark.parametrize("label", sorted(CREATE_REFUSALS))
-def test_session_create_refuses_as_2_9_says_and_writes_nothing(world, tmp_path, label):
+def test_session_create_refuses_as_2_9_says_and_writes_nothing(world, label):
     w = world
     make, extra, code, at, exit_code = CREATE_REFUSALS[label]
-    out = tmp_path / "session"
+    out = w.tmp / "cr" / f"{sorted(CREATE_REFUSALS).index(label):02d}" / "session"  # short: 2.9's 100 characters
+    out.parent.mkdir(parents=True)
     args = make(w, out)
     store_before = c.snapshot(w.store)
     env = {**w.env, **(extra(w) if extra else {})}
@@ -993,14 +1008,14 @@ def test_session_create_refuses_as_2_9_says_and_writes_nothing(world, tmp_path, 
     assert err["code"] == code, (label, err)
     if at is not None:
         assert err["at"] == at, (label, err)
-    for target in (out, out.parent / "会话", w.store / "sessions_here"):
+    for target in (out, out.parent / "会话", w.store / "sessions_here", _path_of_length(out.parent, 101)):
         assert not target.exists(), f"{label}: the refusal left {target}"
     assert c.snapshot(w.store) == store_before, f"{label}: the refusal changed the store"
 
 
-def test_session_create_onto_an_existing_folder_is_a_conflict_and_leaves_it_as_it_was(world, tmp_path):
+def test_session_create_onto_an_existing_folder_is_a_conflict_and_leaves_it_as_it_was(world):
     w = world
-    out = tmp_path / "taken"
+    out = w.tmp / "taken"
     out.mkdir()
     (out / "mine.txt").write_bytes(b"keep")
     err = c.error(ts.create(w.revision, w.store, out, w.env, profile=w.profile))
@@ -1008,9 +1023,9 @@ def test_session_create_onto_an_existing_folder_is_a_conflict_and_leaves_it_as_i
     assert ts.tree(out) == {"mine.txt": b"keep"}
 
 
-def test_two_creates_of_one_folder_at_the_same_time_give_one_session_and_one_conflict(world, tmp_path):
+def test_two_creates_of_one_folder_at_the_same_time_give_one_session_and_one_conflict(world):
     w = world
-    out = tmp_path / "raced"
+    out = w.tmp / "raced"
     args = ("session", "create", w.revision, "--store", w.store, "--profile", w.profile, "--out", out, "--threads", "1")
     procs = [ts.popen_cli(*args, extra_env=w.env) for _ in range(2)]
     results = [p.communicate(timeout=600) + (p.returncode,) for p in procs]
@@ -1022,10 +1037,11 @@ def test_two_creates_of_one_folder_at_the_same_time_give_one_session_and_one_con
     assert json.loads((out / "session.json").read_bytes())["session_id"] == json.loads(good[0])["session_id"]
 
 
-def test_two_sessions_from_one_revision_with_other_thread_counts_share_the_build_and_lock_other_settings(world, tmp_path):
+def test_two_sessions_from_one_revision_with_other_thread_counts_share_the_build_and_lock_other_settings(world):
     """A-7 / card change (5): the build record holds no session setting, so one revision gives one build identity;
     the locked settings differ in the environment only (PYTHON_CPU_COUNT=4 makes both counts effective)."""
     w = world
+    tmp_path = w.tmp / "threads"  # short: 2.9's 100 characters
     env = {**w.env, "PYTHON_CPU_COUNT": "4"}
     one = c.ok(ts.create(w.revision, w.store, tmp_path / "t1", env, profile=w.profile, threads=1))
     two = c.ok(ts.create(w.revision, w.store, tmp_path / "t2", env, profile=w.profile, threads=2))
@@ -1044,12 +1060,15 @@ def test_two_sessions_from_one_revision_with_other_thread_counts_share_the_build
 #
 # 3.2: "对照谱系由 `session create --comparison` 建的会话产生：根段起写全部节点的位置与速度和全部单元的应力，这个选择锁在
 # `session.json#/output_plan`（`ordinary` 或 `comparison`），所以两种谱系永不共享状态"; G-15: "A comparison session is
-# otherwise an ordinary session". Readings: "all nodes" is every Mesh/Nodes id of the root input; "all elements" is every
-# element real FEBio numbers (tests/t47_session.all_element_ids, measured); the request may list them or leave the list
-# out (FEBio then writes all); a state keeps every text-output file the root names, under that name (3.2 names only
-# positions.txt; the page does not name the velocity and stress files).
+# otherwise an ordinary session". The page (84a8051) names the files: "对照谱系的状态另有 `velocities.txt` 和
+# `stresses.txt`：根段输入用这三个名字请求输出，续算段继承"; "all nodes" is every Mesh/Nodes id of the root input; "all
+# elements" is every deformable and spring element in FEBio's numbering, without the rigid-stub elements
+# (tests/t47_session.comparison_element_ids). Reading: the node requests may list the ids or leave the list out; the
+# stress request must list them, because an element_data with no list means every element FEBio numbers, stubs
+# included (measured), and a restart that inherits that crashes.
 
 STRESS = {"sx", "sy", "sz", "sxy", "syz", "sxz"}
+FILES = {"position": "positions.txt", "velocity": "velocities.txt", "stress": "stresses.txt"}
 
 
 @pytest.fixture(scope="module")
@@ -1070,12 +1089,13 @@ def test_a_comparison_session_locks_its_plan_and_its_root_asks_for_all_nodes_and
     assert json.loads((comparison.path / "session.json").read_bytes())["output_plan"] == "comparison"
     assert json.loads((world.main.path / "session.json").read_bytes())["output_plan"] == "ordinary"
     p = plan_items(comparison)
-    nodes, elements = p["doc"].node_ids(), ts.all_element_ids(p["doc"])
+    nodes, elements = p["doc"].node_ids(), ts.comparison_element_ids(p["doc"])
+    assert len(elements) < len(ts.febio_element_ids(p["doc"])), "the fixture has no rigid-stub element to leave out"
     assert len(p["position"]) == len(p["velocity"]) == len(p["stress"]) == 1 and len(p["items"]) == 3, p["items"]
     for item in p["position"] + p["velocity"]:
         assert item["ids"] is None or item["ids"] == nodes, item
-    assert p["stress"][0]["ids"] is None or p["stress"][0]["ids"] == elements
-    assert len({i["file"] for i in p["items"]}) == 3
+    assert p["stress"][0]["ids"] == elements, "the stress request is not every deformable and spring element"
+    assert {k: p[k][0]["file"] for k in FILES} == FILES
     ordinary = plan_items(world.main)
     assert ordinary["velocity"] == [] and ordinary["stress"] == [], "the ordinary root asks for velocity or stress"
     for name in ("a", "b"):  # 3.2: the output plan comes from the root; a restart input carries no <Output>
@@ -1087,16 +1107,18 @@ def test_a_comparison_session_locks_its_plan_and_its_root_asks_for_all_nodes_and
 def test_each_comparison_state_keeps_position_velocity_and_stress_of_everything_at_its_own_frames(
         comparison, name, frames):
     p = plan_items(comparison)
-    nodes, elements = p["doc"].node_ids(), ts.all_element_ids(p["doc"])
+    ids = {"position": p["doc"].node_ids(), "velocity": p["doc"].node_ids(),
+           "stress": ts.comparison_element_ids(p["doc"])}
+    width = {"position": 3, "velocity": 3, "stress": 6}
     want = [f / ts.FPS for f in frames]
-    for item, ids in ((p["position"][0], nodes), (p["velocity"][0], nodes), (p["stress"][0], elements)):
-        path = sd(comparison, name) / item["file"]
-        assert path.is_file(), f"{name}: the state does not keep {item['file']}"
+    for key, file in FILES.items():
+        path = sd(comparison, name) / file
+        assert path.is_file(), f"{name}: the state does not keep {file}"
         recs = ts.records(path)
-        assert [t for t, _ in recs] == pytest.approx(want, abs=1e-8), (name, item["file"])
+        assert [t for t, _ in recs] == pytest.approx(want, abs=1e-8), (name, file)
         for t, rows in recs:
-            assert [r[0] for r in rows] == ids, (name, item["file"], t)
-            assert all(len(r) == 1 + len(item["data"].split(";")) for r in rows)
+            assert [r[0] for r in rows] == ids[key], (name, file, t)
+            assert all(len(r) == 1 + width[key] for r in rows)
 
 
 def test_the_two_lineages_never_share_a_state_and_differ_only_in_the_plan(world, comparison):
@@ -1122,3 +1144,47 @@ def test_the_two_lineages_never_share_a_state_and_differ_only_in_the_plan(world,
     err = c.error(proc)
     assert err["code"] == "missing" and err["at"] == "--parent", err
     assert calls(journal) == []
+
+
+@pytest.mark.parametrize("defect, field", [("truncated_row", "rows"), ("wrong_time", "time")])
+def test_a_bad_record_in_a_comparison_childs_stress_file_is_refused_at_that_file_and_publishes_nothing(
+        world, defect, field):
+    """2.9 `invalid` row (84a8051): record faults point at "`<文件>#/records/<i>/time` 或 `<文件>#/records/<i>/rows`",
+    the file being the one at fault. The stand-in spoils record N_A // 2 of the child's stresses.txt only (a row cut
+    to three components, or its time half a frame off); positions.txt and velocities.txt stay right. The solver ran,
+    nothing is published, and the same request without the fault then succeeds."""
+    w = world
+    s = session(w, f"cmp_{defect}", ("root",), more=("--comparison",))
+    snaps, ptr, listing = snapshot(s)
+    proc, journal = advance(w, s, s.states["root"], w.seg["a"], f"cmp_{defect}", stress_defect=defect,
+                            fail_on="restart")
+    err = c.error(proc)
+    assert err["code"] == "invalid" and err["at"] == f"stresses.txt#/records/{N_A // 2}/{field}", err
+    assert len(calls(journal)) == 1, "the stand-in did not run: the refusal is not about its records"
+    unchanged(s, snaps, ptr, listing)
+    out, _ = advance_ok(w, s, s.states["root"], w.seg["a"], f"cmp_{defect}_again")
+    assert out["reused"] is False and ts.current(s.path) == out["state_id"]
+
+
+N_A = A_END - ROOT_END  # records a child A writes (frames ROOT_END + 1 .. A_END)
+
+
+def test_a_session_folder_of_exactly_100_characters_runs_a_root_and_a_child(world):
+    """2.9 (84a8051): `--out`'s full path may hold up to 100 characters, so 100 must work through root and child, and
+    the deepest file the session then holds stays within Windows' 259 characters (the page's reason)."""
+    w = world
+    base = w.tmp.resolve() / "l"
+    if len(str(base)) > 90:
+        pytest.skip(f"NOT VERIFIED: the test folder {base} leaves no room for a 100-character session path")
+    base.mkdir()
+    path = _path_of_length(base, 100)
+    created = c.ok(ts.create(w.revision, w.store, path, w.env, profile=w.profile, threads=1))
+    s = Session(path, created)
+    root, _ = advance_ok(w, s, "root", w.seg["root"], "len100_root")
+    child, _ = advance_ok(w, s, root["state_id"], w.seg["a"], "len100_a")
+    assert ts.current(path) == child["state_id"] and child["reused"] is False
+    s.states.update(root=root["state_id"], a=child["state_id"])
+    assert (sd(s, "a") / "results.json").is_file()
+    c.ok(c.cli("results", "inspect", sd(s, "a")))
+    deepest = max(len(str(p)) for p in path.rglob("*"))
+    assert deepest <= 259, deepest

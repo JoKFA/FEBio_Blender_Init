@@ -542,14 +542,25 @@ def records(path: Path) -> list[tuple[float, list[tuple[int, float, float, float
     return out
 
 
-def all_element_ids(doc: "Input") -> list[int]:
-    """Every element id real FEBio 4.13 writes for an element_data with no id list, in order: the Mesh/Elements ids in
-    file order (tissue, then the rigid stubs), then each <delem> of each DiscreteSet numbered on from the largest.
-    Measured on this fixture (slice 3, E:/audit/asrp_t47/spike_stress): 384 tets + 3 stubs + 60 springs = ids 1..447."""
+def febio_element_ids(doc: "Input") -> list[int]:
+    """Every element id real FEBio 4.13 numbers (and writes for an element_data with no id list), in order: the
+    Mesh/Elements ids in file order (tissue, then the rigid stubs), then each <delem> of each DiscreteSet numbered on
+    from the largest. Measured on this fixture (E:/audit/asrp_t47/spike_stress): 384 tets + 3 stubs + 60 springs."""
     mesh = doc.root.find("Mesh")
     ids = [int(e.get("id")) for el in mesh.iter("Elements") for e in el]
     springs = sum(len(s) for s in mesh.iter("DiscreteSet"))
     return ids + list(range(max(ids) + 1, max(ids) + 1 + springs))
+
+
+def comparison_element_ids(doc: "Input") -> list[int]:
+    """3.2 (ruling in 84a8051): the comparison lineage's "all elements" are every deformable and spring element, in
+    FEBio's numbering, WITHOUT the rigid-stub elements (FEBio 4.13 crashes on a restart that asks for their element
+    data). So the springs keep their numbers after the stubs: on this fixture 384 tets + 60 springs = 444 ids."""
+    mats = {m.get("name"): m.get("type") for m in doc.root.find("Material")}
+    domains = {d.get("name"): d.get("mat") for d in doc.root.find("MeshDomains")}
+    stubs = {int(e.get("id")) for el in doc.root.find("Mesh").iter("Elements")
+             if mats.get(domains.get(el.get("name"))) == "rigid body" for e in el}
+    return [e for e in febio_element_ids(doc) if e not in stubs]
 
 
 def output_items(doc: "Input") -> list[dict]:
@@ -619,13 +630,17 @@ def whole_input(root_text: str, child_texts: list[str], output: str) -> str:
     return '<?xml version="1.0" encoding="ISO-8859-1"?>\n' + ET.tostring(root, encoding="unicode")
 
 
-def output_all(ids: list[int], *, velocity: bool = False, stress: bool = False) -> str:
+def output_all(ids: list[int], *, velocity: bool = False, stress: bool | list[int] = False) -> str:
+    """`stress`: True for every element (no id list), or the explicit element ids."""
     text = ",".join(str(i) for i in ids)
     rows = [f'<node_data data="x;y;z" name="positions" delim="," file="positions.txt">{text}</node_data>']
     if velocity:
         rows.append(f'<node_data data="vx;vy;vz" name="velocity" delim="," file="velocity.txt">{text}</node_data>')
-    if stress:
+    if stress is True:
         rows.append('<element_data data="sx;sy;sz;sxy;syz;sxz" name="stress" delim="," file="stress.txt"/>')
+    elif stress:
+        rows.append('<element_data data="sx;sy;sz;sxy;syz;sxz" name="stress" delim="," file="stress.txt">'
+                    + ",".join(str(e) for e in stress) + "</element_data>")
     return "<Output><logfile>" + "".join(rows) + "</logfile></Output>"
 
 

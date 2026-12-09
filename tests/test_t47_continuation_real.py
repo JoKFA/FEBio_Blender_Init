@@ -140,11 +140,9 @@ def test_the_published_physics_layer_equals_one_go(run):
 # and every id; and (A-8 d) the ordinary lineage's positions against the comparison lineage's on the nodes both write.
 # Units measured with a throwaway run (E:/audit/asrp_t47/spike_stress): positions and velocities are FEBio lengths
 # (mm x K, so the difference is divided by K); stress is in MPa unchanged (E is written in MPa, strain has no length).
-# All-element stress on this fixture is ids 1..447 (384 tets, 3 rigid stubs, 60 springs, the last two kinds all zero).
-# The state keeps each text-output file under the name its root input gives (my reading; 3.2 names only positions.txt).
-
-STRESS_DATA = {"sx", "sy", "sz", "sxy", "syz", "sxz"}
-
+# "All elements" (3.2, ruling in 84a8051) are the deformable and spring elements without the rigid stubs, FEBio's
+# numbering kept: on this fixture 384 tets (ids 1..384) and 60 springs (ids 388..447); the springs' stress is zero.
+# The state files are positions.txt, velocities.txt and stresses.txt (3.2). One go asks for the same ids explicitly.
 
 @pytest.fixture(scope="module")
 def comparison(run, tmp_path_factory):
@@ -161,16 +159,11 @@ def comparison(run, tmp_path_factory):
         parent = states[name].name
     texts = [(states[n] / "model.feb").read_text(encoding="iso-8859-1") for n, _ in CHAIN]
     root_input = ts.Input(texts[0])
-    items = ts.output_items(root_input)
-    files = {}
-    for key, tag, data in (("position", "node_data", {"x", "y", "z"}), ("velocity", "node_data", {"vx", "vy", "vz"}),
-                           ("stress", "element_data", STRESS_DATA)):
-        (item,) = [i for i in items if i["tag"] == tag and set((i["data"] or "").split(";")) == data]
-        files[key] = item["file"]
+    files = {"position": "positions.txt", "velocity": "velocities.txt", "stress": "stresses.txt"}
     whole = tmp / "whole"
     whole.mkdir()
     (whole / "model.feb").write_text(ts.whole_input(texts[0], texts[1:], ts.output_all(
-        root_input.node_ids(), velocity=True, stress=True)), encoding="iso-8859-1")
+        root_input.node_ids(), velocity=True, stress=ts.comparison_element_ids(root_input))), encoding="iso-8859-1")
     proc = ts.run_febio(whole, ["-i", "model.feb", "-o", "model.log", "-p", "model.xplt"])
     assert proc.returncode == 0, proc.stdout[-800:]
     return {"states": states, "whole": whole, "files": files, "root_input": root_input,
@@ -198,7 +191,7 @@ def test_the_comparison_lineage_equals_one_go_in_position_velocity_and_stress(co
     whole = by_frame(comparison["whole"] / comparison["whole_files"][key])
     assert sorted(chain) == list(range(1, OMIT_END + 1)) and sorted(whole) == sorted(chain)
     doc = comparison["root_input"]
-    ids = ts.all_element_ids(doc) if key == "stress" else doc.node_ids()
+    ids = ts.comparison_element_ids(doc) if key == "stress" else doc.node_ids()
     assert sorted(whole[1]) == sorted(ids), "one go does not write every id: the reference is not 'all'"
     worst, where = _worst(chain, whole, scale)
     largest = max(float(np.abs(x).max()) for rows in whole.values() for x in rows.values()) / scale
@@ -228,3 +221,29 @@ def test_the_ordinary_and_the_comparison_lineage_agree_on_the_nodes_both_write(r
         worst = max([worst] + [float(np.abs(x - other[f][n]).max()) / ts.K for n, x in rows.items()])
     print(f"ordinary vs comparison lineage on shared nodes: worst {worst:.3e} mm")
     assert worst <= ts.LIMIT_POSITION_MM
+
+
+def test_the_comparison_lineage_writes_spring_stress_rows_and_real_tissue_stress_in_every_segment(comparison):
+    """3.2 (84a8051): the springs are in, numbered after the stubs, and the stubs are out; the tissue's stress is a
+    real field, not zeros, in the root and in each continuation (a restart that lost the request would write none)."""
+    doc = comparison["root_input"]
+    mats = {m.get("name"): m.get("type") for m in doc.root.find("Material")}
+    domains = {d.get("name"): d.get("mat") for d in doc.root.find("MeshDomains")}
+    tets, stubs = [], []
+    for el in doc.root.find("Mesh").iter("Elements"):
+        (stubs if mats.get(domains.get(el.get("name"))) == "rigid body" else tets).extend(int(e.get("id")) for e in el)
+    springs = sum(len(d) for d in doc.root.find("Mesh").iter("DiscreteSet"))
+    top = max(tets + stubs)
+    assert stubs and springs > 0, "the fixture has no rigid stub or no spring: this test judges nothing"
+    for name, _ in CHAIN:
+        frames = by_frame(comparison["states"][name] / "stresses.txt")
+        assert frames, name
+        for f, rows in frames.items():
+            assert sorted(rows) == sorted(tets + list(range(top + 1, top + 1 + springs))), (name, f)
+            assert not set(rows) & set(stubs), (name, f)
+            assert all(len(rows[e]) == 6 for e in rows)
+        last = frames[max(frames)]
+        peak = max(float(np.abs(last[e]).max()) for e in tets)
+        print(f"{name}: {len(tets)} tissue rows, largest |stress| {peak:.3e} MPa at frame {max(frames)}; "
+              f"{springs} spring rows")
+        assert peak > 1e-4, f"{name}: the tissue stress is all zero"

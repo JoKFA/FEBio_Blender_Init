@@ -53,7 +53,7 @@ def world(tmp_path_factory):
 
 def fresh(w, tag: str) -> Path:
     w.counter += 1
-    return w.tmp / "sessions" / f"{w.counter:03d}_{tag}"
+    return w.tmp / "s" / f"{w.counter:03d}"  # short: 2.9 refuses an --out longer than 100 characters
 
 
 def manifest(store: Path, revision: str) -> dict:
@@ -200,7 +200,7 @@ def test_a_scene_without_rhoi_gets_the_default_and_says_so(world, tmp_path):
     t.make_v1(tmp_path / "v1")
     store = tmp_path / "store"
     revision = t.migrate(tmp_path / "v1", store)["revision"]
-    out = tmp_path / "session"
+    out = tmp_path / "s"  # short: 2.9 refuses an --out longer than 100 characters
     c.ok(c.cli("session", "create", revision, "--store", store, "--profile", "legacy-v1", "--out", out, "--threads", "1",
                extra_env=world.env))
     settings = locked(out)
@@ -299,7 +299,7 @@ def test_a_bad_settings_file_is_refused_by_session_create_before_anything_is_wri
     path = tmp_path / name
     if raw is not None:
         path.write_bytes(raw)
-    out = tmp_path / "session"
+    out = tmp_path / "s"  # short: 2.9 refuses an --out longer than 100 characters
     before = c.snapshot(w.store)
     err = c.error(ts.create(w.revision, w.store, out, w.env, profile=w.profile, more=("--settings", path)))
     assert err["code"] == code, (label, err)

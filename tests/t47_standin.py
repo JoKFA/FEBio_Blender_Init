@@ -45,6 +45,15 @@ Added for the slice 3 judge tests (kill safety, the writer lock, the time-out), 
   and its log so far, then writes `ready` and sleeps until killed: the kill after a continuation's first archive write.
 A restart with -dump=2 really writes the archive file at its start (state at its start time), then again at its end.
 
+Element data (the comparison lineage, G-15), as real FEBio 4.13 does it (measured: E:/audit/asrp_t47/spike_stress and
+the implementer's C:/Users/User/AppData/Local/Temp/t47stress_647, one folder per variant):
+- an element_data with no id list means every element FEBio numbers: the Mesh/Elements ids in file order, then every
+  <delem> numbered on from the largest; rigid-stub and spring rows are all zero;
+- a RESTART whose inherited element_data covers any rigid-stub element crashes at its first output point (access
+  violation 0xC0000005, the log cut off without a termination line, no records); a root never does;
+- `stress_defect` (`"truncated_row"` or `"wrong_time"`, with `fail_on`): one bad record in the element_data file only
+  (record index len // 2: a row cut short, or its time moved half a frame), for the `<file>#/records/<i>` pointers.
+
 
 Defects: too_few, no_records, too_many, wrong_time, wrong_end, duplicate_time, truncated_row, missing_id, foreign_id,
 nan, inf, coarse_time, no_final_dump, dump_before_last, error_termination, abnormal_exit, short_log. The silent
@@ -176,12 +185,14 @@ class Model:
         # element numbering as real FEBio 4.13 writes it for an all-element element_data (measured, slice 3:
         # E:/audit/asrp_t47/spike_stress): the Mesh/Elements ids in file order, then every <delem> of every
         # DiscreteSet numbered on from the largest of them; rigid and discrete rows are all zero
-        self.element_ids, self.tissue_elements = [], set()
+        self.element_ids, self.tissue_elements, self.stub_elements = [], set(), set()
         for el in root.find("Mesh").iter("Elements"):
             ids = [int(e.get("id")) for e in el]
             self.element_ids += ids
             if domains.get(el.get("name")) not in self.centre:
                 self.tissue_elements |= set(ids)
+            else:
+                self.stub_elements |= set(ids)
         top = max(self.element_ids, default=0)
         for k, _ in enumerate(d for s in root.find("Mesh").iter("DiscreteSet") for d in s):
             self.element_ids.append(top + 1 + k)
@@ -422,6 +433,13 @@ def main(argv: list[str]) -> int:
             hang(spec, log, lines)
     if spec.get("hang") == ("restart" if restart else "root"):
         hang(spec, log, lines + [f"===== beginning time step 1 : {times[0] if times else t0:g} ====="])
+    if restart and any(item["tag"] == "element_data" and set(
+            item["ids"] if item["ids"] is not None else model.element_ids) & model.stub_elements for item in outputs):
+        crash = lines + [f"===== beginning time step 1 : {times[0] if times else t0:g} =====",
+                         f" Nonlinear solution status: time= {times[0] if times else t0:g}", "\tstiffness updates = 1"]
+        if log is not None:
+            log.write_text("\n".join(crash) + "\n", encoding="ascii")
+        return 0xC0000005  # FEBio 4.13 dies here: element data of rigid stubs in a restart (measured)
     records = []
     for i, t in enumerate(times, 1):
         lines.append(f"===== beginning time step {i} : {t:g} =====")
@@ -497,12 +515,20 @@ def main(argv: list[str]) -> int:
         if item["tag"] != "element_data":
             continue
         ids = item["ids"] if item["ids"] is not None else list(model.element_ids)
+        stress_defect = spec.get("stress_defect")
+        if stress_defect and spec.get("fail_on") and spec["fail_on"] != ("restart" if restart else "root"):
+            stress_defect = None
+        bad = len(records) // 2  # 0-based record index (G-16)
         out = []
         for k, (t, _) in enumerate(records, 1):
-            out += [f"*Step  = {k}", f"*Time  = {t:.9g}", f"*Data  = {item['name']}"]
-            for e in ids:  # a made-up but deterministic stress for tissue elements (MPa): sx = 1e-3 t + 1e-7 e
+            shown = t + 0.5 / 30 if stress_defect == "wrong_time" and k - 1 == bad else t
+            out += [f"*Step  = {k}", f"*Time  = {shown:.9g}", f"*Data  = {item['name']}"]
+            for j, e in enumerate(ids):  # a made-up but deterministic stress for tissue elements (MPa)
                 sx = 1e-3 * t + 1e-7 * e if e in model.tissue_elements else 0.0
-                out.append(",".join([str(e)] + [g12(v) for v in (sx, 0.0, 0.0, 0.0, 0.0, 0.0)]))
+                values = [sx, 0.0, 0.0, 0.0, 0.0, 0.0]
+                if stress_defect == "truncated_row" and k - 1 == bad and j == len(ids) // 3:
+                    values = values[:3]
+                out.append(",".join([str(e)] + [g12(v) for v in values]))
         Path(item["file"]).write_bytes(("\r\n".join(out) + ("\r\n" if out else "")).encode("ascii"))
 
     if defect == "short_log":

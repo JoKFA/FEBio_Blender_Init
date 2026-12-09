@@ -575,21 +575,32 @@ def test_a_restart_from_a_12_decimal_archive_time_writes_one_record_per_must_poi
     assert len(ts.converged_times(d / "model.log")) == 10  # ten substeps, none doubled at a must point
 
 
-def test_an_all_element_stress_request_is_written_like_real_febio_and_carried_into_a_restart(tmp_path):
-    """The comparison lineage's output (G-15) on the stand-in: all nodes' x;y;z and vx;vy;vz, and an element_data with
-    no id list, which real FEBio 4.13 writes for every element it numbers (measured: E:/audit/asrp_t47/spike_stress):
-    the Mesh/Elements ids, then the springs numbered on; rigid and spring rows zero. A restart (no <Output>) writes the
-    same three files with the same ids, because the request comes from the root through the archive."""
+
+
+def _stress_root(tmp_path, stress):
     root = tmp_path / "root"
     root.mkdir()
     ids = sorted({*TISSUE, *STUB_A, *STUB_B, *ANCHOR})
     text = root_feb()
     out = text[text.index("<Output>"):text.index("</Output>") + len("</Output>")]
-    (root / "model.feb").write_text(text.replace(out, ts.output_all(ids, velocity=True, stress=True)),
+    (root / "model.feb").write_text(text.replace(out, ts.output_all(ids, velocity=True, stress=stress)),
                                     encoding="iso-8859-1")
-    assert ts.all_element_ids(ts.Input(root / "model.feb")) == [1, 2, 3, 4]  # 3 tets, then the one spring
     p = run(root, "-i", "model.feb", "-o", "model.log", "-p", "model.xplt", "-dump=2", "s.dmp")
     assert p.returncode == 0, p.stdout + p.stderr
+    return root, ids
+
+
+def test_element_numbering_for_the_comparison_lineage_leaves_out_the_rigid_stubs():
+    doc = ts.Input(root_feb())
+    assert ts.febio_element_ids(doc) == [1, 2, 3, 4]  # the soft tet, the two stubs, then the one spring
+    assert ts.comparison_element_ids(doc) == [1, 4]  # 3.2 (84a8051): without the stubs; the spring keeps its number
+
+
+def test_stress_of_deformable_and_spring_elements_is_written_by_a_root_and_carried_into_a_restart(tmp_path):
+    """The comparison lineage's output (G-15, 3.2): all nodes' x;y;z and vx;vy;vz, and the stress of the deformable and
+    spring elements by explicit id (FEBio numbering); the spring row is zero. A restart (no <Output>) writes the same
+    files with the same ids, because the request comes from the root through the archive."""
+    root, ids = _stress_root(tmp_path, [1, 4])
     d = child_folder(tmp_path, root)
     p = run(d, "-r", "model.feb", "-o", "model.log")
     assert p.returncode == 0, p.stdout + p.stderr
@@ -598,7 +609,43 @@ def test_an_all_element_stress_request_is_written_like_real_febio_and_carried_in
         assert [round(t, 9) for t, _ in stress] == frames
         assert [round(t, 9) for t, _ in ts.records(folder / "velocity.txt")] == frames
         for _t, rows in stress:
-            assert [r[0] for r in rows] == [1, 2, 3, 4] and all(len(r) == 7 for r in rows)
-            assert rows[0][1] != 0.0 and all(v == 0.0 for r in rows[1:] for v in r[1:])
+            assert [r[0] for r in rows] == [1, 4] and all(len(r) == 7 for r in rows)
+            assert rows[0][1] != 0.0 and all(v == 0.0 for v in rows[1][1:])
         for _t, rows in ts.records(folder / "velocity.txt"):
             assert [r[0] for r in rows] == ids
+
+
+@pytest.mark.parametrize("stress", [True, [2], [1, 2, 3, 4]], ids=["implicit_all", "stubs_only", "explicit_all"])
+def test_a_restart_asked_for_element_data_of_rigid_stubs_crashes_like_febio_4_13_and_a_root_does_not(tmp_path, stress):
+    """Measured by the implementer (C:/Users/User/AppData/Local/Temp/t47stress_647, v3 and v7): the root runs to
+    NORMAL TERMINATION; the restart dies at its first output point, its log cut off, no records."""
+    root, _ = _stress_root(tmp_path, stress)
+    assert "N O R M A L   T E R M I N A T I O N" in (root / "model.log").read_text()
+    if stress is True:
+        assert [r[0] for r in ts.records(root / "stress.txt")[0][1]] == [1, 2, 3, 4]
+    d = child_folder(tmp_path, root)
+    p = run(d, "-r", "model.feb", "-o", "model.log")
+    assert p.returncode in (0xC0000005, -1073741819), p.returncode
+    log = (d / "model.log").read_text()
+    assert "Nonlinear solution status" in log and "T E R M I N A T I O N" not in log
+    assert not (d / "positions.txt").exists() and not (d / "stress.txt").exists()
+
+
+@pytest.mark.parametrize("defect, field", [("truncated_row", "rows"), ("wrong_time", "time")])
+def test_a_stress_defect_spoils_one_record_of_the_stress_file_only(tmp_path, defect, field):
+    root, _ = _stress_root(tmp_path, [1, 4])
+    d = child_folder(tmp_path, root)
+    p = run(d, "-r", "model.feb", "-o", "model.log", spec={"stress_defect": defect, "fail_on": "restart"})
+    assert p.returncode == 0, p.stdout + p.stderr
+    good = run(child_folder(tmp_path, root, name="good"), "-r", "model.feb", "-o", "model.log",
+               spec={"stress_defect": defect, "fail_on": "root"})
+    assert good.returncode == 0
+    for name in ("positions.txt", "velocity.txt"):
+        assert (d / name).read_bytes() == (tmp_path / "good" / name).read_bytes(), name
+    bad, ok = ts.records(d / "stress.txt"), ts.records(tmp_path / "good" / "stress.txt")
+    differs = [i for i, (x, y) in enumerate(zip(bad, ok, strict=True)) if x != y]
+    assert differs == [len(ok) // 2] == [1]  # two records (0.4, 0.5): record index 1
+    if field == "time":
+        assert abs(bad[1][0] - ok[1][0] - 0.5 / 30) < 1e-9 and bad[1][1] == ok[1][1]
+    else:
+        assert bad[1][0] == ok[1][0] and sorted(len(r) for r in bad[1][1]) == [4, 7]
