@@ -140,15 +140,35 @@ asrp build REVISION --store STORE --profile legacy-v1 --out BUILD [--expect-stor
 
 从 `asrp-scene/2` 版本封存计算网格、材料、原序静止面、显示绑定、粘连支撑与 N/mm、驱动和 FEBio 编号。库只读。输出目录须位于库外且尚未存在。成功时 stdout 一行 JSON，含 `build_id`、`manifest`（`build.json`）、`revision`、`store_id`、`warnings`。同版本与配置在同一机器和运行环境（含 NumPy）下可复现建造身份，跨机器复现尚未验证。建造目录采用内部格式，格式更新后可从原版本重建。
 
+建造记录 `build.json` 的格式是 `asrp-build/2`。它不含会话求解设置：`physical` 只有三项及各自来源，重力 `gravity_mm_per_s2`、质量阻尼 `damping`、帧率 `fps`。子步数、`rhoi`、重试和步长回退归会话求解设置，在开始计算时解析（见下面的候选运行）；帧间插值方式归段。`build_id` 是整份记录去掉 `build_id` 字段后的规范摘要。记录封存了场景版本号，所以身份绑定版本：同一版本和配置建出同一身份；旧场景声明过子步数这类值的，改声明就是新版本，也就是新建造。旧的 `asrp-build/1` 目录读取时报 `unsupported_format`，从原版本重建即可。
+
 `--profile` 也可传 JSON 文件。内置 `legacy-v1` 使用场景首选四面体网格。显式配置可选择网格文件或生成规则格子。缺引用、摘要不符、节点或索引无效均会拒绝建造。配置要求唇缝时，细网格还须保留参考面的开口。
 
 #### `asrp run BUILD MOTION --candidate-build`
 
 ~~~text
-asrp run BUILD MOTION --candidate-build --runs-dir RUNS --threads 1 --keep-xplt
+asrp run BUILD MOTION --candidate-build --store STORE [--expect-store-id UUID] --runs-dir RUNS --threads 1 --keep-xplt
 ~~~
 
-`BUILD` 取建造输出目录，`MOTION` 为 `asrp-trajectory/1`。候选运行校验建造身份、成员和运动，然后在运行目录保存建造副本和原运动。FEBio 的工作目录和程序路径须为 ASCII。`--feb`、`--store`、`--expect-store-id`、`--job` 与此模式互斥。可指定 `--threads 1` 做单线程对照，默认请求 4 线程并按 CPU 数截顶。
+`BUILD` 取建造输出目录，`MOTION` 为 `asrp-trajectory/1`，`STORE` 是建造所用的场景库。候选运行校验建造身份、成员和运动，然后在运行目录保存建造副本和原运动。FEBio 的工作目录和程序路径须为 ASCII。`--feb`、`--job` 与此模式互斥。可指定 `--threads 1` 做单线程对照，默认请求 4 线程并按 CPU 数截顶。
+
+`--store` 必填，只读。库标识和场景版本号都要和建造记录里封存的一致（`--expect-store-id` 是调用方另加的一道核对），版本在库里读不到报 `missing`，标识不符报 `store_mismatch`，都在创建运行目录之前拒绝。`--runs-dir` 须在库外。结果发布以后，`results inspect` 和 `export-playback` 不再需要这个库。
+
+**会话求解设置**在运行开始时由一个函数解析一次，写进运行记录 `candidate-run.json`（结果清单按摘要引用它）的 `solver_settings`；`session create` 用同一个函数，把同样的内容锁进会话记录。
+
+| 键 | 取值 | 来源记为 |
+|---|---|---|
+| `analysis` | `dynamic` | `default` |
+| `substeps_per_frame` | 场景 `solver.substeps_per_frame`，场景必须声明，没有默认值 | `scene` |
+| `numerical_damping_rhoi` | 场景声明了就用场景的，否则 `0.0` | `scene` 或 `default` |
+| `max_retries` | `8`（一步不收敛后最多重试几次） | `default` |
+| `opt_iter` | `10`（自适应步长的目标迭代数，不是硬上限） | `default` |
+| `dtmin_fraction` | `1/256`（最小步长占子步步长的比例） | `default` |
+| `qn_method` | `BFGS` | `default` |
+
+`solver_settings` 有三部分：`values`（上表）、`sources`（每个值的来源；来自场景的带场景字段指针）、`environment`（FEBio 程序名和 SHA-256、请求线程数、实际线程数、线程环境变量）。
+
+**段设置**写在同一份记录的 `segment_settings`：`interpolation`（`linear` 或 `smooth`）和 `smooth_samples_per_substep`（`4`）。候选运行没有段文件，取场景的 `solver.motion_between_frames`，没声明就是 `linear`；会话只认段文件里写的插值方式。
 
 执行和合理性检查通过后原子发布 `results.json`。若唯一异常是有限正体积的比值超出 `[0.5, 2.0]`，发布清单并记录 `volume_ratio_out_of_range`。倒置、文本记录缺损、超时或取消会留下诊断和 `results-required.json`。候选清单引用原序 float64 数组和实际驱动样本（`samples.json`：平移曲线是 FEBio 坐标，单位记 `febio_length`，等于几何毫米乘顶层 `physics_length_scale`；转动为 `rad`）。可以用 `results inspect` 验证，用 `export-playback` 导出可用的 `physics` 或 `final`。无 landmark 位移输入时，带绑定的组织缺少 `final` 层。骨表面公开 `physics` 和刚体变换。
 
