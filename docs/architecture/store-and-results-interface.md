@@ -419,7 +419,7 @@ asrp session clear-archive session_01 --state d728e3687c9a5c99b130615163cd32659d
 asrp results export-state RESULTS --out OUT [--expect-sha256 SHA]
 ```
 
-把单个会话状态（或已导出的状态包）打包成自包含的只读目录 `OUT`。`RESULTS` 是 `results.json` 或其所在目录，只接受 `subject.kind` 为 `session_state` 或 `session_state_export` 的清单；`--expect-sha256` 核对输入清单的规范摘要。
+把单个会话状态（或已导出的状态包）打包成自包含的只读目录 `OUT`（相对路径按当前目录解析）。`RESULTS` 是 `results.json` 或其所在目录，只接受 `subject.kind` 为 `session_state` 或 `session_state_export` 的清单；`--expect-sha256` 核对输入清单的规范摘要。
 
 包内有：包内相对路径的 `results.json`（`subject.kind` 为 `session_state_export`，`continuable` 为 `false`，`absent_reason` 为 `exported_state`）、该状态全部可用层的 float64 `.npy` 数组（字节不变）、实际引用的原序静止参考面，以及清单 `evidence` 列出的文件（`segment.json`、`samples.json`、`checks.json`、`attempt.json`、`state.json`；`state.json` 已含状态身份）。包内没有父状态目录、整份 `build/`、写锁、续算缓存和派生 `.pc2`，也没有 `source-results.json` 与 `state-identity.json`。导出不需要场景库、写锁或任何续算缓存；导出后可脱离原会话搬移，直接用于 `results inspect` 与 `results export-playback`。`--out` 已存在且是同一状态、通过全闭包校验的同一个包时，幂等成功。
 
