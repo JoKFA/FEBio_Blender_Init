@@ -25,6 +25,8 @@
 
 建造拒绝两种组合（`unsupported`，位置指向那条绑定）：参与求解的组织表面声明 `base: "rest"`（它有 `physics`，叠在静止面上会让两层各说各话），以及绑定挂在刚体表面上（刚体表面没有 `final`）。landmark 通道在全部绑定之间重名，在建造时拒绝（`invalid`），因为通道名在蒙皮文件里。
 
+**会话默认值（`session_defaults`）**：子步数、`rhoi`、帧间插值不在 `solver` 里，只作为会话的默认值放在 `scene.json#/session_defaults`。`substeps_per_frame` 必须是整数类型的正数：`2.0` 与 `--settings` 文件一样被拒绝（`invalid`，位置 `scene.json#/session_defaults/substeps_per_frame`，在 `session create` 和候选运行解析设置时），写给求解器的子步数和步数永远是整数。
+
 当前场景校验仍要求每个对象只声明一张主表面，等后续引入多表面对象时再放开。
 
 场景校验代码统一拒绝未知可执行字段并报字段路径，同时校验引用、索引域和摘要。已识别的 `sliding`、`vertexID`、`maintainOffset=false` 和多层材料可读，在视图列出原因。建造选中它们时在写 FEBio 输入前按 ID 和字段拒绝。视图还可显示原包中的纤维来源、所属组织和缺项，标明未参与求解。

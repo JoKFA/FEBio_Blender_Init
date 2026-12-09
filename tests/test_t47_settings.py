@@ -433,6 +433,13 @@ def refused_case(kind: str, base: dict, declared: dict, tmp_path: Path):
         out = tmp_path / "build"
         assert c.ok(c.cli("build", rev, "--store", store, "--profile", "legacy-v1", "--out", out))["revision"] == rev
         return dict(case=dict(base, build=out, rev=rev), store=store, code="invalid", watch=store), "--settings"
+    if kind == "substeps_float":  # G-34: 2.0 would be written as <time_steps>2.0</time_steps>; refused like the file
+        store = copy_store(base, tmp_path)
+        rev = b.hand_edit(store, base["rev"], lambda m: m["session_defaults"]["substeps_per_frame"].update(value=2.0))
+        out = tmp_path / "build"
+        assert c.ok(c.cli("build", rev, "--store", store, "--profile", "legacy-v1", "--out", out))["revision"] == rev
+        return (dict(case=dict(base, build=out, rev=rev), store=store, code="invalid", watch=store),
+                "scene.json#/session_defaults/substeps_per_frame")
     if kind == "old_format_build":
         return dict(build=old_format_build(base, tmp_path / "old_build"), code="unsupported_format"), "build.json#/format"
     if kind == "wrong_frame_rate":  # a 30 fps motion against a scene declared at 24
@@ -445,7 +452,7 @@ def refused_case(kind: str, base: dict, declared: dict, tmp_path: Path):
 
 
 @pytest.mark.parametrize("kind", ["no_store_option", "other_identity", "missing_revision",
-                                  "altered_revision", "runs_inside_store", "substeps_nowhere",
+                                  "altered_revision", "runs_inside_store", "substeps_nowhere", "substeps_float",
                                   "old_format_build", "wrong_frame_rate", "bad_settings_file"])
 def test_a_candidate_run_that_the_store_the_file_or_the_build_forbids_is_refused_before_a_run_exists(
         base, declared, tmp_path, kind):

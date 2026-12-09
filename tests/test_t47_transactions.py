@@ -300,13 +300,6 @@ def test_a_failed_must_do_check_is_refused_at_its_check_publishes_nothing_and_ch
     assert out["reused"] is False and ts.current(s.path) == out["state_id"]
 
 
-def test_a_gravity_root_whose_tissue_did_not_settle_is_refused_at_c(world):
-    w = world
-    proc, _ = ts.advance_in(w, w.main, "root", ts.seg(w, "c", ts.root_variant(2)), "c", sag=w.sag / 100)  # 100 x too little
-    err = c.error(proc)
-    assert err["code"] == "invalid" and err["at"] == f"checks.json#/objects/{w.ids[ts.TISSUE]}/checks/c", err
-
-
 def test_a_volume_ratio_outside_the_band_publishes_with_the_warning(world):
     w = world
     node, coords, tets = _free_interior_node(w), _coords(w), _tets(w)
@@ -956,7 +949,9 @@ CREATE_REFUSALS = {
                                                        store=_import_v1_revision(w)[0]),
                            None, "unsupported_format", "scene.json#/format_version", 1),
     "altered_revision": (lambda w, out: _create_args(w, out, store=_altered_store(w)), None, "digest_mismatch", None, 1),
-    "out_inside_store": (lambda w, out: _create_args(w, w.store / "sessions_here"), None, "invalid", None, 1),
+    # the old holes of mutation testing: both must name their own option, not fail somewhere else
+    "out_inside_store": (lambda w, out: _create_args(w, w.store / "sessions_here"), None, "invalid", "--out", 1),
+    "threads_zero": (lambda w, out: _create_args(w, out, more=("--threads", "0")), None, "invalid", "--threads", 1),
     "out_not_ascii": (lambda w, out: _create_args(w, out.parent / "会话"), None, "invalid", None, 1),
     "profile_field": (lambda w, out: _create_args(w, out, profile=_bad_profile(w)), None, "invalid", None, 1),
     # 2.9 (ruling in 84a8051): the full path of --out may hold at most 100 characters
@@ -1096,3 +1091,65 @@ def test_a_bad_record_in_a_comparison_childs_stress_file_is_refused_at_that_file
     unchanged(s, snaps, ptr, listing)
     out, _ = ts.advance_ok(w, s, s.states["root"], segment, f"cmp_{defect}_again")
     assert out["reused"] is False and ts.current(s.path) == out["state_id"]
+
+
+# --- the last review round: the path of a moved session (G-32) and two old holes of `advance` ------------------------------
+
+
+def _rewrite_session(s, change) -> None:
+    """Edit session.json; when it carries a seal (G-37) it is recomputed over the edited members (3.2), so the edit under
+    test is the only difference."""
+    path = s.path / "session.json"
+    doc = json.loads(path.read_bytes())
+    change(doc)
+    if "seal" in doc:
+        doc["seal"] = ts.sha(c.canonical({k: doc[k] for k in ("build_id", "output_plan", "policy", "solver_settings")}))
+    path.write_bytes(c.canonical(doc))
+
+
+@pytest.mark.parametrize("label", ["non_ascii", "101_characters"])
+def test_advance_refuses_a_session_folder_that_create_would_have_refused_before_any_solver(world, label):
+    """Agy review 1, G-32 (2.9 `invalid` at SESSION): a session moved to a non-ASCII path or one of 101 characters
+    would have been refused as `--out`; `advance` refuses it before it starts a solver."""
+    w = world
+    s = ts.session(w, "g32", chain=())
+    target = w.tmp / "g32" / "会话" / "s" if label == "non_ascii" else _path_of_length(w.tmp / "g32long", 101)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(s.path), str(target))
+    s.path = target
+    proc, journal = ts.advance_in(w, s, "root", w.seg["root"], f"g32_{label}")
+    err = c.error(proc)
+    assert (err["code"], err["at"]) == ("invalid", "SESSION"), err
+    assert ts.calls(journal) == [] and ts.names(s) == []
+
+
+def test_advance_refuses_a_session_whose_build_folder_is_another_build(world):
+    """Old hole: `advance` compares the session's build with `session.json#/build_id` (2.9 `digest_mismatch`). A root
+    has no parent whose own check would catch it, so the folder of a different, self-consistent build (other FEBio start
+    id) is the only difference: nothing is solved or published."""
+    w = world
+    s = ts.session(w, "bld", chain=())
+    profile = w.tmp / "profile_other.json"
+    profile.write_bytes(c.canonical({**ts.PROFILE, "start_id": ts.START_ID + 1000}))
+    w.counter += 1
+    other = w.tmp / "s" / f"{w.counter:03d}"
+    made = c.ok(ts.create(w.revision, w.store, other, w.env, profile=profile))
+    assert made["build_id"] != s.created["build_id"]
+    shutil.rmtree(s.path / "build")
+    shutil.copytree(other / "build", s.path / "build")
+    proc, journal = ts.advance_in(w, s, "root", w.seg["root"], "bld")
+    err = c.error(proc)
+    assert (err["code"], err["at"]) == ("digest_mismatch", "build.json#/build_id"), err
+    assert ts.calls(journal) == [] and ts.names(s) == []
+
+
+def test_advance_refuses_a_parent_written_under_another_output_plan(world):
+    """Old hole: a session whose plan is now `comparison` (the seal, if any, recomputed) must not continue a parent that
+    was written under `ordinary`: `digest_mismatch` at output_plan.json before the solver (2.9, 3.2)."""
+    w = world
+    s = ts.session(w, "plan", chain=("root",))
+    _rewrite_session(s, lambda d: d.update(output_plan="comparison"))
+    proc, journal = ts.advance_in(w, s, s.states["root"], w.seg["a"], "plan")
+    err = c.error(proc)
+    assert (err["code"], err["at"]) == ("digest_mismatch", "output_plan.json"), err
+    assert ts.calls(journal) == [] and ts.names(s) == [s.states["root"]]

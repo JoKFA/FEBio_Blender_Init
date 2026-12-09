@@ -1,5 +1,7 @@
 """T-47 judge tests for the cross-family outside review (E:/audit/asrp_t47/tmp_sol/OUTSIDE_REVIEW.md) and the main
-session's rulings on it (GAP_RULINGS G-22 to G-30). Heavy tier as a whole file (stand-in sessions, a few seconds each).
+session's rulings on it (GAP_RULINGS G-22 to G-30), and for the owner's two later reviews of 9747820 (agy, Sol; G-31 to
+G-34 and G-36 to G-38; E:/audit/asrp_t47/in/AGY_REVIEW.md). Heavy tier as a whole file (stand-in sessions, a few seconds
+each).
 
 Written before the fix by someone who does not write it. Each test fails on 8d19e3a for the reviewer's reason. Sources
 of every expected value: docs/architecture/store-and-results-interface.md 2.9, 2.10, 3.1 ("刚体转动", the root rules,
@@ -12,7 +14,13 @@ code's output:
 - G-24: hand-built manifests (a stream removed, a stream's `base` changed, two rest descriptors swapped, a warning
   added);
 - G-26: the token rule from string formatting: format(t, ".9g") and half a unit of its last digit;
-- G-30: -0.0 is 0.0.
+- G-30: -0.0 is 0.0;
+- G-31: the stand-in sags the free tissue by exactly what its spec says, so a sag far from the page's estimate
+  (`ts.expected_sag_mm`) is built by the spec and "no gravity effect" by a sag of 0;
+- G-33: the reason is the text of a hand-written FEBio error box; the 6-digit end time is judged against
+  `format(t, ".6g")` with half a unit of its last digit;
+- G-36: hand-edited manifests; G-37: a hand-edited session.json; G-38: a log whose converged times swap or repeat, and
+  64 pseudo-random bytes where the restart archive should be.
 
 The solver is tests/t47_standin.py. It ignores a rigid BC's multiplier (FEBio would scale the curve), which does not
 matter here: the G-27 tests require the refusal before any solver starts.
@@ -395,9 +403,86 @@ def _add_warning(m):
                                 "frame": 1, "actual": 2.5, "expected": [0.5, 2.0], "worst": {}, "examples": []}]
 
 
+def _execution_failed(m):
+    m["status"]["execution"] = "failed"  # G-36: a published state reads as `complete`
+
+
+def _rigid_track_moved(m):
+    """G-36: one number of a rigid track, a thousandth of a millimetre off the sealed input and the rigid array."""
+    row = m["rigid_tracks"][0]["transforms"][1]
+    (row[0] if isinstance(row[0], list) else row)[3] += 1e-3
+
+
+def _last_frame_is_first(m):
+    t = m["rigid_tracks"][0]["transforms"]
+    t[-1] = t[0]
+
+
+def _sol_case(m):
+    """Sol's edit: a rigid track's last frame replaced by its first, and the state said not to have completed."""
+    _last_frame_is_first(m)
+    _execution_failed(m)
+
+
+def _at(path, value):
+    """An edit that sets one manifest member, `path` a tuple of keys and indexes."""
+    def edit(m):
+        node = m
+        for key in path[:-1]:
+            node = node[key]
+        node[path[-1]] = value(node[path[-1]]) if callable(value) else value
+    return edit
+
+
+def _shifted_timeline(m):  # frames and seconds shifted together: only the sealed evidence says they are wrong
+    m["timeline"]["absolute_frames"] = [f + 1 for f in m["timeline"]["absolute_frames"]]
+    m["timeline"]["seconds"] = [f / m["timeline"]["fps"] for f in m["timeline"]["absolute_frames"]]
+
+
+def _final_stream(m):
+    return next(i for i, r in enumerate(m["streams"]) if r["available"] and r["layer"] == "final")
+
+
+def _physics_stream(m):
+    return next(i for i, r in enumerate(m["streams"]) if r["available"] and r["layer"] == "physics")
+
+
+def _stream_member(layer_of, key, value):
+    return lambda m: m["streams"][layer_of(m)].__setitem__(key, value)
+
+
+# G-36 widened: every value of a session state's results.json other than the file references must equal what the sealed
+# evidence implies. One edit of one member each, every referenced byte left intact.
 EDITS = {"every stream removed": _drop_streams, "the final streams removed": _drop_final,
          "a final stream's base said rest": _base_rest, "two same-size rest descriptors swapped": _swap_rest,
-         "a warning checks.json does not have": _add_warning}
+         "a warning checks.json does not have": _add_warning, "execution says failed": _execution_failed,
+         "a rigid track off the sealed input": _rigid_track_moved, "a rigid track's last frame is its first":
+         _last_frame_is_first, "Sol's case: last frame replaced and execution failed": _sol_case,
+         "subject.build_id": _at(("subject", "build_id"), "0" * 64),
+         "subject.session_id": _at(("subject", "session_id"), "00000000-0000-4000-8000-000000000000"),
+         "subject.continuable": _at(("subject", "continuable"), False),
+         "subject.recorded_run_id": _at(("subject", "recorded_run_id"), "run"),
+         "scene.verification": _at(("scene", "verification"), "none"),
+         "coordinates.length_unit": _at(("coordinates", "length_unit"), "cm"),
+         "producer.writer": _at(("producer", "writer"), "someone-else"),
+         "status.verification_scope": _at(("status", "verification_scope"), "none"),
+         "timeline.fps": lambda m: m["timeline"].update(fps=60.0, seconds=[f / 60.0 for f in m["timeline"]["absolute_frames"]]),
+         "timeline shifted by a frame": _shifted_timeline,
+         "timeline.seconds off by a millisecond": _at(("timeline", "seconds", 0), lambda v: v + 1e-3),
+         "rigid track producer": _at(("rigid_tracks", 0, "producer"), "tet_embedding"),
+         "rigid tracks in the other order": lambda m: m["rigid_tracks"].reverse(),
+         "surface order_scope": _at(("surfaces", 0, "order_scope"), "elsewhere"),
+         "surface vertex_count": _at(("surfaces", 0, "vertex_count"), lambda v: v + 1),
+         "stream producer": lambda m: _stream_member(_physics_stream, "producer", "landmark_skinning")(m),
+         "stream dtype": lambda m: _stream_member(_physics_stream, "dtype", "float32")(m),
+         "stream first_row": lambda m: _stream_member(_physics_stream, "first_row", 1)(m),
+         "stream shape": lambda m: _stream_member(_physics_stream, "shape", [1, 1, 3])(m),
+         "an unavailable stream's reason": lambda m: next(r for r in m["streams"] if not r["available"]).update(
+             reason="object_not_solved" if r_reason(m) != "object_not_solved" else "no_display_processing")}
+
+
+def r_reason(m):
+    return next(r for r in m["streams"] if not r["available"])["reason"]
 
 
 @pytest.mark.parametrize("where", ["live", "package"])
@@ -406,7 +491,8 @@ def test_g24_a_manifest_that_says_less_or_other_than_its_evidence_is_refused_by_
                                                                                             where, label):
     """Review finding 3, G-24: the full set of surfaces and streams the sealed build (live) or the carried evidence
     (package) implies, `base` in the stream/header comparison, the package's rest file against the declared surface's
-    fingerprint, the warnings against checks.json. Inspect and both exports refuse the edited manifest."""
+    fingerprint, the warnings against checks.json. G-36: a state reads as `complete`, and its rigid tracks match the
+    sealed input and the arrays. Inspect and both exports refuse the edited manifest."""
     s, live, package = kept
     folder = live if where == "live" else package
     original = rewrite(folder / "results.json", EDITS[label])
@@ -418,12 +504,14 @@ def test_g24_a_manifest_that_says_less_or_other_than_its_evidence_is_refused_by_
     assert accepted == [], (where, label, accepted)
 
 
-def test_g24_reuse_verifies_the_state_with_the_same_complete_reader(world, kept):
-    """G-24: `session advance` reusing a published state runs the same verifier: a live root whose manifest lost its
-    streams is not reused (2.9: a damaged state with the same identity is refused, never computed over)."""
+@pytest.mark.parametrize("edit", list(EDITS.values()), ids=list(EDITS))
+def test_g24_reuse_verifies_the_state_with_the_same_complete_reader(world, kept, edit):
+    """G-24, G-36: `session advance` reusing a published state runs the same verifier: a live root whose manifest lost
+    its streams, says it did not complete or carries another rigid track is not reused (2.9: a damaged state with the
+    same identity is refused, never computed over)."""
     s, live, _ = kept
     before = ts.pointer(s)
-    original = rewrite(live / "results.json", _drop_streams)
+    original = rewrite(live / "results.json", edit)
     try:
         proc, _ = ts.advance_in(world, s, "root", world.seg["root"], "g24_reuse")
     finally:
@@ -627,3 +715,107 @@ def test_g30_minus_zero_is_zero_in_the_state_identity(world, label, change):
     again = json.loads(proc.stdout)
     assert again["state_id"] == s.states["root"] and again["reused"] is True, (label, again)
     assert ts.calls(journal) == []
+
+
+# --- G-31: gravity check c is no per-tissue cantilever gate ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scale", [0.02, 100.0, 0.0])
+def test_g31_a_sag_far_from_the_cantilever_estimate_publishes_with_a_warning_and_no_sag_at_all_is_refused(world, scale):
+    """Agy review 1, G-31 (3.1): the estimate assumes one fixed end, real FEBio sags a supported tissue 0.02 x of it, so
+    outside [0.1, 10] x the estimate is the warning `sag_outside_estimate` and the state publishes; only a sag of at most
+    1e-6 x the estimate (here none: the stand-in is told to sag by 0) is refused `invalid` at checks.json c. The
+    stand-in sags the free tissue by `world.sag x scale`; the estimate is the page's formula (`ts.expected_sag_mm`)."""
+    s = fresh(world, "g31")
+    proc, _, journal = go(world, s, "root", s2.root_doc(), f"g31_{scale}", sag=world.sag * scale)
+    tissue = world.ids[ts.TISSUE]
+    if scale == 0.0:
+        refused(proc, "invalid", f"checks.json#/objects/{tissue}/checks/c")
+        assert len(ts.calls(journal)) == 1 and ts.names(s) == []
+        return
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["warnings"] == ["sag_outside_estimate"], out
+    state = ts.sd(s, out["state_id"])
+    report = json.loads((state / "checks.json").read_bytes())
+    (warning,) = [w for w in report["warnings"] if w["code"] == "sag_outside_estimate"]
+    assert warning["object_id"] == tissue
+    assert (warning["ratio"] < 0.1) if scale < 1 else (warning["ratio"] > 10), warning
+    assert [w["code"] for w in json.loads((state / "results.json").read_bytes())["status"]["warnings"]] == [
+        "sag_outside_estimate"]
+    c.ok(c.cli("results", "inspect", state))
+
+
+# --- G-33: a solver failure says why; the 6-digit end time has half a unit of tolerance --------------------------------
+
+
+def test_g33_a_failed_solve_carries_the_reason_febio_wrote_in_its_log(world):
+    """Agy review 2a, G-33 (2.9 `solver_failed`): the message is the plain reason from the log's error box, as T-46's
+    candidate run gives it, not "did not finish normally". The box text is written by hand into the stand-in's log."""
+    reason = "Negative jacobian detected at element 7"
+    s = fresh(world, "g33a")
+    proc, _, journal = go(world, s, "root", moving_root(), "g33a", defect="error_termination", error_box=[reason])
+    err = refused(proc, "solver_failed", "model.log")
+    assert reason in err["message"], err
+    assert len(ts.calls(journal)) == 1 and ts.names(s) == []
+
+
+@pytest.mark.parametrize("token, ok", [("0.1333334", True), ("0.133334", False)])
+def test_g33_the_last_converged_time_is_judged_at_six_digits_within_half_a_unit(world, token, ok):
+    """Agy review 2b, G-33: frame 4 of 30 fps is 0.1333333... s, which `.6g` writes 0.133333 (hand fact below). A log
+    token 0.1333334 is 4e-7 from it, inside half a unit (5e-7) of the sixth digit; 0.133334 is a whole unit off."""
+    assert format(4 / 30, ".6g") == "0.133333"
+    s = fresh(world, "g33b")
+    proc, _, _ = go(world, s, "root", moving_root(4), f"g33b_{token}", last_converged_token=token)
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+    else:
+        refused(proc, "solver_failed", "model.log")
+        assert ts.names(s) == []
+
+
+# --- G-37: the locked settings are sealed at create ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command, edit", [
+    ("advance", lambda m: m["solver_settings"]["values"].update(substeps_per_frame=3)),
+    ("clear-archive", lambda m: m["solver_settings"]["values"].update(substeps_per_frame=3))],
+    ids=["advance-settings", "clear-settings"])
+def test_g37_a_session_edited_after_create_is_refused_by_digest_before_it_runs_or_removes_anything(world, command, edit):
+    """Sol review, agy note, G-37 (3.2 "会话封存"): editing a locked member of session.json (the substeps)
+    changes what the next state is computed with while its identity records the old values. `advance` and `clear-archive`
+    check the seal first: `digest_mismatch` at session.json#/solver_settings, no solver, nothing published or removed."""
+    s = rooted(world, f"g37_{command}")
+    state = ts.sd(s, "root")
+    before = ts.tree(state)
+    rewrite(s.path / "session.json", edit)
+    if command == "advance":
+        proc, _, journal = go(world, s, s.states["root"], s2.child_a_doc(), "g37")
+        assert ts.calls(journal) == []
+    else:
+        proc = ts.clear(s, "root")
+    refused(proc, "digest_mismatch", "session.json#/solver_settings")
+    assert ts.names(s) == [s.states["root"]] and ts.tree(state) == before
+
+
+# --- G-38: the restart cache is checked before it is sealed -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("order", ["swap", "repeat"])
+def test_g38_converged_times_that_do_not_strictly_increase_are_refused(world, order):
+    """Sol review, G-38: the log's converged times must strictly increase. The stand-in swaps its first two (or repeats
+    the first) and leaves the last at the planned end, so only the order tells."""
+    s = fresh(world, "g38o")
+    proc, _, journal = go(world, s, "root", moving_root(), f"g38_{order}", converged_order=order)
+    refused(proc, "solver_failed", "model.log")
+    assert len(ts.calls(journal)) == 1 and ts.names(s) == []
+
+
+def test_g38_a_non_empty_file_that_is_not_a_febio_dump_is_refused_before_publishing(world):
+    """Sol review, G-38 (3.2 "续算缓存"): any non-empty file was sealed as the restart archive. The run leaves 64
+    pseudo-random bytes as its archive; the advance refuses, publishes nothing and leaves the pointer alone."""
+    s = fresh(world, "g38d")
+    before = ts.pointer(s)
+    proc, _, journal = go(world, s, "root", moving_root(), "g38d", archive_bytes="random64")
+    refused(proc, "solver_failed")
+    assert len(ts.calls(journal)) == 1 and ts.names(s) == [] and ts.pointer(s) == before

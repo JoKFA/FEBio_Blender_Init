@@ -64,6 +64,15 @@ convergence time tells (2.9 `solver_failed`: "最后收敛时刻未达计划末�
 node_data file carries the given text instead of the 9-digit rendering, everything else unchanged (the printed-time
 rule is judged on the token itself).
 
+Added for the last review round (G-33, G-38), each a spec key and each changing one thing of an otherwise good run:
+- `error_box` (a list of lines, with `defect: error_termination`): FEBio's boxed ERROR message (the lines between the
+  ` *  ERROR  *` header and the closing row of stars) before the termination banner, as real FEBio prints a failure;
+- `last_converged_token` (text): the log's LAST `converged at time` line carries this text instead of the 6-digit
+  rendering (the planned end judged at the log's print precision, G-33);
+- `converged_order` (`"swap"` or `"repeat"`): the log's first two converged times swap places, or the second repeats the
+  first (the last one, the planned end, is untouched: only strictly increasing times tell, G-38);
+- `archive_bytes` (`"random64"`): the archive file the run leaves behind is 64 pseudo-random bytes, not an archive (G-38).
+
 Defects: too_few, wrong_time, truncated_row, no_final_dump, dump_before_last, error_termination, abnormal_exit,
 short_log (the raw-record gate of 2.9 and the log reading must catch each).
 """
@@ -72,6 +81,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import shutil
 import stat
 import sys
@@ -468,6 +478,15 @@ def main(argv: list[str]) -> int:
         write_archive(Path(dump_name), state)
     if restart and dump_level == 2 and defect == "no_final_dump":
         write_archive(Path(dump_name), {**state, "time": t0})  # only the start write happened
+    if spec.get("archive_bytes") == "random64" and dump_level is not None:
+        Path(dump_name).write_bytes(random.Random(38).randbytes(64))
+
+    converged = [i for i, line in enumerate(lines) if line.startswith("------- converged at time")]
+    if spec.get("last_converged_token") is not None and converged:
+        lines[converged[-1]] = f"------- converged at time : {spec['last_converged_token']}"
+    if spec.get("converged_order") and len(converged) >= 3:
+        a, b = converged[:2]
+        lines[a], lines[b] = (lines[b], lines[a]) if spec["converged_order"] == "swap" else (lines[a], lines[a])
 
     if defect == "too_few" and records:
         records.pop()
@@ -527,6 +546,9 @@ def main(argv: list[str]) -> int:
     if defect == "short_log":
         lines = lines[: len(lines) // 2]
     elif defect == "error_termination":
+        if spec.get("error_box"):
+            rule = " " + "*" * 75
+            lines += [rule, " *" + "ERROR".center(73) + "*", *(f" *  {text}".ljust(75) + "*" for text in spec["error_box"]), rule]
         lines.append(" E R R O R   T E R M I N A T I O N")
     else:
         lines += ["", " N O R M A L   T E R M I N A T I O N", ""]
