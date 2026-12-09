@@ -101,6 +101,8 @@ def inspect(target: Path) -> ResultsRead:
     root = target.resolve()
     if os.path.lexists(root / RESULTS_NAME):
         return read_results_file(root)
+    if root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name):
+        raise RevisionError("missing", "Published session state requires results.json", RESULTS_NAME)
     if os.path.lexists(root / REQUIRED_NAME):
         check_required_marker(root)
         raise RevisionError("missing", "The run requires results.json, which has not been published (absent)",
@@ -141,6 +143,13 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
     marked = os.path.lexists(root / REQUIRED_NAME)
     if marked:
         check_required_marker(root)
+    if root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name) and kind != "session_state":
+        raise RevisionError("invalid", "Expected a session state manifest", f"{name}#/subject/kind")
+    if kind == "session_state":
+        from asrp_core.session_results import verify_live
+
+        verify_live(root, value)
+        return read
     if kind == "candidate_cold_start":
         from asrp_core import results_candidate
 

@@ -1,0 +1,103 @@
+"""Validate original FEBio text before making any array indexed by frame or node."""
+
+import math
+import re
+
+import numpy as np
+
+from asrp_core import checks, febio
+from asrp_core.revision_store import RevisionError
+
+
+def solve_log(path, code, end_frame, fps, archive):
+    converged, final_dump, normal, failed = [], False, False, False
+    if path.is_file():
+        with path.open(encoding="ascii", errors="replace") as source:
+            for line in source:
+                match = re.match(r"^-+ converged at time\s*:\s*([^\s]+)", line)
+                if match:
+                    try:
+                        converged.append(float(match[1]))
+                    except ValueError:
+                        failed = True
+                    final_dump = False
+                if f"Restart point created. Archive name is {archive}." in line and converged:
+                    final_dump = True
+                normal |= febio.NORMAL_TERMINATION in line
+                failed |= febio.ERROR_TERMINATION in line or "No contact pairs found" in line
+    planned = end_frame / fps
+    if code or failed or not normal or not converged:
+        raise RevisionError("solver_failed", "FEBio did not finish normally or reported a solver error",
+                            path.name, actual=code)
+    if converged[-1] != float(format(planned, ".6g")) or not final_dump:
+        raise RevisionError("solver_failed", "Expected final convergence at the planned time followed by a final dump",
+                            path.name, planned, converged[-1])
+    return converged
+
+
+def _channel(path, frames, fps, ids, components, *, keep=False):
+    name = path.stem
+    expected_ids = set(ids)
+    count = len(ids)
+    values = np.empty((len(frames), count, components)) if keep else None
+    steps, tokens = [], []
+    previous = (frames.start - 1) / fps
+
+    def reject(i, field, message):
+        # The public execution-gate pointer is rooted in the position record timeline (G-11).
+        raise RevisionError("invalid", f"{name}: {message}", f"positions.txt#/records/{i}/{field}")
+
+    i = 0
+    try:
+        with path.open(encoding="ascii") as source:
+            for i, frame in enumerate(frames):
+                step = checks.STEP.fullmatch(source.readline().strip())
+                if step is None or int(step[1]) <= (steps[-1] if steps else 0):
+                    reject(i, "rows", "Incomplete record or invalid step header")
+                steps.append(int(step[1]))
+                time = checks.TIME.fullmatch(source.readline().strip())
+                expected = frame / fps
+                actual = float(time[1]) if time else math.nan
+                # %g suppresses trailing zeroes. '0.3' is valid for 9/30, but cannot also denote 10/30.
+                if not math.isfinite(actual) or actual <= previous or (
+                    format(expected, ".9g") == format((frame - 1) / fps, ".9g")
+                    or abs(actual - expected) > min(0.001 / fps, 1e-5 * max(1, abs(expected)))
+                ):
+                    reject(i, "time", f"Expected a distinct absolute frame time {expected:g}")
+                previous = actual
+                tokens.append(time[1])
+                if not re.fullmatch(r"\*Data\s*=\s*" + re.escape(name), source.readline().strip()):
+                    reject(i, "rows", "Missing data header")
+                seen = {}
+                for _ in range(count):
+                    row = source.readline().strip().split(",")
+                    if len(row) != 1 + components or not row[0].strip().isdigit():
+                        reject(i, "rows", "Incomplete observation row")
+                    identity = int(row[0])
+                    numbers = tuple(map(float, row[1:]))
+                    if identity <= 0 or identity in seen or not all(map(math.isfinite, numbers)):
+                        reject(i, "rows", "Duplicate/invalid ID or non-finite observation")
+                    seen[identity] = numbers
+                if seen.keys() != expected_ids:
+                    reject(i, "rows", "Observation IDs differ from the output plan")
+                if keep:
+                    values[i] = [seen[key] for key in ids]
+            if any(line.strip() for line in source):
+                reject(len(frames), "rows", "Extra record or trailing data")
+    except (FileNotFoundError, UnicodeError, ValueError, OverflowError) as exc:
+        reject(i, "rows", f"Unreadable record ({exc})")
+    return values, dict(ids=ids, record_steps=steps, raw_times=tokens)
+
+
+def observations(folder, plan, first, last, fps):
+    frames = range(first + 1, last + 1)
+    positions, pos = _channel(folder / "positions.txt", frames, fps, plan["positions"], 3, keep=True)
+    facts = {"positions": pos}
+    if plan["kind"] == "comparison":
+        _, velocity = _channel(folder / "velocities.txt", frames, fps, plan["velocities"], 3)
+        _, stress = _channel(folder / "stresses.txt", frames, fps, plan["stresses"], 6)
+        facts.update(velocity=velocity, stress=stress)
+        for name, channel in facts.items():
+            if channel["raw_times"] != pos["raw_times"] or channel["record_steps"] != pos["record_steps"]:
+                raise RevisionError("invalid", f"{name} and position timelines differ", "positions.txt#/records/0/time")
+    return positions, facts

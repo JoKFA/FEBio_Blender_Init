@@ -144,7 +144,7 @@ def _start(build_dir, motion_path, store_root, runs, proposed_name, exe, args):
     node_ids = snapshot.record["numbering"]["display_node_ids"]
     try:
         feb_text, tracks, samples = writer.write_cold_start(
-            snapshot.record, settings["values"], segment, snapshot.meshes, [g.levels for g in snapshot.groups],
+            snapshot.record, settings["values"], segment, snapshot.meshes, snapshot.stiffness_by_edge,
             snapshot.anchor_positions_febio, motion, node_ids=node_ids, start_time=start_time)
     except (ValueError, OverflowError, FloatingPointError) as exc:
         raise RevisionError("invalid", str(exc), str(motion_path) + "#/drivers") from exc

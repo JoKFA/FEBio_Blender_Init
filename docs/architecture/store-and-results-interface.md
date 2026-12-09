@@ -342,7 +342,7 @@ asrp session create REVISION --store STORE --profile PROFILE --out SESSION [--ex
 - `digest_mismatch`：场景版本或被引用的 blob 摘要不符。
 - `conflict`：`--out` 已存在。并发创建同一目录只有一个成功，其余报 `conflict`。
 - `unsupported`：建造配置选中的几何、拓扑或材料不受当前建造支持。
-- `invalid`：`REVISION` 不是 64 位小写十六进制、`--threads` 不是正整数、`--out` 在库内或路径含非 ASCII、`--profile` 字段非法、`--settings` 和版本的 `session_defaults` 都没有 `substeps_per_frame`（位置 `--settings`），`--settings` 文件写了 `motion_between_frames` （位置 `<文件>#/motion_between_frames`）或按 2.4 非法，版本的 `solver` 下仍带这三项（位置 `scene.json#/solver/<键>`），或其他必填声明、绑定非法，或清单仍含旧键 `display_binding`。
+- `invalid`：`REVISION` 不是 64 位小写十六进制、`--threads` 不是正整数、`--out` 在库内、路径含非 ASCII 或太长（会话里最深的文件路径会超过 Windows 的 259 个字符；`--out` 本身的全路径须不超过 100 个字符）、`--profile` 字段非法、`--settings` 和版本的 `session_defaults` 都没有 `substeps_per_frame`（位置 `--settings`），`--settings` 文件写了 `motion_between_frames` （位置 `<文件>#/motion_between_frames`）或按 2.4 非法，版本的 `solver` 下仍带这三项（位置 `scene.json#/solver/<键>`），或其他必填声明、绑定非法，或清单仍含旧键 `display_binding`。
 - `io`：读写或安装会话目录发生文件系统错误。
 
 #### `asrp session advance`
@@ -400,7 +400,7 @@ asrp session advance SESSION --parent {root|STATE} --segment FILE [--timeout SEC
 | `environment_mismatch` | `1` | 本机 FEBio 程序名或 SHA-256、实际线程数、线程环境变量与创建会话时锁定的不符（`session.json#/solver_settings/environment/<key>`） |
 | `recompute_required` | `1` | 需要续算缓存而存档或 plot 文件缺失（`state.json#/cache/archive` 或 `state.json#/cache/plot`）；需从仍有缓存的祖先或根重新计算 |
 | `solver_failed` | `1` | 求解超时（`--timeout`）；FEBio 无法载入父档；异常退出、日志出现错误终止或 `No contact pairs found`；最后收敛时刻未达计划末时；或最后收敛步之后缺少最终写档记录（`model.log`） |
-| `invalid` | `1` | `--parent`、`--timeout` 非法；会话或父状态身份结构矛盾；段输入未过校验（见 3.1 的表，接头不符填 `actual` 和 `expected`）；启动前读回的求解输入与计划不符（`model.feb`，消息指出元素）；原始记录未过硬门（数量、时间不严格递增、文本时间精度不足以区分相邻帧、时刻不等于计划的绝对帧时间、末时不对、节点 ID 缺重错、行截断或有多余尾行、非有限值，位置 `positions.txt#/records/<i>/time` 或 `positions.txt#/records/<i>/rows`）；物理必做检查失败（硬粘连 `b` 或有效弹簧锚 `b2` 误差 `>= 0.001 mm`，`gravity` 根段的重力检查 `c` 失败，四面体倒置、零体积或非有限 `d`，位置 `checks.json#/objects/<object_id>/checks/<b,b2,c,d>`）；受驱的绑定表面无流、空流或控制未生效（`checks.json#/surfaces/<surface_id>/layers/final`） |
+| `invalid` | `1` | `--parent`、`--timeout` 非法；会话或父状态身份结构矛盾；段输入未过校验（见 3.1 的表，接头不符填 `actual` 和 `expected`）；启动前读回的求解输入与计划不符（`model.feb`，消息指出元素）；原始记录未过硬门（数量、时间不严格递增、文本时间精度不足以区分相邻帧、时刻不等于计划的绝对帧时间、末时不对、节点 ID 缺重错、行截断或有多余尾行、非有限值，位置 `<文件>#/records/<i>/time` 或 `<文件>#/records/<i>/rows`（`<文件>` 是出错的那份文本：`positions.txt`，对照谱系还有 `velocities.txt`、`stresses.txt`））；物理必做检查失败（硬粘连 `b` 或有效弹簧锚 `b2` 误差 `>= 0.001 mm`，`gravity` 根段的重力检查 `c` 失败，四面体倒置、零体积或非有限 `d`，位置 `checks.json#/objects/<object_id>/checks/<b,b2,c,d>`）；受驱的绑定表面无流、空流或控制未生效（`checks.json#/surfaces/<surface_id>/layers/final`） |
 | `io` | `1` | 文件系统错误（指向出错路径）。状态目录已发布而更新 `current.json` 失败时，`at` 为 `current.json`，`actual` 为已发布的 `state_id`；重发同一请求即复用该状态并推进指针 |
 
 #### `asrp session clear-archive`
@@ -678,7 +678,7 @@ v2 清单仍发布到 `scenes/R/scene.json`。物体、表面、材料、粘连�
   - `input.json`、`output_plan.json`：规范 JSON，分别是下面 `input_sha256`、`output_plan_sha256` 的原文。
   - `results.json`（`asrp-results/1`）、`checks.json`（逐对象 `b/b2/c/d` 与逐表面显示检查的报告，含 `applicable`、`passed`、`threshold`、`measurement`、`reason` 与警告明细）、`attempt.json`（含 `febio_args`）。
   - `segment.json`：首次被接受的原始段文件；`samples.json`（`asrp-segment-samples/1`）：封存的实际驱动样本，平动为 FEBio 长度（记 `febio_length`，除以 `physics_length_scale` 得几何 `mm`），转动为 `rad`，landmark 为几何 `mm`。
-  - 求解输入 `model.feb`、日志 `model.log`、原始位置文本 `positions.txt`、结果数组目录 `streams/`。对照谱系的状态另有 `velocities.txt` 和 `stresses.txt`：根段输入用这三个名字请求输出，续算段继承。“全部节点”是根段输入 `Mesh/Nodes` 的全部编号（含刚体桩和弹簧端点），“全部单元”是 FEBio 编号的全部单元（`Mesh/Elements` 按文件顺序在前，弹簧单元接着编号）；应力每行六个分量，单位 MPa，第 `0` 帧不写。
+  - 求解输入 `model.feb`、日志 `model.log`、原始位置文本 `positions.txt`、结果数组目录 `streams/`。对照谱系的状态另有 `velocities.txt` 和 `stresses.txt`：根段输入用这三个名字请求输出，续算段继承。“全部节点”是根段输入 `Mesh/Nodes` 的全部编号（含刚体桩和弹簧端点），“全部单元”是全部可变形单元和弹簧单元（编号按 FEBio：`Mesh/Elements` 按文件顺序在前，弹簧单元接着编号），不含刚体桩单元：桩单元属于刚体，应力恒为零，而 FEBio 4.13 续算时请求它们的单元数据会崩溃（实测：只请求桩单元的续算段在第一个输出点访问冲突，去掉桩单元后正常）；应力每行六个分量，单位 MPa，第 `0` 帧不写。
   - `cache/`：续算缓存，存档 `state.dmp` 与配对的 plot 文件 `state.xplt`，成对生效，可清理。
 - `work/`：活动或失败尝试的私有目录和进度文件 `work/active.json`。失败的尝试不进入 `states/`，也不会被当作已发布状态读取。
 

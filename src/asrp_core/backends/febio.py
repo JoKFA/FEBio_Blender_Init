@@ -237,7 +237,7 @@ def node_output(node_ids, node_count):
   </Output>"""
 
 
-def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
+def rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
     rigid, curves = [], []
     for body in bodies:
         if not body["solver"]:
@@ -289,7 +289,7 @@ def write_cold_start(record, settings, segment, meshes, spring_levels, anchor_po
     smooth = segment["interpolation"] == "smooth"
     tracks = _body_motion(record, motion)
     body_rows = {row["object_id"]: row for row in numbering["body_rows"]}
-    rigid, curves = _rigid_motion(bodies, body_rows, tracks, k, times,
+    rigid, curves = rigid_motion(bodies, body_rows, tracks, k, times,
                                   substeps * segment["smooth_samples_per_substep"] if smooth else 0)
     gravity_id, must_points_id = numbering["gravity_controller"], numbering["must_points_controller"]
     load_lines = [
@@ -305,6 +305,30 @@ def write_cold_start(record, settings, segment, meshes, spring_levels, anchor_po
         if oid in curve_groups:
             tracks[oid] = _written_transform(curve_groups[oid], body, k, motion.frames)
 
+    control = segment_control((motion.frames - 1) * substeps, dt, settings, must_points_id, "PLOT_MUST_POINTS")
+    text = root_model(record, meshes, spring_levels, anchor_positions, rigid, load_lines, control,
+                      node_output(node_ids, numbering["node_count"]))
+    return text, tracks, dict(format="asrp-cold-start-samples/1", build_id=record["build_id"],
+                              fps=fps, frames=motion.frames, physics_length_scale=k,
+                              substeps_per_frame=substeps, curves=curves)
+
+
+def segment_control(steps, dt, settings, must_points_id, plot):
+    return dynamic_control(
+        steps, dt, plot=plot, output="OUTPUT_MUST_POINTS",
+        retries=settings["max_retries"], opt_iter=settings["opt_iter"], dtmin=dt * settings["dtmin_fraction"],
+        dtmax_controller=must_points_id, analysis=settings["analysis"].upper(),
+        solver_settings=(f'<qn_method type="{_x(settings["qn_method"])}"/>',
+                         f"<rhoi>{_num(settings['numerical_damping_rhoi'])}</rhoi>"))
+
+
+
+def root_model(record, meshes, stiffness_by_edge, anchor_positions, rigid, load_lines, control, output):
+    """Assemble the static model in build order. Each stiffness belongs to one edge and discrete material ID."""
+    k = record["physics_length_scale"]
+    numbering, values, bodies = record["numbering"], record["physical"]["values"], record["bodies"]
+    body_rows = {row["object_id"]: row for row in numbering["body_rows"]}
+    gravity_id = numbering["gravity_controller"]
     node_lines, materials, elements, domains = [], [], [], []
     material_by_object = {row["object_id"]: row for row in record["materials"]}
     for row in numbering["tissues"]:
@@ -334,19 +358,17 @@ def write_cold_start(record, settings, segment, meshes, spring_levels, anchor_po
                         f'      <elem id="{row["element"]}">{",".join(map(str, stub))}</elem>\n    </Elements>')
         domains.append(f'    <SolidDomain name="{domain}" mat="{domain}"/>')
         # Canonical JSON sorts the node-set keys. FEBio receives the original hard-then-anchor order.
-        for label in ("hard", "anchors"):
-            key = f"{label}_{body['name']}"
-            if key in row["nodesets"]:
-                name = _x(key)
-                ids = ",".join(map(str, row["nodesets"][key]))
-                nodesets.append(f'    <NodeSet name="{name}">{ids}</NodeSet>')
-                ties.append(f'    <bc name="{name}" type="rigid" node_set="{name}">\n'
-                            f'      <rb>{domain}</rb>\n    </bc>')
+        for key in sorted(row["nodesets"], key=lambda name: row["nodesets"][name] == row["anchors"]):
+            name = _x(key)
+            ids = ",".join(map(str, row["nodesets"][key]))
+            nodesets.append(f'    <NodeSet name="{name}">{ids}</NodeSet>')
+            ties.append(f'    <bc name="{name}" type="rigid" node_set="{name}">\n'
+                        f'      <rb>{domain}</rb>\n    </bc>')
     node_lines.extend(f'      <node id="{node}">{_vec(point)}</node>' for node, point in anchor_positions.items())
 
     sets, discrete = [], []
-    for edge, stiffnesses in zip(numbering["edges"], spring_levels, strict=True):
-        for level, stiffness in zip(edge["levels"], stiffnesses, strict=True):
+    for attachment in record["attachments"]:
+        for level, stiffness in stiffness_by_edge[attachment["id"]].values():
             name, dmat = _x(level["name"]), level["id"]
             pairs = "\n".join(f"      <delem>{a},{b}</delem>" for a, b, _ in level["pairs"])
             sets.append(f'    <DiscreteSet name="{name}">\n{pairs}\n    </DiscreteSet>')
@@ -354,18 +376,12 @@ def write_cold_start(record, settings, segment, meshes, spring_levels, anchor_po
                             f"      <E>{_num(stiffness)}</E>\n    </discrete_material>")
             discrete.append(f'    <discrete dmat="{dmat}" discrete_set="{name}"/>')
 
-    control = dynamic_control(
-        (motion.frames - 1) * substeps, dt, plot="PLOT_MUST_POINTS", output="OUTPUT_MUST_POINTS",
-        retries=settings["max_retries"], opt_iter=settings["opt_iter"], dtmin=dt * settings["dtmin_fraction"],
-        dtmax_controller=must_points_id, analysis=settings["analysis"].upper(),
-        solver_settings=(f'<qn_method type="{_x(settings["qn_method"])}"/>',
-                         f"<rhoi>{_num(settings['numerical_damping_rhoi'])}</rhoi>"))
     gravity = [f'<{axis} lc="{gravity_id}">{_num(FEBIO_GRAVITY_SIGN * g)}</{axis}>'
                for axis, g in zip("xyz", values["gravity_mm_per_s2"])]
     loads = [body_load("const", gravity, name="gravity")]
     if values["damping"]:
         loads.append(body_load("mass damping", [f"<C>{_num(values['damping'])}</C>"], name="damping"))
-    text = f"""<?xml version="1.0" encoding="ISO-8859-1"?>
+    return f"""<?xml version="1.0" encoding="ISO-8859-1"?>
 <!-- written by asrp_core.generate (T-06a): coordinates are geometric mm x k = {_num(k)} (ADR-36) -->
 <febio_spec version="4.0">
   <Module type="solid"/>
@@ -397,12 +413,10 @@ def write_cold_start(record, settings, segment, meshes, spring_levels, anchor_po
   <LoadData>
 {chr(10).join(load_lines)}
   </LoadData>
-{node_output(node_ids, numbering["node_count"])}
+{output}
 </febio_spec>
 """
-    return text, tracks, dict(format="asrp-cold-start-samples/1", build_id=record["build_id"],
-                              fps=fps, frames=motion.frames, physics_length_scale=k,
-                              substeps_per_frame=substeps, curves=curves)
+
 
 
 def write_official_dy01(path: Path) -> None:

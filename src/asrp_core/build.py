@@ -333,6 +333,8 @@ class Snapshot:
     hard: dict[tuple[str, int], str]
     anchor_positions_febio: dict[int, np.ndarray]
     skins: dict[str, dict[str, skinning.Skin]]
+    attachments_by_id: dict
+    stiffness_by_edge: dict
 
 
 def load(root, *, sealed=None):
@@ -529,7 +531,11 @@ def _decode(record, payloads, refs):
                    AT + "/attachments")
     anchors = build_numbering.read(record["numbering"], meshes, mesh_records, bodies, attachment_rows, groups,
                                    surface_objects, profile["effective"]["start_id"], k)
-    return Snapshot(record, payloads, meshes, embeddings, rests, groups, hard, anchors, skins)
+    attachments_by_id = {row["id"]: row for row in attachment_rows}
+    stiffness_by_edge = {row["id"]: {level["id"]: (level, stiffness) for level, stiffness in
+                         zip(row["discrete"], row["group"]["levels"], strict=True)} for row in attachment_rows}
+    return Snapshot(record, payloads, meshes, embeddings, rests, groups, hard, anchors, skins,
+                    attachments_by_id, stiffness_by_edge)
 
 
 def create(root, revision, profile_argument, out, expected_store_id=None):

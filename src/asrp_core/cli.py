@@ -485,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
     store_run = group == ["run"] and any(
         arg.split("=", 1)[0] in ("--store", "--expect-store-id", "--job", "--candidate-build") for arg in argv[1:option_end]
     )
-    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"], ["build"]) or store_run
+    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"], ["build"], ["session"]) or store_run
                     else argparse.ArgumentParser)
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
@@ -591,11 +591,15 @@ def main(argv: list[str] | None = None) -> int:
     cmp.set_defaults(func=cmd_compare)
 
     # a scene or results call loads only its own group; every other call (and --help) lists both
-    if group != ["results"]:
+    if group in ([], ["session"], ["-h"], ["--help"]):
+        from asrp_core.sessions import add_commands
+
+        add_commands(sub)
+    if group not in (["session"], ["results"]):
         from asrp_core.scene_cli import add_scene_commands
 
         add_scene_commands(sub)
-    if group != ["scene"]:
+    if group not in (["session"], ["scene"]):
         from asrp_core.results_cli import add_results_commands
 
         add_results_commands(sub)
