@@ -116,6 +116,14 @@ class Model:
                              float(bc.find("value").text), int(bc.find("value").get("lc"))))
         self.step_size = float(self.root.findtext("Control/step_size"))
         self.steps = int(self.root.findtext("Control/time_steps"))
+        # FEBio writes the node data only at the must points (OUTPUT_MUST_POINTS): the `must_points` controller has one
+        # point per frame, so with S substeps per frame every S-th step is a record. One substep: every step, as before.
+        self.record_every = 1
+        for ctl in self.root.iter("load_controller"):
+            if ctl.get("name") == "must_points":
+                times = [_floats(p.text)[0] for p in ctl.iter("pt")]
+                if len(times) >= 2:
+                    self.record_every = max(1, round((times[1] - times[0]) / self.step_size))
 
     def translation(self, body: str, t: float) -> list[float]:
         out = [0.0, 0.0, 0.0]
@@ -158,9 +166,12 @@ def main(argv: list[str]) -> int:
         Path(spec["ran_marker"]).write_text("ran", encoding="utf-8")
     model = Model(feb)
     frames = model.steps
+    per = model.record_every
     records = []
     ids = list(model.node_ids)
     for i in range(1, frames + 1):
+        if i % per:
+            continue
         t = i * model.step_size
         move = model.moves(t)
         rows = []
@@ -172,7 +183,7 @@ def main(argv: list[str]) -> int:
             rows.append([n, *p])
         records.append([i, t, rows])
     if defect == "extra_record":
-        records.append([frames + 1, (frames + 1) * model.step_size, records[-1][2]])
+        records.append([frames + per, (frames + per) * model.step_size, records[-1][2]])
     if defect == "missing_record":
         records.pop(len(records) // 2)
     if defect == "bad_time":
@@ -197,7 +208,7 @@ def main(argv: list[str]) -> int:
             text += f"{int(r[0])},{g12(r[1])},{g12(r[2])},{g12(r[3])}\r\n"
     data = text.encode("ascii")
     if defect == "truncate":
-        data = data[: -len(data) // (2 * frames) - 3]  # the last record loses part of a row
+        data = data[: -len(data) // (2 * len(records)) - 3]  # the last record loses part of a row
     (feb.parent / "positions.txt").write_bytes(data)
     (feb.parent / opts.get("-p", "model.xplt")).write_bytes(b"FEBio-standin-xplt\x00" * 4)
     out = [" version 4.13.0 (synthetic stand-in, tests/t46_standin.py)\n"]

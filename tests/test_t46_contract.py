@@ -55,7 +55,8 @@ def fresh_build(world, name: str) -> Path:
 
 def run(world, build: Path, spec: dict | None, name: str, *more, motion: Path | None = None):
     env = t.standin(world["tmp"] / name, spec) if spec is not None else world["env"]
-    return t.candidate_run(build, motion or world["motion"], world["tmp"] / f"runs_{name}", env, *more, name=name)
+    return t.candidate_run(build, motion or world["motion"], world["tmp"] / f"runs_{name}", env, *more,
+                           store=world["store"], name=name)
 
 
 def runs_made(world, name: str) -> list[Path]:
@@ -214,9 +215,11 @@ def test_the_candidate_run_prints_the_documented_lines_and_makes_one_run_folder(
     assert len(runs_made(world, "ok")) == 1
 
 
-@pytest.mark.parametrize("option, value", [("--feb", "x.feb"), ("--store", "s"), ("--expect-store-id", "u"), ("--job", "j")])
+@pytest.mark.parametrize("option, value", [("--feb", "x.feb"), ("--job", "j")])
 def test_the_candidate_run_names_a_conflicting_option(world, option, value):
-    proc = c.cli("run", world["build"], world["motion"], "--candidate-build", option, value,
+    # --store is required with --candidate-build and --expect-store-id is allowed (interface page 2.4); the options
+    # that still exclude the mode are --feb and --job. The store is given, so the refusal is the conflict alone.
+    proc = c.cli("run", world["build"], world["motion"], "--candidate-build", "--store", world["store"], option, value,
                  "--runs-dir", world["tmp"] / "runs_conf")
     assert proc.returncode in (1, 2) and proc.stdout == ""
     err = json.loads(proc.stderr)
@@ -289,8 +292,8 @@ def test_a_motion_with_an_unknown_driver_a_bad_format_or_a_bad_first_frame_is_re
 
 def test_a_runs_dir_inside_the_build_is_refused_and_the_build_stays_clean(world):
     before = sorted(p.name for p in world["build"].rglob("*"))
-    proc = c.cli("run", world["build"], world["motion"], "--candidate-build", "--runs-dir", world["build"] / "runs",
-                 extra_env=world["env"])
+    proc = c.cli("run", world["build"], world["motion"], "--candidate-build", "--store", world["store"], "--runs-dir",
+                 world["build"] / "runs", extra_env=world["env"])
     err = c.error(proc)
     assert err["code"] == "invalid" and err["at"] == "--runs-dir"
     assert sorted(p.name for p in world["build"].rglob("*")) == before
@@ -639,7 +642,8 @@ def test_any_other_extra_file_in_the_build_folder_still_refuses_and_names_only_t
 
 def test_an_unexpected_exception_after_the_run_folder_exists_still_ends_with_the_no_results_line(world, tmp_path):
     env = t.raising_env(tmp_path / "raiser", world["env"], "KeyError", "boom-t46")
-    proc = t.candidate_run(world["build"], world["motion"], world["tmp"] / "runs_boom", env, name="boom")
+    proc = t.candidate_run(world["build"], world["motion"], world["tmp"] / "runs_boom", env, store=world["store"],
+                           name="boom")
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert proc.stdout.splitlines()[-1] == "run FAILED: no results written", proc.stdout
     last = proc.stderr.strip().splitlines()[-1]
@@ -743,7 +747,8 @@ def test_a_mass_damping_edit_reaches_the_tissue_in_model_feb(world, published, t
                      patch(world, [{"op": "set_mass_damping", "value": damping}], "p_damp.json")))
     built = t.build(out["revision"], store, tmp_path / "build")
     assert built["build_id"] != world["built"]["build_id"]
-    proc = t.candidate_run(tmp_path / "build", world["motion"], tmp_path / "runs", world["env"], name="damp")
+    proc = t.candidate_run(tmp_path / "build", world["motion"], tmp_path / "runs", world["env"], store=store,
+                           name="damp")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     text = (t.run_folder(proc) / "model.feb").read_text(encoding="iso-8859-1")
     found = re.findall(r'<body_load name="damping" type="mass damping">\s*<C>([^<]+)</C>', text)
@@ -858,7 +863,8 @@ def test_adr63_rename_changes_the_display_name_only_and_the_channel_keyed_motion
     assert err["code"] == "invalid" and err["at"].startswith("patch.ops[0]"), err
     assert c.snapshot(renamed["store"]) == before
     # the motion keyed by the channel (the unchanged fixture motion) runs, and the model is the v1 generator's
-    proc = t.candidate_run(renamed["build"], world["motion"], renamed["tmp"] / "runs_channel", world["env"], name="channel")
+    proc = t.candidate_run(renamed["build"], world["motion"], renamed["tmp"] / "runs_channel", world["env"],
+                           store=renamed["store"], name="channel")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     mine = (t.run_folder(proc) / "model.feb").read_text(encoding="iso-8859-1")
     assert t.first_difference(mine, reference_feb(world)) is None
@@ -872,7 +878,8 @@ def test_adr63_after_a_rename_a_motion_keyed_by_the_new_display_name_is_refused_
     motion = rekeyed_motion(world, tmp_path / "m_display.json", "plate_drive", "plate_renamed")
     marker = tmp_path / "solver_ran.txt"
     env = t.standin(tmp_path, {"ran_marker": str(marker)})
-    err = c.error(t.candidate_run(renamed["build"], motion, tmp_path / "runs", env, name="display"))
+    err = c.error(t.candidate_run(renamed["build"], motion, tmp_path / "runs", env, store=renamed["store"],
+                                  name="display"))
     assert err["code"] == "invalid" and "plate_renamed" in err["at"], err
     assert not marker.exists(), "the solver was started for a motion whose driver key is a display name"
     assert not (tmp_path / "runs").exists() or not any((tmp_path / "runs").iterdir())
@@ -895,13 +902,15 @@ def test_adr63_build_and_candidate_run_match_motion_drivers_by_channel_not_by_th
         ("head", "head"), ("plate_drive", "plate_channel")], view["drivers"]
     t.build(rev, store, tmp_path / "build")
     motion = rekeyed_motion(world, tmp_path / "m_channel.json", "plate_drive", "plate_channel")
-    proc = t.candidate_run(tmp_path / "build", motion, tmp_path / "runs_channel", world["env"], name="channel")
+    proc = t.candidate_run(tmp_path / "build", motion, tmp_path / "runs_channel", world["env"], store=store,
+                           name="channel")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     mine = (t.run_folder(proc) / "model.feb").read_text(encoding="iso-8859-1")
     assert t.first_difference(mine, reference_feb(world)) is None
     marker = tmp_path / "solver_ran.txt"
     env = t.standin(tmp_path, {"ran_marker": str(marker)})
-    err = c.error(t.candidate_run(tmp_path / "build", world["motion"], tmp_path / "runs_v1", env, name="v1name"))
+    err = c.error(t.candidate_run(tmp_path / "build", world["motion"], tmp_path / "runs_v1", env, store=store,
+                                  name="v1name"))
     assert err["code"] == "invalid" and "plate_drive" in err["at"], err
     assert not marker.exists(), "the solver was started for a motion keyed by the v1 name instead of the channel"
 

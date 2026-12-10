@@ -247,6 +247,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"ERROR  {message}")
         return 2
 
+    if getattr(args, "settings", None) is not None:
+        return usage("--settings needs --candidate-build")
     if not (args.store is not None or args.expect_store_id is not None or args.job is not None):
         # the plain form refuses exactly as it did before the store form existed
         if args.scene or args.trajectory:
@@ -485,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     store_run = group == ["run"] and any(
         arg.split("=", 1)[0] in ("--store", "--expect-store-id", "--job", "--candidate-build") for arg in argv[1:option_end]
     )
-    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"], ["build"]) or store_run
+    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"], ["build"], ["session"]) or store_run
                     else argparse.ArgumentParser)
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
@@ -559,6 +561,8 @@ def main(argv: list[str] | None = None) -> int:
                         "1 gives bit-identical results, more gives results within 1e-9 mm")
     r.add_argument("--candidate-build", action="store_true", help="cold start from a sealed build and trajectory")
     r.add_argument("--keep-xplt", action="store_true", help="retain the native FEBio plot from a successful run")
+    r.add_argument("--settings", metavar="FILE", help="with --candidate-build: a session settings file (substeps, "
+                                                      "rhoi, motion between frames); it comes before the scene's defaults")
     r.set_defaults(func=cmd_run)
 
     b = sub.add_parser("build", allow_abbrev=False, help="seal a v2 scene revision as a reusable solver build")
@@ -591,11 +595,15 @@ def main(argv: list[str] | None = None) -> int:
     cmp.set_defaults(func=cmd_compare)
 
     # a scene or results call loads only its own group; every other call (and --help) lists both
-    if group != ["results"]:
+    if group in ([], ["session"], ["-h"], ["--help"]):
+        from asrp_core.sessions import add_commands
+
+        add_commands(sub)
+    if group not in (["session"], ["results"]):
         from asrp_core.scene_cli import add_scene_commands
 
         add_scene_commands(sub)
-    if group != ["scene"]:
+    if group not in (["session"], ["scene"]):
         from asrp_core.results_cli import add_results_commands
 
         add_results_commands(sub)

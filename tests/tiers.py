@@ -42,6 +42,9 @@ REAL_LIP_ATTACHMENTS = ("data/lab_export/", "data/asset_inventory.json", "src/as
                         "tools/lip_attachments.py", "tools/asset_report.py")
 LAB_MOTIONS = ("src/asrp_core/motions.py", "src/asrp_core/trajectory.py", "data/lab_export/trajectories/")
 
+T47_SLOW = (*T46, *SOLVE, "src/asrp_core/session", "src/asrp_core/results", "tests/t47_session.py",
+            "tests/t47_standin.py")
+
 HEAVY = {
     # Real solver runs.
     "tests/test_baseline.py": (*SOLVE, *ASSET, "tools/baseline.py"),         # 112 s; the sealed lips baselines C01
@@ -131,6 +134,26 @@ HEAVY = {
     "tests/test_t46_without_v1.py": (*T46, "tests/test_import_direction.py"),
     # ADR-63 point 3: the build record per object ID, one tissue under legacy-v1, the run reading it.
     "tests/test_t46_build_objects.py": T46,
+    # T-47 slice 2 on the real FEBio: a session chain against one whole input (synthetic scene), the whole-input builder
+    # itself (runs today, without the session code), and the sealed lips-ours baseline as one session root
+    # (NOT VERIFIED without the sealed baselines or FEBio).
+    "tests/test_t47_continuation_real.py": (*T46, *SOLVE, "src/asrp_core/session", "tests/t47_session.py"),
+    "tests/test_t47_harness_real.py": (*T46, *SOLVE, "tests/t47_session.py"),
+    "tests/test_t47_baseline_root.py": (*T46, *SOLVE, "src/asrp_core/session", "tools/baseline.py",
+                                        "tools/local_paths.py", "tests/t47_session.py"),
+    # T-47 slice 5: the session on the real lips (still, move, omit against one go; E-25's volume ratios as a warning).
+    # NOT VERIFIED without the sealed lips-ours baseline or FEBio.
+    "tests/test_t47_lips_real.py": (*T46, *SOLVE, "src/asrp_core/session", "tools/local_paths.py",
+                                    "tests/t47_session.py", "tests/test_t47_baseline_root.py"),
+    # T-47 slices 1 to 5 on the synthetic scene and the stand-in solver: the refusal tables, the kill, lock and cache
+    # transactions, the display bindings, the outside review's findings and the settings start the CLI or the stand-in
+    # solver many times (about 200 s in all). The chain end to end (tests/test_t47_session.py), the example agreement
+    # and the stand-in's own check stay in the everyday level.
+    "tests/test_t47_transactions.py": T47_SLOW,
+    "tests/test_t47_bindings.py": T47_SLOW,
+    "tests/test_t47_review.py": T47_SLOW,
+    "tests/test_t47_settings.py": T47_SLOW,
+    "tests/test_t47_examples.py::test_export_state_accepts_a_relative_out_folder": T47_SLOW,  # 3 s, stand-in session
 }
 
 # The release level runs these two at a time and every other file three at a time (docs/08, section 5): they start
@@ -145,6 +168,8 @@ RESOURCE_HEAVY = (
     "tests/test_t45_real.py",                # the whole-face capture
     "tests/test_tetmesh.py",                 # the saved lip mesh settling in FEBio
     "tests/test_render_prototype.py",        # Blender
+    "tests/test_t47_lips_real.py",           # a real lip session chain, its one-go input and a cold start
+    "tests/test_t47_baseline_root.py",       # the sealed lips-ours trajectory as one real session root
 )
 
 # Seconds each file took in a release run on the development machine (main c79f99a, 2026-12-08, one process).
@@ -164,6 +189,11 @@ SECONDS = {
     "tests/test_t46_build_objects.py": 6, "tests/test_skinning.py": 4, "tests/test_final_shape.py": 3,
     "tests/test_smooth_motion.py": 3, "tests/test_render_prototype.py": 3, "tests/test_lip_attachments.py": 3,
     "tests/test_febio.py": 2,
+    # T-47, measured on its branch after the last review round (2026-12-09, one process, ASRP_HEAVY=1 ASRP_SLOW=1).
+    "tests/test_t47_lips_real.py": 150, "tests/test_t47_review.py": 140, "tests/test_t47_transactions.py": 121,
+    "tests/test_t47_baseline_root.py": 64, "tests/test_t47_settings.py": 29, "tests/test_t47_bindings.py": 19,
+    "tests/test_t47_continuation_real.py": 14, "tests/test_t47_session.py": 5, "tests/test_t47_harness_real.py": 4,
+    "tests/test_t47_examples.py": 3,
 }
 
 # Bound to the prototype panel, which will be redesigned after the foundation is built. Kept, runnable by name and

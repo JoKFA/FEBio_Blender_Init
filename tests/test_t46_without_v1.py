@@ -171,7 +171,7 @@ def world(tmp_path_factory):
     rev = t.migrate(tmp / "v1", store)["revision"]
     env = t.standin(tmp)
     build_proc = c.cli("build", rev, "--store", store, "--profile", "legacy-v1", "--out", tmp / "ref_build")
-    proc = t.candidate_run(tmp / "ref_build", motion, tmp / "ref_runs", env, name="m")
+    proc = t.candidate_run(tmp / "ref_build", motion, tmp / "ref_runs", env, store=store, name="m")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     run = t.run_folder(proc)
     inspect = c.cli("results", "inspect", run)
@@ -265,7 +265,7 @@ def blocked_run(world):
     the build test asserts), so this step shows its own failure even while the blocked build still fails."""
     build = shutil.copytree(world["ref"]["build"], world["tmp"] / "blocked_run_build")
     env, reports = blocker_env(world["tmp"], "run", world["env"])
-    proc = t.candidate_run(build, world["motion"], world["tmp"] / "blocked_runs", env, name="m")
+    proc = t.candidate_run(build, world["motion"], world["tmp"] / "blocked_runs", env, store=world["store"], name="m")
     return {"proc": proc, "reports": reports, "build": build}
 
 

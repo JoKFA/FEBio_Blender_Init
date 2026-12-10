@@ -146,7 +146,7 @@ def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256
     root = (src.parent if src.is_file() else src).resolve()
     surface, stream = _select(manifest, object_id, surface_id, layer)
     fps, frames, seconds = _timeline(manifest)
-    vertices, faces = _rest(root, surface)
+    vertices, faces = _rest(results.rest_root(root, surface), surface)
     cache = _pc2(root, stream, len(vertices), len(frames))
     receipt = {
         "format": RECEIPT_FORMAT, "results_sha256": read.sha256, "subject_kind": manifest["subject"]["kind"],

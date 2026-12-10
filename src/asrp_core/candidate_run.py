@@ -20,6 +20,7 @@ from asrp_core import (
     results_candidate,
     run,
     skinning,
+    solver_settings,
 )
 from asrp_core import revision_store as store
 from asrp_core.backends import febio as writer
@@ -106,14 +107,45 @@ def _run_solver(folder, fps, frames, exe, timeout, threads, *, start_time):
                 exit_code=proc.returncode, normal_termination=True)
 
 
-def _start(build_dir, motion_path, runs, proposed_name, exe, args):
+def _scene_manifest(record, store_root, expected_store_id):
+    """The manifest of the scene revision the build names, read (only read) from the store it was built from."""
+    try:
+        identity = store.open_store(store_root, expected_store_id)
+    except RevisionError as exc:
+        if exc.details["code"] == "store_mismatch":
+            exc.details["at"] = "store.json#/store_id"
+        raise
+    scene = record["scene"]
+    if identity != scene["store_id"]:
+        raise RevisionError("store_mismatch", "The store is not the one the build was made from",
+                            "store.json#/store_id", scene["store_id"], identity)
+    return store.read_manifest(store_root, scene["revision"])
+
+
+def _start(build_dir, motion_path, store_root, runs, proposed_name, exe, args):
     snapshot = build.load(build_dir)
+    manifest = _scene_manifest(snapshot.record, store_root, args.expect_store_id)
+    given, declared = None, {}
+    if args.settings is not None:
+        given, declared = solver_settings.read_file(Path(args.settings).resolve(), interpolation=True)
+    executable_hash = store.sha256(exe.read_bytes())
+    settings = solver_settings.resolve(
+        manifest, declared, executable_name=exe.name, executable_sha256=executable_hash,
+        threads_requested=args.threads, threads_effective=febio.threads_used(args.threads),
+        thread_env=febio.thread_env(args.threads))
+    segment = solver_settings.segment_settings(manifest, declared)
     tissues = snapshot.record["numbering"]["tissues"]
     if len(tissues) != 1:
         build.unsupported("build.json#/numbering/tissues/1", "legacy-v1 requires one migrated tissue",
                           tissues[1]["object_id"])
     (tissue,) = tissues
     oid = tissue["object_id"]
+    extra = [sid for sid in snapshot.bases if sid not in snapshot.embeddings[oid]]
+    if len(snapshot.bases) > 1 or extra:
+        # this entry shows one binding, on the solved tissue; a session shows the rest
+        raise RevisionError("unsupported", "The candidate run takes at most one display binding, on the solved "
+                            "tissue; use a session for this build", "build.json#/surfaces",
+                            actual=sorted(snapshot.bases))
     (surface,) = (row for row in snapshot.record["result_seed"]["surfaces"] if row["object_id"] == oid and row["tissue"])
     skin = snapshot.skins.get(oid, {}).get(surface["surface_id"])
     raw = results.read_member(motion_path.parent, motion_path.name)
@@ -122,11 +154,10 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
     node_ids = snapshot.record["numbering"]["display_node_ids"]
     try:
         feb_text, tracks, samples = writer.write_cold_start(
-            snapshot.record, snapshot.meshes, [g.levels for g in snapshot.groups],
+            snapshot.record, settings["values"], segment, snapshot.meshes, snapshot.stiffness_by_edge,
             snapshot.anchor_positions_febio, motion, node_ids=node_ids, start_time=start_time)
     except (ValueError, OverflowError, FloatingPointError) as exc:
         raise RevisionError("invalid", str(exc), str(motion_path) + "#/drivers") from exc
-    executable_hash = store.sha256(exe.read_bytes())
     identity = str(uuid4())
     build_id = snapshot.record["build_id"]
     report = dict(format="asrp-cold-start-checks/1", build_id=build_id, attempt_uuid=identity, publish=False)
@@ -143,6 +174,9 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
             results_candidate.SAMPLES: store.canonical(samples),
             run.FEB_NAME: feb_text.encode("ascii"),
         })
+        if given is not None:
+            payloads[solver_settings.FILE_NAME] = given
+            formats[solver_settings.FILE_NAME] = solver_settings.FILE_FORMAT
         for name, data in payloads.items():
             target = folder / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -162,9 +196,7 @@ def _start(build_dir, motion_path, runs, proposed_name, exe, args):
                          frames=frames, fps=fps, rigid_tracks=tracks,
                          landmarks_applied=landmarks is not None,
                          software=dict(**provenance.software(febio.version(folder / run.LOG_NAME)), numpy=np.__version__),
-                         executable=dict(name=exe.name, sha256=executable_hash),
-                         threads_requested=args.threads, threads_effective=febio.threads_used(args.threads),
-                         env=febio.thread_env(args.threads), timeout_seconds=args.timeout,
+                         solver_settings=settings, segment_settings=segment, timeout_seconds=args.timeout,
                          febio_args=febio.command(run.FEB_NAME, run.LOG_NAME, run.PLOT_NAME, exe)[1:])
         _publish(folder, snapshot, physics, final, execution, report, payloads, formats)
     except (Exception, KeyboardInterrupt) as exc:
@@ -214,19 +246,25 @@ def _publish(folder, snapshot, physics, final, execution, report, payloads, form
 
 
 def command(args):
-    for name in ("feb", "store", "expect_store_id", "job"):
+    for name in ("feb", "job"):
         if getattr(args, name) is not None:
             option = "--" + name.replace("_", "-")
             write_json(sys.stderr, RevisionError("invalid", "Option conflicts with --candidate-build", option).details)
             return 2
     if not args.scene or not args.trajectory:
         return error_exit(RevisionError("usage", "Give BUILD and MOTION with --candidate-build"))
+    if args.store is None:
+        return error_exit(RevisionError("usage", "--candidate-build needs --store, the scene store of the build",
+                                        "--store"))
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         return error_exit(RevisionError("invalid", "--timeout must be finite and positive", "--timeout"))
-    folder, path, runs = (Path(p).resolve() for p in (args.scene, args.trajectory, args.runs_dir))
+    folder, path, runs, store_root = (Path(p).resolve() for p in (args.scene, args.trajectory, args.runs_dir,
+                                                                    args.store))
     try:
         if runs.is_relative_to(folder) or not str(runs).isascii():
             raise RevisionError("invalid", "Run directory must be ASCII and outside the build", "--runs-dir")
+        if store.same_path(runs, store_root) or runs.is_relative_to(store_root):
+            raise RevisionError("invalid", "Run directory must be outside the scene store", "--runs-dir")
         if not (folder / build.NAME).is_file():
             raise RevisionError("missing", "Build manifest is missing", folder / build.NAME)
         if not path.is_file():
@@ -237,7 +275,7 @@ def command(args):
             raise RevisionError("missing", str(exc), "FEBio executable") from exc
         if not str(exe).isascii():
             raise RevisionError("invalid", "FEBio executable path must be ASCII", exe)
-        return _start(folder, path, runs, args.name or path.stem, exe, args)
+        return _start(folder, path, store_root, runs, args.name or path.stem, exe, args)
     except RevisionError as exc:
         return error_exit(exc)
     except (OSError, run.RunError) as exc:

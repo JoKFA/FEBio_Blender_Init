@@ -7,6 +7,7 @@ from asrp_core import skinning, tetmesh, v1_revision
 from asrp_core.revision_store import RevisionError, strict_json
 from asrp_core.scene_v2 import pointer, require, source
 from asrp_core.scene_view import read_obj
+from asrp_core.solver_settings import MOVED
 
 FILE = "scene.json"
 
@@ -92,10 +93,10 @@ def _binding(scene, tree, files, surfaces):
         require(all(abs(a - b) <= 1e-9 for a, b in zip(actual, declared, strict=True)),
                 path + "#" + pointer("rest_world", i), "Binding landmark rest position differs")
     require(len(skin.weights) == surface["vertex_count"], path + "#/weights")
-    scene.manifest["display_binding"] = dict(
-        surface_id=surface["id"], blob=scene.blob(v2.SKIN, data),
+    scene.manifest["display_bindings"] = [dict(
+        surface_id=surface["id"], blob=scene.blob(v2.SKIN, data), base="physics",
         rest_positions_mm=_param(positions, "landmarks", "rest_positions_mm"),
-        source=[source(FILE, "landmarks"), source(path)], handling=["legacy_exact"])
+        source=[source(FILE, "landmarks"), source(path)], handling=["legacy_exact"])]
 
 
 def adopt(root):
@@ -114,7 +115,9 @@ def adopt(root):
         mm_per_scene_unit=_param(units["mm_per_scene_unit"]["value"], "units", "mm_per_scene_unit", "value"),
         physics_length_scale=scale, axes_from_source=units["axes_from_source"]))
     manifest = scene.manifest
-    manifest.update(solver=_values(tree["solver"], "solver"), simplifications=tree.get("simplifications") or [],
+    declared = _values(tree["solver"], "solver")
+    manifest.update(solver={key: value for key, value in declared.items() if key not in MOVED},
+                    session_defaults={key: declared[key] for key in MOVED if key in declared}, simplifications=tree.get("simplifications") or [],
                     warnings=sorted(set(frozen.warnings)))
     drivers, objects, surfaces = {}, {}, {}
     for i, row in enumerate(tree["drivers"]):

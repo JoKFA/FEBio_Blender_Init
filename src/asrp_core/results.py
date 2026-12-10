@@ -17,6 +17,7 @@ from asrp_core.revision_store import RevisionError, canonical, logical_path, sha
 
 FORMAT = "asrp-results/1"
 RESULTS_NAME = "results.json"
+STATE_NAME = "state.json"
 REQUIRED_NAME = "results-required.json"
 REQUIRED_FORMAT = "asrp-results-required/1"
 BINDING_NAME = "scene-binding.json"
@@ -29,6 +30,8 @@ MANIFEST_FIELDS = {"format", "subject", "scene", "coordinates", "producer", "evi
                    "surfaces", "streams", "rigid_tracks"}
 COORDINATES = {"length_unit": "mm", "up": "Z", "space": "world", "vertex_order": "source_rows_0_based"}
 ADAPTER = "asrp-legacy-results/1"
+SESSION_KINDS = ("session_state", "session_state_export")
+SESSION_EVIDENCE = (STATE_NAME, "segment.json")  # files only a session state or its exported package holds
 
 
 class ResultsRead(NamedTuple):
@@ -85,6 +88,12 @@ def check_required_marker(root: Path) -> None:
                             REQUIRED_FORMAT, marker.get("format") if isinstance(marker, dict) else None)
 
 
+def rest_root(root: Path, surface: dict) -> Path:
+    """The folder a surface's rest file is read from: the results' own folder, or the session's sealed build for a
+    live session state (`rest.base` is `session_build`; the state folder is SESSION/states/<id>)."""
+    return root.parent.parent / "build" if surface["rest"].get("base") == "session_build" else root
+
+
 def inspect(target: Path) -> ResultsRead:
     """Dispatch on the kind of input. An explicit results.json that is absent is `missing`; a folder with a
     results.json is read strictly and never falls back; without one the order is: results-required marker, run
@@ -101,6 +110,9 @@ def inspect(target: Path) -> ResultsRead:
     root = target.resolve()
     if os.path.lexists(root / RESULTS_NAME):
         return read_results_file(root)
+    if (root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name)) or os.path.lexists(root / STATE_NAME):
+        # a session state, live or exported: never handed to the readers of older run folders
+        raise RevisionError("missing", "A session state requires results.json", RESULTS_NAME)
     if os.path.lexists(root / REQUIRED_NAME):
         check_required_marker(root)
         raise RevisionError("missing", "The run requires results.json, which has not been published (absent)",
@@ -141,6 +153,18 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
     marked = os.path.lexists(root / REQUIRED_NAME)
     if marked:
         check_required_marker(root)
+    if root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name) and kind != "session_state":
+        raise RevisionError("invalid", "Expected a session state manifest", f"{name}#/subject/kind")
+    if kind not in SESSION_KINDS and any(os.path.lexists(root / member) for member in SESSION_EVIDENCE):
+        # a session state is known by its evidence before its kind is believed: a kind that contradicts it is
+        # refused here and never handed to the reader of older runs
+        raise RevisionError("invalid", "The folder holds a session state, which its subject kind contradicts",
+                            f"{name}#/subject/kind", list(SESSION_KINDS), kind)
+    if kind in SESSION_KINDS:
+        from asrp_core import session_results  # it imports this module
+
+        (session_results.verify_live if kind == "session_state" else session_results.verify_package)(root, value)
+        return read
     if kind == "candidate_cold_start":
         from asrp_core import results_candidate
 

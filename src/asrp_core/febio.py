@@ -217,10 +217,15 @@ class StepCounter:
 def start(feb: Path, log_name: str, plot_name: str, exe: Path, out, threads: int = DEFAULT_THREADS) -> subprocess.Popen:
     """Start FEBio without waiting, in the .feb's folder. `out` takes stdout and stderr (a file, never a pipe
     nobody reads). On Windows the child gets its own process group so cancelling it does not touch us."""
+    return launch(command(feb.name, log_name, plot_name, exe), feb.parent, out, threads)
+
+
+def launch(args, folder: Path, out, threads: int) -> subprocess.Popen:
+    """Start a cold solve or restart with the same isolation and thread environment."""
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
     return subprocess.Popen(
-        command(feb.name, log_name, plot_name, exe),
-        cwd=feb.parent, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, creationflags=flags,
+        args,
+        cwd=folder, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, creationflags=flags,
         env=environment(threads),
         start_new_session=sys.platform != "win32",
     )

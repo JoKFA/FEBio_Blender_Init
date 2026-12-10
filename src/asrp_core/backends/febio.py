@@ -14,6 +14,7 @@ FEBIO_GRAVITY_SIGN = -1.0  # docs/05 pit 1: FEBio's const body load acts opposit
 REST_TOLERANCE = 1e-9  # frame 0 of every motion must be the rest pose (identity) to this
 RIGID_DENSITY = 1e-9  # t/mm^3; no meaning, every rigid body is fixed or fully prescribed
 IDENTITY = np.eye(4).ravel().tolist()
+RIGID_DOFS = ("Rx", "Ry", "Rz", "Ru", "Rv", "Rw")
 
 
 def decode_motion(raw, path, record, skin):
@@ -23,7 +24,7 @@ def decode_motion(raw, path, record, skin):
     if doc.get("format_version") != trajectory.FORMAT_VERSION:
         raise RevisionError("unsupported_format", "Unsupported trajectory format", at + "/format_version",
                             trajectory.FORMAT_VERSION, doc.get("format_version"))
-    values = record["solver_defaults"]["values"]
+    values = record["physical"]["values"]
     fps, count, channels = doc.get("fps"), doc.get("frames"), doc.get("drivers")
     v2.require(v2._positive(fps) and fps == values["fps"], at + "/fps", "Motion FPS differs from build")
     v2.require(v2.count(count) and count >= 2, at + "/frames", "A cold start needs at least two frames")
@@ -41,10 +42,10 @@ def decode_motion(raw, path, record, skin):
             if frame == 0:
                 v2.require(np.max(np.abs(np.asarray(matrix) - IDENTITY)) <= REST_TOLERANCE,
                            item, f"Driver {name!r} must start at rest")
-            try:
-                rotation_vector(np.asarray(matrix, dtype=float).reshape(4, 4)[:3, :3])
-            except ValueError as exc:
-                raise RevisionError("invalid", str(exc), item) from exc
+        try:
+            rotation_track(matrices)
+        except RotationStep as exc:
+            raise RevisionError("invalid", str(exc), loc + v2.pointer(exc.row)) from exc
     try:
         motion = trajectory.from_json(doc)
     except (trajectory.TrajectoryError, OverflowError, TypeError) as exc:
@@ -112,16 +113,88 @@ def _matrix(m) -> tuple[np.ndarray, np.ndarray]:
     return a[:3, :3], a[:3, 3]
 
 
-def rotation_vector(r: np.ndarray) -> np.ndarray:
-    """log(R): axis times angle (rad), for a rotation of less than pi."""
-    angle = math.acos(max(-1.0, min(1.0, (np.trace(r) - 1) / 2)))
-    w = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
-    if angle > math.pi - 1e-3:
-        raise ValueError(f"a driver turns by {math.degrees(angle):.1f} degrees in one frame relative to rest; "
-                            "rotations near 180 degrees are not supported")
-    if angle < 1e-12:
-        return w / 2
-    return w * (angle / (2 * math.sin(angle)))
+def proper_rotation(r) -> np.ndarray:
+    """The rotation nearest to an admitted 3x3 part (its polar factor). One that is a rotation already, to the last
+    digits, is returned as it is, so exact input keeps its bytes."""
+    r = np.asarray(r, dtype=float).reshape(3, 3)
+    if np.max(np.abs(r @ r.T - np.eye(3))) <= 1e-15:
+        return r
+    u, _, vt = np.linalg.svd(r)
+    if np.linalg.det(u @ vt) < 0:  # never for an admitted matrix (its determinant is positive)
+        u[:, -1] = -u[:, -1]
+    return u @ vt
+
+
+def effective_pose(m) -> list[float]:
+    """The one pose an admitted 16-number row stands for: nearest rotation, the translation as given, a last row of
+    exactly 0 0 0 1, and no negative zero. The same list is judged, hashed, sampled, solved and displayed."""
+    a = np.asarray(m, dtype=float).reshape(4, 4)
+    rows = np.concatenate((proper_rotation(a[:3, :3]), a[:3, 3:4]), axis=1)
+    return [float(v) + 0.0 for v in rows.ravel()] + [0.0, 0.0, 0.0, 1.0]
+
+
+def rotation_vector(r, previous=None) -> np.ndarray:
+    """log(R) as FEBio receives it: axis times angle (rad), the principal value (angle 0..pi), exact near a half turn.
+
+    The angle is atan2 of the skew part's length and the trace term. The axis comes from the skew part while the turn
+    is under a quarter, and from the symmetric part (cos I + (1 - cos) n n^T) above it, where the skew part fades.
+    Within 1e-9 rad of a half turn the two directions are one rotation: the side nearer to `previous` (the frame
+    before's vector) is taken, and +n when there is none to go by."""
+    r = proper_rotation(r)
+    vee = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
+    s = float(np.linalg.norm(vee)) / 2
+    c = (float(np.trace(r)) - 1) / 2
+    angle = math.atan2(s, c)
+    if c > 0:
+        # Under a quarter turn the trace formula is well conditioned; keeping it exactly keeps the sealed solver
+        # inputs (T-43 baselines, jaw turns of a few degrees) byte for byte.
+        angle = math.acos(max(-1.0, min(1.0, c)))
+        return vee / 2 if angle < 1e-12 else vee * (angle / (2 * math.sin(angle))) + 0.0
+    outer = ((r + r.T) / 2 - c * np.eye(3)) / (1 - c)  # n n^T
+    column = int(np.argmax(np.diag(outer)))
+    axis = outer[:, column] / math.sqrt(outer[column, column])
+    if math.pi - angle < 1e-9:
+        angle = math.pi
+        if previous is not None and float(axis @ np.asarray(previous, dtype=float)) < 0:
+            axis = -axis
+    elif float(axis @ vee) < 0:
+        axis = -axis
+    return axis * angle + 0.0  # no negative zero among the values that are sampled and hashed
+
+
+def rotation_track(poses, previous=None) -> list[np.ndarray]:
+    """The rotation vectors of consecutive frames of one rigid track. FEBio interpolates the three components between
+    frames, so two neighbours must be less than a half turn apart: past it the principal value flips to the other side
+    and the body would swing back almost a full turn. Raises `RotationStep` naming the later frame's row. `previous`
+    is the vector of the frame before row 0, known when row 0 continues a parent state."""
+    out = []
+    for i, pose in enumerate(poses):
+        w = rotation_vector(np.asarray(pose, dtype=float).reshape(4, 4)[:3, :3], previous)
+        if previous is not None and float(np.linalg.norm(w - np.asarray(previous, dtype=float))) >= math.pi:
+            raise RotationStep(i, "The turn from the frame before is a half turn or more; FEBio interpolates rotation "
+                               "vectors by component and would swing the body back the long way. Turn in smaller "
+                               "steps")
+        out.append(w)
+        previous = w
+    return out
+
+
+class RotationStep(ValueError):
+    def __init__(self, row, message):
+        super().__init__(message)
+        self.row = row
+
+
+def seam_rotation(prior, driver_id, channel):
+    """The rotation vector a parent state ended on for one driver: what FEBio was sent when a solver body carries all
+    three turn curves of that driver, otherwise the vector of the sealed end pose."""
+    sent = {c["dof"]: c["frame_values"][-1] for c in prior["curves"] if c["driver_id"] == driver_id}
+    if all(dof in sent for dof in ("Ru", "Rv", "Rw")):
+        return np.array([sent["Ru"], sent["Rv"], sent["Rw"]])
+    try:
+        return rotation_track(prior["drivers"][channel])[-1]
+    except RotationStep:  # a published parent passed this rule; only the end value is wanted here
+        return rotation_vector(np.asarray(prior["drivers"][channel][-1], dtype=float).reshape(4, 4)[:3, :3])
 
 
 def hermite_tangents(values) -> list[float]:
@@ -190,13 +263,13 @@ def load_controller(identity, name, points, interpolation="LINEAR", extension=""
 
 
 def dynamic_control(steps, dt, *, plot, output, retries, opt_iter, dtmin, solver_settings,
-                    dtmax_controller=None, plot_range=None):
+                    dtmax_controller=None, plot_range=None, analysis="DYNAMIC"):
     """Write a dynamic solid Control block, with the caller's time and solver settings."""
     controller = "" if dtmax_controller is None else f' lc="{dtmax_controller}"'
     plot_span = "" if plot_range is None else f"    <plot_range>{plot_range}</plot_range>\n"
     settings = "\n".join(f"      {line}" for line in solver_settings)
     return f"""  <Control>
-    <analysis>DYNAMIC</analysis>
+    <analysis>{analysis}</analysis>
     <time_steps>{steps}</time_steps>
     <step_size>{_num(dt)}</step_size>
 {plot_span}    <plot_level>{plot}</plot_level>
@@ -237,7 +310,8 @@ def node_output(node_ids, node_count):
   </Output>"""
 
 
-def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
+def rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame, previous=None):
+    """`previous`: object ID -> the rotation vector of the frame before row 0 (a continuation), see rotation_track."""
     rigid, curves = [], []
     for body in bodies:
         if not body["solver"]:
@@ -247,15 +321,15 @@ def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
         if body["motion"] == "fixed":
             name = _x(row["boundary"][0])
             rigid.append(f'    <rigid_bc name="{name}" type="rigid_fixed">\n      <rb>{domain}</rb>\n'
-                         + "\n".join(f"      <{d}_dof>1</{d}_dof>" for d in ("Rx", "Ry", "Rz", "Ru", "Rv", "Rw"))
+                         + "\n".join(f"      <{d}_dof>1</{d}_dof>" for d in RIGID_DOFS)
                          + "\n    </rigid_bc>")
             continue
         pivot = np.array(body["pivot_mm"])
-        moves, turns = [], []
+        moves = []
+        turns = rotation_track(tracks[body["object_id"]], (previous or {}).get(body["object_id"]))
         for transform in tracks[body["object_id"]]:
             rotation, translation = _matrix(transform)
-            moves.append((rotation @ pivot + translation - pivot) * k)
-            turns.append(rotation_vector(rotation))
+            moves.append((proper_rotation(rotation) @ pivot + translation - pivot) * k)
         for i, (dof, boundary) in enumerate(zip(body["dofs"], row["boundary"], strict=True)):
             if i < 3:
                 values = [p[i] for p in moves]
@@ -274,20 +348,23 @@ def _rigid_motion(bodies, body_rows, tracks, k, times, samples_per_frame):
     return rigid, curves
 
 
-def write_cold_start(record, meshes, spring_levels, anchor_positions, motion, *, node_ids, start_time):
-    """Serialize each solved object and the motion using the sealed FEBio IDs."""
+def write_cold_start(record, settings, segment, meshes, spring_levels, anchor_positions, motion, *, node_ids,
+                     start_time):
+    """Serialize each solved object and the motion using the sealed FEBio IDs.
+
+    `settings`: the resolved session solver settings' values (solver_settings.resolve); `segment`: the segment settings
+    (interpolation, smooth_samples_per_substep). Gravity, mass damping and the frame rate come from the build."""
     k = record["physics_length_scale"]
-    numbering, solver = record["numbering"], record["solver_defaults"]
-    values, bodies = solver["values"], record["bodies"]
-    fps, substeps = float(values["fps"]), int(values["substeps_per_frame"])
+    numbering, values, bodies = record["numbering"], record["physical"]["values"], record["bodies"]
+    fps, substeps = float(values["fps"]), int(settings["substeps_per_frame"])
     dt_frame = 1.0 / fps
     dt = dt_frame / substeps
     times = [start_time + f * dt_frame for f in range(motion.frames)]
-    smooth = values["motion_between_frames"] == "smooth"
+    smooth = segment["interpolation"] == "smooth"
     tracks = _body_motion(record, motion)
     body_rows = {row["object_id"]: row for row in numbering["body_rows"]}
-    rigid, curves = _rigid_motion(bodies, body_rows, tracks, k, times,
-                                  substeps * solver["smooth_samples_per_substep"] if smooth else 0)
+    rigid, curves = rigid_motion(bodies, body_rows, tracks, k, times,
+                                  substeps * segment["smooth_samples_per_substep"] if smooth else 0)
     gravity_id, must_points_id = numbering["gravity_controller"], numbering["must_points_controller"]
     load_lines = [
         load_controller(gravity_id, f"lc{gravity_id}", [(times[0], 1.0), (times[-1], 1.0)]),
@@ -302,6 +379,30 @@ def write_cold_start(record, meshes, spring_levels, anchor_positions, motion, *,
         if oid in curve_groups:
             tracks[oid] = _written_transform(curve_groups[oid], body, k, motion.frames)
 
+    control = segment_control((motion.frames - 1) * substeps, dt, settings, must_points_id, "PLOT_MUST_POINTS")
+    text = root_model(record, meshes, spring_levels, anchor_positions, rigid, load_lines, control,
+                      node_output(node_ids, numbering["node_count"]))
+    return text, tracks, dict(format="asrp-cold-start-samples/1", build_id=record["build_id"],
+                              fps=fps, frames=motion.frames, physics_length_scale=k,
+                              substeps_per_frame=substeps, curves=curves)
+
+
+def segment_control(steps, dt, settings, must_points_id, plot):
+    return dynamic_control(
+        steps, dt, plot=plot, output="OUTPUT_MUST_POINTS",
+        retries=settings["max_retries"], opt_iter=settings["opt_iter"], dtmin=dt * settings["dtmin_fraction"],
+        dtmax_controller=must_points_id, analysis=settings["analysis"].upper(),
+        solver_settings=(f'<qn_method type="{_x(settings["qn_method"])}"/>',
+                         f"<rhoi>{_num(settings['numerical_damping_rhoi'])}</rhoi>"))
+
+
+
+def root_model(record, meshes, stiffness_by_edge, anchor_positions, rigid, load_lines, control, output):
+    """Assemble the static model in build order. Each stiffness belongs to one edge and discrete material ID."""
+    k = record["physics_length_scale"]
+    numbering, values, bodies = record["numbering"], record["physical"]["values"], record["bodies"]
+    body_rows = {row["object_id"]: row for row in numbering["body_rows"]}
+    gravity_id = numbering["gravity_controller"]
     node_lines, materials, elements, domains = [], [], [], []
     material_by_object = {row["object_id"]: row for row in record["materials"]}
     for row in numbering["tissues"]:
@@ -331,19 +432,17 @@ def write_cold_start(record, meshes, spring_levels, anchor_positions, motion, *,
                         f'      <elem id="{row["element"]}">{",".join(map(str, stub))}</elem>\n    </Elements>')
         domains.append(f'    <SolidDomain name="{domain}" mat="{domain}"/>')
         # Canonical JSON sorts the node-set keys. FEBio receives the original hard-then-anchor order.
-        for label in ("hard", "anchors"):
-            key = f"{label}_{body['name']}"
-            if key in row["nodesets"]:
-                name = _x(key)
-                ids = ",".join(map(str, row["nodesets"][key]))
-                nodesets.append(f'    <NodeSet name="{name}">{ids}</NodeSet>')
-                ties.append(f'    <bc name="{name}" type="rigid" node_set="{name}">\n'
-                            f'      <rb>{domain}</rb>\n    </bc>')
+        for key in sorted(row["nodesets"], key=lambda name: row["nodesets"][name] == row["anchors"]):
+            name = _x(key)
+            ids = ",".join(map(str, row["nodesets"][key]))
+            nodesets.append(f'    <NodeSet name="{name}">{ids}</NodeSet>')
+            ties.append(f'    <bc name="{name}" type="rigid" node_set="{name}">\n'
+                        f'      <rb>{domain}</rb>\n    </bc>')
     node_lines.extend(f'      <node id="{node}">{_vec(point)}</node>' for node, point in anchor_positions.items())
 
     sets, discrete = [], []
-    for edge, stiffnesses in zip(numbering["edges"], spring_levels, strict=True):
-        for level, stiffness in zip(edge["levels"], stiffnesses, strict=True):
+    for attachment in record["attachments"]:
+        for level, stiffness in stiffness_by_edge[attachment["id"]].values():
             name, dmat = _x(level["name"]), level["id"]
             pairs = "\n".join(f"      <delem>{a},{b}</delem>" for a, b, _ in level["pairs"])
             sets.append(f'    <DiscreteSet name="{name}">\n{pairs}\n    </DiscreteSet>')
@@ -351,17 +450,12 @@ def write_cold_start(record, meshes, spring_levels, anchor_positions, motion, *,
                             f"      <E>{_num(stiffness)}</E>\n    </discrete_material>")
             discrete.append(f'    <discrete dmat="{dmat}" discrete_set="{name}"/>')
 
-    control = dynamic_control(
-        (motion.frames - 1) * substeps, dt, plot="PLOT_MUST_POINTS", output="OUTPUT_MUST_POINTS",
-        retries=solver["max_retries"], opt_iter=solver["opt_iter"], dtmin=dt * solver["dtmin_fraction"],
-        dtmax_controller=must_points_id,
-        solver_settings=('<qn_method type="BFGS"/>', f"<rhoi>{_num(values['numerical_damping_rhoi'])}</rhoi>"))
     gravity = [f'<{axis} lc="{gravity_id}">{_num(FEBIO_GRAVITY_SIGN * g)}</{axis}>'
                for axis, g in zip("xyz", values["gravity_mm_per_s2"])]
     loads = [body_load("const", gravity, name="gravity")]
     if values["damping"]:
         loads.append(body_load("mass damping", [f"<C>{_num(values['damping'])}</C>"], name="damping"))
-    text = f"""<?xml version="1.0" encoding="ISO-8859-1"?>
+    return f"""<?xml version="1.0" encoding="ISO-8859-1"?>
 <!-- written by asrp_core.generate (T-06a): coordinates are geometric mm x k = {_num(k)} (ADR-36) -->
 <febio_spec version="4.0">
   <Module type="solid"/>
@@ -393,12 +487,10 @@ def write_cold_start(record, meshes, spring_levels, anchor_positions, motion, *,
   <LoadData>
 {chr(10).join(load_lines)}
   </LoadData>
-{node_output(node_ids, numbering["node_count"])}
+{output}
 </febio_spec>
 """
-    return text, tracks, dict(format="asrp-cold-start-samples/1", build_id=record["build_id"],
-                              fps=fps, frames=motion.frames, physics_length_scale=k,
-                              substeps_per_frame=substeps, curves=curves)
+
 
 
 def write_official_dy01(path: Path) -> None:

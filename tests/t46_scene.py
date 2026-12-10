@@ -41,7 +41,9 @@ def weights(vertices: int) -> np.ndarray:
     return w / w.sum(axis=1, keepdims=True)
 
 
-def make_v1(folder: Path, *, E=E_BASE, landmarks=True, skull_driver=True) -> dict:
+def make_v1(folder: Path, *, E=E_BASE, landmarks=True, skull_driver=True, solver: dict | None = None) -> dict:
+    """`solver`: solver fields the scene declares in place of the box scene's own (fps, substeps_per_frame, damping,
+    gravity_mm_per_s2, numerical_damping_rhoi, motion_between_frames), each as its plain value."""
     out = cs.write(folder, k=K, E=E, attachments=[
         ("tissue_on_skull", "skull", "spring", 3.0, lambda d: [i for i, p in enumerate(d) if p[2] < 1e-9]),
         ("tissue_on_plate", "plate", "hard", None, lambda d: [i for i, p in enumerate(d) if p[2] > 10 - 1e-9]),
@@ -63,6 +65,9 @@ def make_v1(folder: Path, *, E=E_BASE, landmarks=True, skull_driver=True) -> dic
         tissue = s.soft_tissues[0]  # the migration ties a binding to its tissue by the source file's name (mesh_<mesh>.obj)
         tissue = dataclasses.replace(tissue, source_obj=sc.SourceObj("mesh_tissue.obj", tissue.source_obj.sha256))
         s = dataclasses.replace(s, soft_tissues=[tissue], landmarks=sc.Landmarks(list(LM), [[0.0, 0.0, 0.0]] * 3, ref))
+    if solver:
+        declared = {key: sc.Param(value, "ours", "declared by the test") for key, value in solver.items()}
+        s = dataclasses.replace(s, solver=dataclasses.replace(s.solver, **declared))
     sc.write(out["scene"], s)
     return {**out, "W": w, "folder": folder}
 
@@ -80,8 +85,8 @@ def landmark_translations() -> np.ndarray:
     return t
 
 
-def make_motion(folder: Path, name="motion.json", landmarks=True, explicit_head=False) -> Path:
-    path = cs.motion(folder, cs.shift(FRAMES, RAMP, OFFSET), name=name)
+def make_motion(folder: Path, name="motion.json", landmarks=True, explicit_head=False, fps=FPS) -> Path:
+    path = cs.motion(folder, cs.shift(FRAMES, RAMP, OFFSET), fps=fps, name=name)
     t = trajectory.read(path)
     if landmarks:
         t = dataclasses.replace(t, landmarks={"names": LM, "translations_mm": landmark_translations().tolist()})
@@ -114,9 +119,11 @@ def build(revision: str, store: Path, out: Path, *more) -> dict:
     return c.ok(c.cli("build", revision, "--store", store, "--profile", "legacy-v1", "--out", out, *more))
 
 
-def candidate_run(build_dir: Path, motion: Path, runs: Path, env: dict, *more, name="m"):
-    return c.cli("run", build_dir, motion, "--candidate-build", "--runs-dir", runs, "--name", name, "--threads", "1",
-                 *more, extra_env=env)
+def candidate_run(build_dir: Path, motion: Path, runs: Path, env: dict, *more, store: Path, name="m"):
+    """`asrp run BUILD MOTION --candidate-build --store STORE ...`: the store is the scene store the build was made
+    from (docs/architecture/store-and-results-interface.md 2.4), so every caller names it."""
+    return c.cli("run", build_dir, motion, "--candidate-build", "--store", store, "--runs-dir", runs, "--name", name,
+                 "--threads", "1", *more, extra_env=env)
 
 
 def run_folder(proc) -> Path:

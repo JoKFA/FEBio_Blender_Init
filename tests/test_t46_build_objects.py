@@ -55,7 +55,8 @@ def world(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def run(world):
-    proc = t.candidate_run(world["build"], world["motion"], world["tmp"] / "runs", world["env"], name="objects")
+    proc = t.candidate_run(world["build"], world["motion"], world["tmp"] / "runs", world["env"], store=world["store"],
+                           name="objects")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     folder = t.run_folder(proc)
     return {"proc": proc, "folder": folder, "manifest": c.ok(c.cli("results", "inspect", folder)),
@@ -251,7 +252,8 @@ def test_a_build_from_start_id_1001_runs_to_the_same_arrays_with_every_id_shifte
     path.write_text(json.dumps(profile), encoding="utf-8")
     out = world["tmp"] / "build_1001"
     c.ok(c.cli("build", world["rev"], "--store", world["store"], "--profile", path, "--out", out))
-    proc = t.candidate_run(out, world["motion"], world["tmp"] / "runs_1001", world["env"], name="start1001")
+    proc = t.candidate_run(out, world["motion"], world["tmp"] / "runs_1001", world["env"], store=world["store"],
+                           name="start1001")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     folder = t.run_folder(proc)
     manifest = c.ok(c.cli("results", "inspect", folder))

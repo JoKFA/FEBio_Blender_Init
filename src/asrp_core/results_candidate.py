@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from asrp_core import build, checks, plausibility, playback, results, trajectory
+from asrp_core import build, checks, plausibility, playback, results, solver_settings, trajectory
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.revision_store import RevisionError
@@ -230,7 +230,7 @@ def _derive(root, data, need, snapshot):
                and execution["build_id"] == record["build_id"]
                and isinstance(execution["recorded_run_id"], str) and bool(execution["recorded_run_id"]),
                AT + "/subject")
-    v2.require(v2.count(frames) and frames >= 2 and fps == record["solver_defaults"]["values"]["fps"], AT + "/timeline")
+    v2.require(v2.count(frames) and frames >= 2 and fps == record["physical"]["values"]["fps"], AT + "/timeline")
     timeline = _timeline(frames, fps)
     motion = store.strict_json(data[MOTION], MOTION)
     v2.require(motion["frames"] == frames and abs(motion["fps"] - fps) <= 1e-9
@@ -240,6 +240,9 @@ def _derive(root, data, need, snapshot):
                and v2.number(samples.get("physics_length_scale"))
                and samples["physics_length_scale"] == record["physics_length_scale"],
                AT + "/evidence")
+    v2.require(samples["substeps_per_frame"] == execution["solver_settings"]["values"]["substeps_per_frame"],
+               RUN + "#/solver_settings/values/substeps_per_frame",
+               "The run record's substeps differ from the samples sent to the solver")
     v2.require(execution["status"] == "complete" and check["publish"] is True and
                check["build_id"] == record["build_id"] and check["attempt_uuid"] == execution["attempt_uuid"],
                AT + "/status")
@@ -247,6 +250,18 @@ def _derive(root, data, need, snapshot):
     v2.require(len(check["records"]["record_times"]) == frames - 1, CHECKS + "#/records")
     if execution["keep_xplt"]:
         evidence.append(need("model.xplt", "febio-xplt"))
+    # The run's `--settings` file, kept when one was given: what it declares is what the record says came from it.
+    name, declared = solver_settings.FILE_NAME, {}
+    if name in data:
+        evidence.append(need(name, solver_settings.FILE_FORMAT))
+        declared = solver_settings.parse(data[name], name, interpolation=True)
+    recorded = execution["solver_settings"]
+    from_file = {key: recorded["values"][key] for key, source in recorded["sources"].items()
+                 if source.get("from") == "settings"}
+    v2.require(from_file == {key: value for key, value in declared.items() if key in recorded["values"]}
+               and declared.get("motion_between_frames", execution["segment_settings"]["interpolation"])
+               == execution["segment_settings"]["interpolation"],
+               RUN + "#/solver_settings/sources", "The run record's settings differ from its settings file")
     surfaces, streams, tracks = [], [], []
     for row in record["result_seed"]["surfaces"]:
         ref = row["rest"]

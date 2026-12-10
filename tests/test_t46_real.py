@@ -100,7 +100,8 @@ class Pipeline:
     def candidate(self, name: str, threads: int | None = 1):
         more = ["--threads", str(threads)] if threads else []
         started = time.perf_counter()
-        proc = cli("run", self.build_dir, self.motion, "--candidate-build", "--runs-dir", self.tmp / "runs", "--name", name, *more)
+        proc = cli("run", self.build_dir, self.motion, "--candidate-build", "--store", self.store, "--runs-dir",
+                   self.tmp / "runs", "--name", name, *more)
         print(f"[{self.case}] candidate {name} threads={threads}: exit {proc.returncode}, "
               f"{time.perf_counter() - started:.0f} s; last line: {proc.stdout.splitlines()[-1] if proc.stdout else proc.stderr[-200:]}")
         assert proc.returncode == 0, proc.stdout[-1500:] + proc.stderr[-1500:]

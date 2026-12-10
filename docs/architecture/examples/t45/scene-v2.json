@@ -188,7 +188,7 @@
     "up": "Z",
     "vertex_order": "source_rows_0_based"
   },
-  "display_binding": null,
+  "display_bindings": [],
   "drivers": [],
   "fibers": [],
   "format_version": "asrp-scene/2",
@@ -297,6 +297,7 @@
     "kind": "ziva_static",
     "sha256": "abcd52df3d295a529877f51d0f698edbf89f85df538caa051c2e7e1f75666efc"
   },
+  "session_defaults": {},
   "simplifications": [],
   "solver": {},
   "source_to_id": {
