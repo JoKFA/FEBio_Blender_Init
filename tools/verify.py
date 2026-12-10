@@ -160,7 +160,8 @@ def report_added_lines() -> None:
     print(f"Added lines vs main merge base: production {production}, tests {tests}, tools {tools}, "
           f"tests/production {ratio:.2f}", flush=True)
     if ratio > 2:
-        print("Warning: check the card's weight tier (tests/production exceeds 2).", flush=True)
+        print("Warning: tests/production exceeds 2: bring it back under 2 by the end of this slice (docs/08, "
+              "section 5).", flush=True)
 
 
 def changed_files() -> list[str] | None:
@@ -256,7 +257,7 @@ def main(argv: list[str] | None = None) -> None:
     if level == "auto":
         level = pick_level(files)
     print(f"verify level: {level}", flush=True)
-    if level in ("merge", "release"):  # a card closes with release
+    if level != "docs":  # every slice ends with fast and a card with release: both show the line ratio
         report_added_lines()
     if level == "merge" and unguarded(files):
         print(f"No heavy test guards {', '.join(unguarded(files))}: running every heavy test; "
