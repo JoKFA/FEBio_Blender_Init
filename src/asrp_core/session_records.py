@@ -21,10 +21,14 @@ def solve_log(path, code, end_frame, fps, archive):
                 match = re.match(r"^-+ converged at time\s*:\s*([^\s]+)", line)
                 if match:
                     try:
-                        converged.append(float(match[1]))
-                        tokens.append(match[1])
+                        time = float(match[1])
                     except ValueError:
-                        reasons.append(f"The log's converged time {match[1]!r} is not a number")
+                        time = math.nan
+                    if math.isfinite(time):  # `nan` and `inf` are as unreadable as a non-number (G-50)
+                        converged.append(time)
+                        tokens.append(match[1])
+                    else:
+                        reasons.append(f"The log's converged time {match[1]!r} is not a finite number")
                     final_dump = False
                 if f"Restart point created. Archive name is {archive}." in line and converged:
                     final_dump = True

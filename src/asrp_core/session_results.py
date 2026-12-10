@@ -323,34 +323,41 @@ def _rigid_problem(m):
 def _implied_package(folder, manifest, frames, report, rests):
     """An exported state has no build: its scene is the one its identity names, its surfaces and layers are the ones
     its check report covers, each rest file's geometry gives its fingerprint and size, and a final layer's base is the
-    one its array header (evidence) names. What no file of a package says is taken from the manifest and pinned
-    elsewhere: the order of the surfaces, the frame rate (bound by every header's timeline digest) and the rigid
-    transforms. No evidence file of a package carries the effective rigid transforms (`input.json` stays in the live
-    state; `samples.json` keeps only the solver curves of moving solver bodies, about the pivot the build holds;
+    one its array header (evidence) names; a rest reference's format and path are the ones every package writes
+    (G-45). What no file of a package says is taken from the manifest and pinned elsewhere, and nothing else is (G-48):
+    the order of the surfaces (each named once, G-46), the frame rate (bound by every header's timeline digest) and the
+    rigid transforms. No evidence file of a package carries the effective rigid transforms (`input.json` stays in the
+    live state; `samples.json` keeps only the solver curves of moving solver bodies, about the pivot the build holds;
     `segment.json` is the raw request, without the held, derived and projected poses), so each transform is checked
     to be a proper rigid matrix here and bound to the rigid arrays in `_read_state`."""
     timeline = manifest["timeline"] if isinstance(manifest["timeline"], dict) else {}
     fps = timeline.get("fps")
     timeline = timeline_of(fps if v2.number(fps) and fps > 0 else 1.0, frames)
     checked = report["surfaces"]
-    named = [s.get("surface_id") for s in manifest["surfaces"] if isinstance(s, dict)]
+    # each surface once: a surface named twice, with its streams and track, is no surface of the evidence (G-46)
+    named = list(dict.fromkeys(s["surface_id"] for s in manifest["surfaces"]))
     order = [sid for sid in named if sid in checked] + sorted(set(checked) - set(named))
-    by_surface = {s["surface_id"]: s for s in manifest["surfaces"] if isinstance(s, dict) and "surface_id" in s}
     tracked = {(t.get("object_id"), t.get("surface_id")): t.get("transforms") for t in manifest["rigid_tracks"]
                if isinstance(t, dict)}
     surfaces, plans, tracks = [], [], []
     for sid in order:
         oid, present = checked[sid]["object_id"], checked[sid]["layers"]
         shape = rests.get(sid)
-        row = dict(object_id=oid, surface_id=sid, rest=by_surface.get(sid, {}).get("rest") if shape is None else
-                   shape["ref"], reference_sha256=None if shape is None else shape["fingerprint"],
+        # the reference's own bytes and digest were verified against the file; its format and path are derived
+        rest = dict(path=f"surfaces/{sid}/rest.json", format=v2.REST,
+                    **({} if shape is None else {key: shape["ref"][key] for key in ("bytes", "sha256")}))
+        row = dict(object_id=oid, surface_id=sid, rest=rest,
+                   reference_sha256=None if shape is None else shape["fingerprint"],
                    order_scope=ORDER_SCOPE, vertex_count=None if shape is None else len(shape["vertices"]))
         surfaces.append(row)
         base = None
         if "final" in present:
+            # the check report says the layer is there: its header must be, never read as "no final layer" (G-47)
             name = stream_path(sid, "final") + ".json"
-            header = results.read_json_member(folder, name) if (folder / name).is_file() else None
-            base = header.get("base") if isinstance(header, dict) else None
+            header = results.read_json_member(folder, name)
+            v2.require(isinstance(header, dict) and header.get("base") in v2.BASES, name,
+                       "A final layer's array header names its base")
+            base = header["base"]
         elif "physics" not in present:
             base = "physics"  # neither layer: a physics-based binding on an object the build did not solve
         rigid = "physics" in present and oid not in report["objects"]
@@ -389,7 +396,8 @@ def _read_state(folder, manifest, kind, sealed=None):
     rests = {}
     if sealed is None:
         for s in manifest["surfaces"]:
-            v2.require(isinstance(s, dict) and isinstance(s.get("rest"), dict), "results.json#/surfaces")
+            v2.require(isinstance(s, dict) and isinstance(s.get("surface_id"), str) and isinstance(s.get("rest"), dict),
+                       "results.json#/surfaces")
             ref = _verify(folder, {k: v for k, v in s["rest"].items() if k != "base"})
             # the file a surface names must be that surface's geometry, not merely a file whose digest was copied along
             shape = results.read_json_member(folder, ref["path"])

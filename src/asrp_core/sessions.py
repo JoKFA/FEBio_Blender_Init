@@ -55,6 +55,14 @@ def _check_seal(meta):
                             "session.json#/solver_settings")
 
 
+def _check_policy(meta):
+    """Never judged by this program's own rules in place of the pinned ones; a missing policy is the seal's refusal
+    (G-41). Both writers check it after the format and before the build is read (3.2, G-49)."""
+    if "policy" in meta and meta["policy"] != sr.POLICY:
+        raise RevisionError("unsupported", "The session is pinned to submission rules this program does not have",
+                            "session.json#/policy", sr.POLICY, meta["policy"])
+
+
 def _env(exe, threads):
     return dict(executable_name=exe.name, executable_sha256=sr.file_ref(exe.parent, exe.name, "executable")["sha256"],
                 threads_requested=threads, threads_effective=febio.threads_used(threads),
@@ -242,10 +250,7 @@ def _reuse(session, meta, ident, state_id, snapshot):
 
 def _advance(session, meta, args):
     v2.require(v2.number(args.timeout) and args.timeout > 0, "--timeout")
-    # never judged by this program's own rules in place of the pinned ones; a missing policy is the seal's refusal
-    if "policy" in meta and meta["policy"] != sr.POLICY:
-        raise RevisionError("unsupported", "The session is pinned to submission rules this program does not have",
-                            "session.json#/policy", sr.POLICY, meta["policy"])
+    _check_policy(meta)
     snapshot = build.load(session / "build")  # reads and verifies only: the build's own refusal comes first
     _check_seal(meta)  # before the solver, a reuse or the parent's cache is touched
     if snapshot.record["build_id"] != meta["build_id"]:
@@ -326,20 +331,21 @@ def clear_archive(args):
     no longer be continued from. Its digests are not checked: clearing is the remedy for a damaged cache."""
     session, meta = _session(args)
     with session_store.writer(session):
-        _check_seal(meta)
-        v2.require(v2.digest(args.state), "--state", "Expected a published state ID")
-        folder = session_store.state_folder(session, args.state)
-        if not folder.is_dir():
-            raise RevisionError("missing", "No such published state in this session", "--state")
-        # Before anything is removed: the session's build and the state are what this program reads. The cache
-        # bytes are not looked at.
+        # Before anything is removed, in `advance`'s order (format, policy, build, seal, build id): the session's
+        # build and the state are what this program reads. The cache bytes are not looked at.
+        _check_policy(meta)
         record = results.read_json_member(session / "build", build.NAME)
         if record.get("format") != build.FORMAT:
             raise RevisionError("unsupported_format", "Unsupported build", "build.json#/format", build.FORMAT,
                                 record.get("format"))
+        _check_seal(meta)
         if (record.get("build_id") != meta["build_id"]
                 or sr.digest({k: v for k, v in record.items() if k != "build_id"}) != meta["build_id"]):
             raise RevisionError("digest_mismatch", "Session build differs", "build.json#/build_id")
+        v2.require(v2.digest(args.state), "--state", "Expected a published state ID")
+        folder = session_store.state_folder(session, args.state)
+        if not folder.is_dir():
+            raise RevisionError("missing", "No such published state in this session", "--state")
         identity = sr.read_identity(folder)
         if (sr.digest(identity) != args.state or identity["session_id"] != meta["session_id"]
                 or identity["build_id"] != meta["build_id"]):

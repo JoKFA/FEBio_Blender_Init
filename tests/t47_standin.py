@@ -69,8 +69,9 @@ Added for the last review round (G-33, G-38), each a spec key and each changing 
   ` *  ERROR  *` header and the closing row of stars) before the termination banner, as real FEBio prints a failure;
 - `last_converged_token` (text): the log's LAST `converged at time` line carries this text instead of the 6-digit
   rendering (the planned end judged at the log's print precision, G-33);
-- `converged_order` (`"swap"`, `"repeat"` or `"ties"`): the log's first two converged times swap places (a time goes
-  back: refused, G-38/G-40), or the second repeats the first, or the last three all carry the planned end's text, as
+- `converged_order` (`"swap"`, `"repeat"`, `"ties"` or `"nan"`): the log's first two converged times swap places (a
+  time goes back: refused, G-38/G-40), or the second repeats the first, or the first reads `nan` (not finite: refused,
+  G-50), or the last three all carry the planned end's text, as
   real FEBio prints steps at a large absolute time that its 6 digits cannot tell apart (G-40: ties are healthy; the
   last one, the planned end, is untouched);
 - `no_contact_pairs` (true, G-43): the log says `No contact pairs found` just before the normal termination banner and
@@ -508,6 +509,8 @@ def main(argv: list[str]) -> int:
     if spec.get("converged_order") == "ties" and len(converged) >= 3:
         for k in converged[-3:-1]:
             lines[k] = lines[converged[-1]]
+    elif spec.get("converged_order") == "nan" and len(converged) >= 3:
+        lines[converged[0]] = "------- converged at time : nan"
     elif spec.get("converged_order") and len(converged) >= 3:
         a, b = converged[:2]
         lines[a], lines[b] = (lines[b], lines[a]) if spec["converged_order"] == "swap" else (lines[a], lines[a])

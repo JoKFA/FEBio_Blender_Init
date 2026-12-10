@@ -26,6 +26,7 @@ The solver is tests/t47_standin.py. It ignores a rigid BC's multiplier (FEBio wo
 matter here: the G-27 tests require the refusal before any solver starts.
 """
 
+import copy
 import dataclasses
 import json
 import math
@@ -516,7 +517,66 @@ def _non_rigid_track(folder: Path):
     return edit
 
 
-FOLDER_EDITS = {"a rigid track that is not rigid but moves the rest vertices like the sealed one": _non_rigid_track}
+def _rest_format_said_otherwise(m):
+    """G-45: a package surface's rest reference has format `asrp-rest-mesh/1`; the reader derives it."""
+    m["surfaces"][0]["rest"]["format"] = "asrp-rest-mesh/2"
+
+
+def _rest_path_in_another_surfaces_folder(folder: Path):
+    """G-45: surface a's own, unchanged rest bytes also stored under `surfaces/<b>/rest_copy.json` (another surface's
+    folder) and a's rest reference pointing there, digest and size true. Every digest, the fingerprint and the stream
+    headers agree; only the rule that the path is `surfaces/<surface_id>/rest.json` refuses it. `edit.undo` removes
+    the copy."""
+    def edit(m):
+        a, b = _same_size_bones(m)
+        source = Path(folder) / a["rest"]["path"]
+        if not source.is_file():  # a live state: the rest surface is the session's build/ member
+            source = Path(folder).parent.parent / "build" / a["rest"]["path"]
+        target = Path(folder) / "surfaces" / b["surface_id"] / "rest_copy.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+
+        def undo():
+            target.unlink()
+            for folder_ in (target.parent, target.parent.parent):  # only the folders this edit made (live state)
+                if not any(folder_.iterdir()):
+                    folder_.rmdir()
+        edit.undo = undo
+        a["rest"]["path"] = f"surfaces/{b['surface_id']}/rest_copy.json"
+    return edit
+
+
+def _duplicated_surface(m):
+    """G-46: the first rigid surface listed twice, with its streams and its rigid track, appended in the order the
+    derivation would give a duplicated name (so only the duplication itself differs)."""
+    track = m["rigid_tracks"][0]
+    sid = track["surface_id"]
+    m["surfaces"].append(copy.deepcopy(next(s for s in m["surfaces"] if s["surface_id"] == sid)))
+    m["streams"] += [copy.deepcopy(r) for r in m["streams"] if r["surface_id"] == sid]
+    m["rigid_tracks"].append(copy.deepcopy(track))
+
+
+def _final_header_deleted(folder: Path):
+    """G-47: the header of one `final` stream deleted from the folder and the manifest saying that stream is
+    unavailable (no display processing), as a reader that took a missing header for "no final layer" would. The
+    test puts the header back through `edit.undo`."""
+    def edit(m):
+        row = m["streams"][_final_stream(m)]
+        header = Path(folder) / row["header"]["path"]
+        saved = header.read_bytes()
+        header.unlink()
+        edit.undo = lambda: header.write_bytes(saved)
+        row.update(available=False, reason="no_display_processing", producer=None, header=None, array=None,
+                   dtype=None, first_row=None, shape=None)
+        row.pop("base", None)
+    return edit
+
+
+EDITS["a package surface's rest format said otherwise (G-45)"] = _rest_format_said_otherwise
+EDITS["a surface listed twice with its streams and track (G-46)"] = _duplicated_surface
+FOLDER_EDITS = {"a rigid track that is not rigid but moves the rest vertices like the sealed one": _non_rigid_track,
+                "a final header deleted and its stream said unavailable (G-47)": _final_header_deleted,
+                "a rest path in another surface's folder (G-45)": _rest_path_in_another_surfaces_folder}
 ALL_EDITS = [*EDITS, *FOLDER_EDITS]
 
 
@@ -537,11 +597,13 @@ def test_g24_a_manifest_that_says_less_or_other_than_its_evidence_is_refused_by_
     manifest."""
     s, live, package = kept
     folder = live if where == "live" else package
-    original = rewrite(folder / "results.json", edit_of(label, folder))
+    edit = edit_of(label, folder)
+    original = rewrite(folder / "results.json", edit)
     try:
         outcomes = _readers(folder, world, tmp_path)
     finally:
         (folder / "results.json").write_bytes(original)
+        getattr(edit, "undo", lambda: None)()
     accepted = [name for name, proc in outcomes if proc.returncode == 0]
     assert accepted == [], (where, label, accepted)
 
@@ -553,11 +615,13 @@ def test_g24_reuse_verifies_the_state_with_the_same_complete_reader(world, kept,
     same identity is refused, never computed over)."""
     s, live, _ = kept
     before = ts.pointer(s)
-    original = rewrite(live / "results.json", edit_of(label, live))
+    edit = edit_of(label, live)
+    original = rewrite(live / "results.json", edit)
     try:
         proc, _ = ts.advance_in(world, s, "root", world.seg["root"], "g24_reuse")
     finally:
         (live / "results.json").write_bytes(original)
+        getattr(edit, "undo", lambda: None)()
     assert proc.returncode != 0, proc.stdout
     assert ts.pointer(s) == before
 
@@ -572,6 +636,17 @@ def test_g25_advance_refuses_a_session_pinned_to_a_policy_it_does_not_know(world
     proc, _, journal = go(world, s, "root", moving_root(), "g25a")
     refused(proc, "unsupported", "session.json#/policy")
     assert ts.names(s) == [] and ts.calls(journal) == []
+
+
+def test_g49_clear_archive_refuses_a_policy_it_does_not_know_like_advance_and_removes_nothing(world):
+    """Final agy pass, G-49 (2.9 `clear-archive`, 3.2 "会话封存"): the policy is checked like `advance` does, before the
+    seal: another value is `unsupported` at session.json#/policy (not the seal's digest_mismatch), the cache stays."""
+    s = rooted(world, "g49")
+    state = ts.sd(s, "root")
+    before = ts.tree(state)
+    rewrite(s.path / "session.json", lambda m: m.update(policy="asrp-session-checks/999"))
+    refused(ts.clear(s, "root"), "unsupported", "session.json#/policy")
+    assert ts.names(s) == [s.states["root"]] and ts.tree(state) == before
 
 
 @pytest.mark.parametrize("member, folder_of", [("state.json", "state"), ("build.json", "build")])
@@ -838,10 +913,16 @@ def _plan_missing(m):
     del m["output_plan"]  # G-41: a missing sealed member is as much a change as an edited one
 
 
+def _policy_missing(m):
+    del m["policy"]  # G-41, G-49: a missing policy is the seal's mismatch, from both commands
+
+
 @pytest.mark.parametrize("command, edit", [
     ("advance", _substeps_changed), ("clear-archive", _substeps_changed),
-    ("advance", _plan_missing), ("clear-archive", _plan_missing)],
-    ids=["advance-settings", "clear-settings", "advance-plan-missing", "clear-plan-missing"])
+    ("advance", _plan_missing), ("clear-archive", _plan_missing),
+    ("advance", _policy_missing), ("clear-archive", _policy_missing)],
+    ids=["advance-settings", "clear-settings", "advance-plan-missing", "clear-plan-missing",
+         "advance-policy-missing", "clear-policy-missing"])
 def test_g37_a_session_edited_after_create_is_refused_by_digest_before_it_runs_or_removes_anything(world, command, edit):
     """Sol review, agy note, G-37 (3.2 "会话封存"): editing a locked member of session.json (the substeps)
     changes what the next state is computed with while its identity records the old values. `advance` and `clear-archive`
@@ -864,13 +945,14 @@ def test_g37_a_session_edited_after_create_is_refused_by_digest_before_it_runs_o
 # --- G-38: the restart cache is checked before it is sealed -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("order, ok", [("swap", False), ("repeat", True), ("ties", True)])
+@pytest.mark.parametrize("order, ok", [("swap", False), ("repeat", True), ("ties", True), ("nan", False)])
 def test_g40_converged_times_may_tie_but_never_go_back(world, order, ok):
     """Sol review G-38, narrowed by G-40: FEBio prints converged times with 6 significant digits, so healthy steps at a
     large absolute time print equal tokens (Astra measured `10000, 10000, 10000`). The stand-in swaps the first two
     times (a time goes back, like Sol's 0.2 -> 0.1 -> 0.3: refused), repeats the first (a tie: accepted), or prints
     the last three times as the planned end's text (a tie at the end: accepted). The last time is the planned end in
-    all three."""
+    all three. G-50: a non-final time printed as `nan` is refused like an unreadable one (every comparison with nan
+    is false, so an order check alone lets it through)."""
     s = fresh(world, "g40o")
     proc, _, journal = go(world, s, "root", moving_root(), f"g40_{order}", converged_order=order)
     assert len(ts.calls(journal)) == 1
