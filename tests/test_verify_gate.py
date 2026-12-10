@@ -241,6 +241,7 @@ def test_addon_changes_get_fast_in_auto_and_only_smoke_in_merge(
     example_tiers, monkeypatch, recorded_steps,
 ):
     monkeypatch.setattr(verify, "changed_files", lambda: [ADDON_CHANGE])
+    monkeypatch.setattr(verify, "report_added_lines", lambda: None)
     verify.main(["--level", "auto"])
     assert_fast_steps(recorded_steps)
     steps = verify.plan("merge", [ADDON_CHANGE], blender=BLENDER)
@@ -293,7 +294,7 @@ def test_merge_reports_added_lines_without_failing(production, tests, ratio, war
     verify.main(["--level", "merge"])
     output = capsys.readouterr().out
     assert f"production {production}, tests {tests}, tools 7, tests/production {ratio}" in output
-    assert ("check the card's weight tier" in output) is warn
+    assert ("tests/production exceeds 2" in output) is warn
     assert "verify PASSED" in output
 
 
@@ -546,7 +547,7 @@ def test_main_dispatches_auto_and_aliases_in_plan_order(argv, level, files, exam
     monkeypatch.setattr(verify, "report_added_lines", lambda: reported.append(True))
     verify.main(argv)
     assert recorded_steps == verify.plan(level, files)
-    assert bool(reported) == (level == "release")  # a card closes with release, so the line ratio is printed there
+    assert bool(reported) == (level != "docs")  # each slice ends with fast, so the line ratio is printed there
 
 
 @pytest.mark.parametrize("argv", [["--level", "unknown"], ["--level"], ["--level", "fast", "extra"], ["merge"]])
@@ -561,6 +562,7 @@ def test_main_rejects_invalid_arguments(argv, recorded_steps, capsys):
 
 def test_main_stops_at_the_first_failing_step(example_tiers, monkeypatch):
     monkeypatch.setattr(verify, "changed_files", lambda: [])
+    monkeypatch.setattr(verify, "report_added_lines", lambda: None)
     calls = []
 
     def run(cmd, *args, **kwargs):
