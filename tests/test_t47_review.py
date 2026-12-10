@@ -30,6 +30,7 @@ import copy
 import dataclasses
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -986,3 +987,50 @@ def test_g38_a_non_empty_file_that_is_not_a_febio_dump_is_refused_before_publish
     err = refused(proc, "solver_failed")
     assert says in json.dumps(err).lower(), err
     assert len(ts.calls(journal)) == 1 and ts.names(s) == [] and ts.pointer(s) == before
+
+
+# --- `session advance --segment` given a symbolic link --------------------------------------------------------------------
+
+
+def linked_segment(tmp_path: Path, doc) -> tuple[Path, Path]:
+    """`<tmp>/shared/seg_03.json` and a link `<tmp>/links/latest.json` to it (other folder, other name)."""
+    target = ts.write_segment(tmp_path / "shared", "seg_03.json", doc)
+    link = tmp_path / "links" / "latest.json"
+    link.parent.mkdir()
+    try:
+        os.symlink(target, link)
+    except OSError as exc:
+        pytest.skip(f"cannot create a symbolic link here: {exc}")
+    return target, link
+
+
+def test_advance_given_a_symbolic_link_reads_the_file_it_points_to_exactly_as_the_target_path_would(world, tmp_path):
+    """store-and-results-interface.md 2.9 `session advance --segment`: a link to a valid child segment in another folder
+    under another name gives the same effective input, so the same state: the second call, by the target path, is a
+    reuse of the state the first call published, with no second solver run."""
+    s = rooted(world, "lnk")
+    parent = s.states["root"]
+    target, link = linked_segment(tmp_path, ts.child_a_doc())
+    env, journal = ts.journal_env(world, "lnk")
+    out = c.ok(ts.advance(s.path, parent, link, env))
+    assert len(ts.calls(journal)) == 1 and out["state_id"] in ts.names(s)
+    again = c.ok(ts.advance(s.path, parent, target, env))
+    assert again["state_id"] == out["state_id"] and again["reused"] is True, again
+    assert len(ts.calls(journal)) == 1 and ts.names(s) == sorted([parent, out["state_id"]])
+
+
+def test_advance_given_a_link_to_a_segment_with_a_bad_row_names_the_link_not_the_target_and_runs_no_solver(
+        world, tmp_path):
+    """store-and-results-interface.md 3.1 table: a row that is not a three-vector is `invalid` at
+    `<segment>#/landmarks/<channel>/<i>`, `<segment>` being the file as the user gave it (the link's name, no folder);
+    refused before any solver, nothing published."""
+    s = rooted(world, "lnkbad")
+    parent = s.states["root"]
+    doc = ts.child_a_doc()
+    doc["landmarks"]["lm_a"][1] = [0.0, 0.2]  # two numbers, not a 3-vector
+    _, link = linked_segment(tmp_path, doc)
+    env, journal = ts.journal_env(world, "lnkbad")
+    before = ts.names(s)
+    err = refused(ts.advance(s.path, parent, link, env), "invalid", "latest.json#/landmarks/lm_a/1")
+    assert "shared" not in json.dumps(err) and str(tmp_path) not in json.dumps(err), err
+    assert ts.calls(journal) == [] and ts.names(s) == before
