@@ -209,6 +209,7 @@ jobs:
           import os
           import subprocess
           import sys
+          import tempfile
           import time
           import xml.etree.ElementTree as ET
           from collections import Counter
@@ -254,9 +255,14 @@ jobs:
           code, verdict = 0, "nothing to run"
           if picked:
               junit = Path(os.environ["RUNNER_TEMP"]) / "heavy-junit.xml"
+              # A short folder for pytest's temporary files, on the drive of the default one. This machine's default
+              # (the user's temporary folder, then pytest's own two levels) is 70 characters long, and a session's
+              # full path may not be longer than 100 (MAX_OUT_PATH in src/asrp_core/sessions.py): the first run
+              # here refused 17 tests for that alone. Only this machine's folder is shortened; the limit is as it was.
+              short = Path(Path(tempfile.gettempdir()).anchor) / "t"
               began = time.monotonic()
-              code = subprocess.run(verify.PYTEST + picked + [f"--junitxml={junit}"], cwd=verify.REPO,
-                                    env={**os.environ, "ASRP_SLOW": "1"}).returncode
+              code = subprocess.run(verify.PYTEST + picked + [f"--junitxml={junit}", f"--basetemp={short}"],
+                                    cwd=verify.REPO, env={**os.environ, "ASRP_SLOW": "1"}).returncode
               took = time.monotonic() - began
               passed, skipped, no_febio, other, seconds = 0, Counter(), [], [], Counter()
               for case in ET.parse(junit).iter("testcase") if junit.is_file() else []:
@@ -282,7 +288,8 @@ jobs:
                   code, verdict = 0, "nothing failed"
               page += [f"- Tests: **{passed} passed, {sum(skipped.values())} skipped, {len(no_febio)} failed only "
                        f"because FEBio is not installed here, {len(other)} failed for another reason**.",
-                       f"- pytest: {took:.0f} s."]
+                       f"- pytest: {took:.0f} s. Its temporary files were under `{short}`: this machine's default "
+                       "folder is too long for the 100 character limit on a session's full path."]
               if other:
                   by_file = Counter(row.split("::")[0] for row in other).most_common(20)
                   page += ["", "Failed for another reason, by test file: "
