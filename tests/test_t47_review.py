@@ -334,6 +334,8 @@ def test_g23_a_child_of_a_half_turn_continues_from_the_sign_its_parent_sent(plai
     for f, angle in ((2, -PI), (3, want)):
         w = rotation_at(sent, "plate", f, root.rigid_bcs())
         assert abs(w[0] - angle) <= 1e-9 and abs(w[1]) <= 1e-9 and abs(w[2]) <= 1e-9, (label, f, w.tolist())
+    result = s.path / out["results"]
+    assert c.ok(c.cli("results", "inspect", result, "--deep")) == c.ok(c.cli("results", "inspect", result))
 
 
 def test_g23_a_child_that_turns_to_the_other_side_of_its_parents_half_turn_is_refused(plain, minus_half):

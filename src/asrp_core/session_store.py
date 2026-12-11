@@ -14,6 +14,7 @@ import errno
 import os
 import shutil
 from contextlib import contextmanager
+from pathlib import Path
 from uuid import uuid4
 
 from asrp_core import revision_store as store
@@ -23,6 +24,10 @@ LOCK = ".writer.lock"
 CURRENT = "current.json"
 CURRENT_FORMAT = "asrp-session-current/1"
 CACHE = "cache"
+ATTEMPT_RECORD = "attempt.json"
+ATTEMPT_FORMAT = "asrp-work-attempt/1"
+BINARY_SUFFIXES = {".dmp", ".xplt", ".npy"}
+PARTIAL_SUFFIXES = {".part", ".partial", ".tmp"}
 
 
 @contextmanager
@@ -66,27 +71,194 @@ def set_current(session, session_id, state_id):
 class Attempt:
     """One attempt's private folder and its line in `work/active.json`."""
 
-    def __init__(self, session, end_frame):
+    def __init__(self, session, session_id, end_frame, order):
         self.id = str(uuid4())
         self.work = session / "work" / self.id
         self.folder = self.work / "solve"
         self.console = self.work / "solver-console.txt"  # outside FEBio's working folder
         self.active = session / "work" / "active.json"
         self.end_frame = end_frame
-        self.folder.mkdir(parents=True)
+        self.work.mkdir()
+        self.record = dict(format=ATTEMPT_FORMAT, attempt_id=self.id, session_id=session_id, order=order,
+                           phase="preparing", end_frame=end_frame, solver_pid=None)
+        self._record()
+        self.folder.mkdir()
+
+    def _record(self, **members):
+        self.record.update(members)
+        replace_json(self.work / ATTEMPT_RECORD, self.record)
+
+    def solver_started(self, pid):
+        self._record(solver_pid=pid)
+
+    def solver_stopped(self):
+        self.record["solver_pid"] = None
+
+    def solver_stop_failed(self, exc):
+        self.record["solver_stop_error"] = str(exc)
 
     def phase(self, phase, done=None):
         replace_json(self.active, dict(attempt_id=self.id, phase=phase, last_frame=done, end_frame=self.end_frame))
 
     def publish(self, session, state_id):
         """The first publication step: the attempt's folder becomes the state, by one rename."""
+        self._record(phase="publishing", state_id=state_id, solver_pid=None)
         if not store.install_new(self.folder, state_folder(session, state_id)):
             raise RevisionError("conflict", "State already published", state_id)
+
+    def fail(self, phase, cause):
+        if not self.folder.is_dir():
+            return  # A successful rename followed by a pointer failure is already a published state.
+        failures = []
+        try:
+            self.phase(phase)
+        except OSError as exc:
+            failures.append(str(exc))
+        try:
+            failures.extend(_trim_binaries(self.work, self.record))
+        except OSError as exc:
+            failures.append(str(exc))
+        try:
+            self._record(phase=phase, failure=str(cause) or phase, cleanup_errors=failures)
+        except OSError as exc:
+            if isinstance(cause, RevisionError):
+                cause.details["message"] += f" (Could not write failure diagnostics: {exc})"
 
     def finish(self):
         self.active.unlink()
         self.console.unlink()
+        (self.work / ATTEMPT_RECORD).unlink()
         self.work.rmdir()
+
+
+def _plain_dir(path):
+    return not path.is_symlink() and not path.is_junction() and path.is_dir()
+
+
+def _still_running(pid):
+    if type(pid) is not int or not 0 < pid <= 0xffffffff:
+        return False
+    # The recorded process can outlive a killed writer. Never touch its private outputs while it may still write.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = wintypes.DWORD, wintypes.BOOL, wintypes.DWORD
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE only
+    if not handle:
+        return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such process
+    try:
+        kernel.WaitForSingleObject.argtypes = wintypes.HANDLE, wintypes.DWORD
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        return kernel.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0: process exited
+    finally:
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel.CloseHandle(handle)
+
+
+def _trim_binaries(work, record):
+    solve = work / "solve"
+    if not _plain_dir(solve):
+        return []
+    if _still_running(record.get("solver_pid")):
+        return ["Solver process may still hold the private outputs"]
+    errors = []
+
+    def walk_error(exc):
+        errors.append(str(exc))
+
+    for root, dirs, files in os.walk(solve, onerror=walk_error):
+        folder = Path(root)
+        dirs[:] = [name for name in dirs if _plain_dir(folder / name)]
+        for name in files:
+            path = folder / name
+            suffix = path.suffix.casefold()
+            if suffix in PARTIAL_SUFFIXES:
+                suffix = path.with_suffix("").suffix.casefold()
+            if suffix in BINARY_SUFFIXES:
+                try:
+                    if path.is_symlink() or path.is_junction():
+                        continue
+                    path.unlink()
+                except OSError as exc:
+                    errors.append(str(exc))
+    return errors
+
+
+def _attempts(work, session_id):
+    for folder in work.iterdir():
+        if not store.is_uuid4(folder.name) or not _plain_dir(folder):
+            continue
+        path = folder / ATTEMPT_RECORD
+        if not path.is_file() or path.is_symlink() or path.is_junction():
+            continue
+        try:
+            record = store.strict_json(store.read_regular(folder, path), str(path))
+        except (OSError, RevisionError):
+            continue
+        if (isinstance(record, dict) and record.get("format") == ATTEMPT_FORMAT and record.get("attempt_id") == folder.name
+                and record.get("session_id") == session_id and type(record.get("order")) is int and record["order"] >= 0):
+            yield folder, record
+
+
+def prune_attempts(session, session_id):
+    """Under the writer lock, retain the latest failed or interrupted attempt, according to its persisted order."""
+    work = session / "work"
+    if not _plain_dir(work):
+        raise RevisionError("invalid", "Expected a private work directory without links", "work")
+    attempts = sorted(_attempts(work, session_id), key=lambda pair: (pair[1]["order"], pair[0].name), reverse=True)
+    retained = False
+    for folder, record in attempts:
+        state_id = record.get("state_id")
+        published = (record.get("phase") == "publishing" and isinstance(state_id, str) and store.HEX64.fullmatch(state_id)
+                     and _plain_dir(session / "states" / state_id) and not os.path.lexists(folder / "solve"))
+        if published:
+            _remove_attempt(folder, record)
+            continue
+        if _still_running(record.get("solver_pid")):
+            continue
+        if not retained:
+            retained = True
+            phase = record.get("phase")
+            if phase not in ("failed", "cancelled", "interrupted"):
+                record.update(phase="interrupted", failure="Writer stopped before publishing the attempt")
+            record["solver_pid"] = None
+            try:
+                record["cleanup_errors"] = _trim_binaries(folder, record)
+            except OSError as exc:
+                record["cleanup_errors"] = [str(exc)]
+            _save_cleanup(folder, record)
+        else:
+            _remove_attempt(folder, record)
+    return attempts[0][1]["order"] + 1 if attempts else 0
+
+
+def _save_cleanup(folder, record):
+    try:
+        replace_json(folder / ATTEMPT_RECORD, record)
+    except OSError:
+        pass  # The existing record is still there for the next writer to retry.
+
+
+def _remove_attempt(folder, record):
+    try:
+        # Remove the identifying record last, so partial deletion can be resumed after an interrupted sweep.
+        for member in folder.iterdir():
+            if member.name == ATTEMPT_RECORD:
+                continue
+            if member.is_symlink() or member.is_junction():
+                raise OSError(f"Leaving linked member {member} in the abandoned attempt")
+            if member.is_dir():
+                shutil.rmtree(member)
+            else:
+                member.unlink()
+        (folder / ATTEMPT_RECORD).unlink()
+        folder.rmdir()
+    except OSError as exc:
+        if _plain_dir(folder):
+            record["cleanup_errors"] = [str(exc)]
+            _save_cleanup(folder, record)
 
 
 def clear_cache(session, folder):
@@ -95,7 +267,8 @@ def clear_cache(session, folder):
     work = session / "work"
     work.mkdir(exist_ok=True)
     for left in work.glob("cleared-*"):  # what an interrupted clear renamed out and did not finish deleting
-        shutil.rmtree(left)
+        if store.is_uuid4(left.name.removeprefix("cleared-")) and _plain_dir(left):
+            shutil.rmtree(left)
     cache = folder / CACHE
     if not os.path.lexists(cache):
         return False

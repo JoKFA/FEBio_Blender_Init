@@ -6,6 +6,7 @@ plate end (`probe_doc(tag)`, one tag per request, so no request is reused by acc
 """
 
 import json
+import os
 import re
 import shutil
 import time
@@ -238,6 +239,47 @@ def test_a_run_whose_log_fails_while_its_restart_files_are_complete_is_solver_fa
     unchanged(s, snaps, ptr, listing)
     out, _ = ts.advance_ok(w, s, s.states["root"], segment, "log_fails_again")
     assert out["reused"] is False and ts.current(s.path) == out["state_id"]
+
+
+@pytest.mark.parametrize("writer", ["advance", "clear-archive"])
+def test_failed_attempts_keep_text_and_the_next_writer_keeps_the_latest_failure(world, writer):
+    w = world
+    s = ts.session(w, "failed_cleanup", ("root", "a"))
+    before = snapshot(s)
+    attempt_dirs = []
+    probe = ts.seg(w, "failed_cleanup", ts.probe_doc(77))
+    for tag in ("first", "second"):
+        proc, _ = ts.advance_in(w, s, s.states["root"], probe, tag, defect="no_final_dump", fail_on="restart")
+        assert c.error(proc)["code"] == "solver_failed"
+        attempt = s.path / "work" / active(s)["attempt_id"]
+        attempt_dirs.append(attempt)
+        expected_text = {"continue.rst", "model.log", "positions.txt", "solver-console.txt"}
+        files = files_under(attempt)
+        assert expected_text <= {file.name for file in files}
+        assert all(file.suffix not in (".dmp", ".xplt", ".npy") for file in files)
+    unchanged(s, *before)
+    first, second = attempt_dirs
+    assert first.is_dir() and second.is_dir()
+    newer = time.time() + 3600
+    os.utime(first, times=(newer, newer))  # Directory mtime now picks the wrong failure.
+    partial = second / "solve" / "state.dmp.partial"
+    partial.write_bytes(b"unfinished binary")
+    text = second / "solve" / "positions.txt"
+    original = text.read_bytes()
+    diagnostic = second / "solve" / "state.dmp.txt"
+    diagnostic.write_bytes(b"archive diagnostics")
+    unknown = s.path / "work" / "unrelated.txt"
+    unknown.write_bytes(b"external note")
+    if writer == "advance":
+        out, _ = ts.advance_ok(w, s, s.states["root"], probe, "after_failures")
+        assert not out["reused"]
+    else:
+        assert c.ok(ts.clear(s, "a", w.env))["removed"]
+        assert ts.pointer(s) == before[1] and ts.names(s) == before[2]
+    assert not first.exists() and not partial.exists() and text.read_bytes() == original
+    assert unknown.read_bytes() == b"external note"
+    assert diagnostic.read_bytes() == b"archive diagnostics"
+    assert ts.tree(ts.sd(s, "root")) == before[0]["root"]
 
 
 def _coords(w) -> dict[int, np.ndarray]:
@@ -1051,6 +1093,8 @@ def test_each_comparison_state_keeps_position_velocity_and_stress_of_everything_
         assert [t for t, _ in recs] == pytest.approx([f / ts.FPS for f in frames], abs=1e-8), (name, file)
         for t, rws in recs:
             assert [r[0] for r in rws] == ids[key] and all(len(r) == 1 + width[key] for r in rws), (name, file, t)
+    state = ts.sd(comparison, name)
+    assert c.ok(c.cli("results", "inspect", state, "--deep")) == manifest(state)
 
 
 def test_the_two_lineages_never_share_a_state_and_differ_only_in_the_plan(world, comparison):

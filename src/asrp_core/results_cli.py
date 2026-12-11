@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from asrp_core import results
@@ -17,12 +18,20 @@ def _sha256_text(text: str) -> str:
 
 def _inspect(args: argparse.Namespace) -> int:
     try:
+        started = time.monotonic() if args.deep else None
         read = results.inspect(Path(args.target))
         if args.expect_sha256 is not None and read.sha256 != args.expect_sha256:
             raise RevisionError("digest_mismatch", "The results manifest differs from the expected digest",
                                 args.target, args.expect_sha256, read.sha256)
+        if args.deep:
+            from asrp_core import session_audit
+
+            session_audit.verify(Path(args.target), read.manifest, started=started)
     except RevisionError as exc:
         return error_exit(exc)
+    except KeyboardInterrupt:
+        error_exit(RevisionError("cancelled", "Cancelled by the user"))
+        return 2
     except OSError as exc:
         return error_exit(RevisionError("io", str(exc), exc.filename))
     except (ValueError, RuntimeError, ArithmeticError, TypeError, LookupError) as exc:  # never a traceback
@@ -84,4 +93,5 @@ def add_results_commands(sub) -> None:
                                   allow_abbrev=False)
     command.add_argument("target", metavar="results.json-or-folder")
     command.add_argument("--expect-sha256", type=_sha256_text, metavar="H")
+    command.add_argument("--deep", action="store_true", help="recompute a live session state's results from evidence")
     command.set_defaults(func=_inspect)

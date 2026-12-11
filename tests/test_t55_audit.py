@@ -46,6 +46,26 @@ def edit(path, old: bytes, new: bytes):
     path.write_bytes(data.replace(old, new, 1))
 
 
+def reseal(d, name=None):
+    """Reseal what the ordinary read-back checks: the changed solver file's reference in attempt.json#/solver_files,
+    then attempt.json's own entry in results.json#/evidence. The ordinary read then passes, so only the deep path can
+    tell (2026-12-11: the first version left the references stale and was refused as digest_mismatch before --deep)."""
+    attempt_path, manifest_path = d / "attempt.json", d / "results.json"
+    if name is not None:
+        attempt = json.loads(attempt_path.read_bytes())
+        (ref,) = [r for r in attempt["solver_files"] if r["path"] == name]
+        data = (d / name).read_bytes()
+        ref["sha256"], ref["bytes"] = c.sha(data), len(data)
+        attempt_path.write_bytes(c.canonical(attempt))
+    manifest = json.loads(manifest_path.read_bytes())
+    (entry,) = [e for e in manifest["evidence"] if e["path"] == "attempt.json"]
+    data = attempt_path.read_bytes()
+    entry["sha256"], entry["bytes"] = c.sha(data), len(data)
+    manifest_path.write_bytes(c.canonical(manifest))
+    ordinary = c.cli("results", "inspect", manifest_path)
+    assert ordinary.returncode == 0, ordinary.stderr
+
+
 def tamper_feb(d):
     (d / "model.feb").write_bytes((d / "model.feb").read_bytes() + b"\n")  # one more byte, nothing else
 
@@ -67,11 +87,12 @@ TAMPERS = {"model_feb": (tamper_feb, "model.feb", "invalid"), "model_log": (tamp
 
 @pytest.mark.parametrize("case", sorted(TAMPERS))
 def test_each_changed_piece_of_evidence_is_refused_at_its_own_file(w, chain, case):
-    """Each of the three files is outside the manifest's evidence list: a deep path that skipped the rewrite, the log
-    or the node text would pass the tampered state."""
+    """Each of the three files is resealed after the change: a deep path that skipped the rewrite, the log or the node
+    text would pass the tampered state."""
     copy = sup.copy_session(w, chain)
     tamper, where, code = TAMPERS[case]
     tamper(ts.sd(copy, "a"))
+    reseal(ts.sd(copy, "a"), where)
     err = sup.refusal(deep(copy, "a"), code)
     assert where in str(err["at"]) or where in err["message"], err
 
@@ -116,13 +137,6 @@ def test_another_numpy_version_is_unsupported_naming_numpy_not_invalid(w, chain)
         node = node[k]
     node[keys[-1]] = "0.0.1"
     (d / "attempt.json").write_bytes(c.canonical(attempt))
-    manifest_path = d / "results.json"
-    manifest = json.loads(manifest_path.read_bytes())
-    for e in manifest["evidence"]:
-        if e["path"] == "attempt.json":
-            e["sha256"], e["bytes"] = c.sha((d / "attempt.json").read_bytes()), len((d / "attempt.json").read_bytes())
-    manifest_path.write_bytes(c.canonical(manifest))
-    ordinary = c.cli("results", "inspect", manifest_path)  # the resealed state is a sound one for the ordinary read
-    assert ordinary.returncode == 0, ordinary.stderr
+    reseal(d)
     err = sup.refusal(deep(copy, "a"), "unsupported")
     assert "numpy" in (err["message"] + str(err["at"])).lower()
