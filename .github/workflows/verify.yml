@@ -1,0 +1,303 @@
+# The repository's own checks (tools/verify.py), run on GitHub's Windows machine for every push to a branch, every
+# pull request to main, every merge into main, and by hand (Actions > verify > Run workflow). The workflow keeps no
+# test list and no level rule of its own: tools/verify.py picks the level from what the branch changed, and
+# tests/tiers.py says which heavy tests guard a change (docs/08, section 5).
+#
+#   gate    a push to a branch that already has an open pull request to main is left to the pull request run,
+#           so one commit is not checked twice
+#   verify  the docs level when only documents changed, the fast level otherwise. Red means a real failure.
+#   heavy   the heavy tests that guard the change on a push to a task branch; every heavy test on a pull request,
+#           on main and when run by hand. This machine has no FEBio, no Blender and no lab data from outside the
+#           repository: tests that need them skip and say why, and the Blender steps of the merge level are not run
+#           here, so this does not replace the merge level or the release level on the development machine.
+#
+# The heavy job gives pytest a short temporary folder: a session's full path may be at most 100 characters
+# (asrp_core.sessions.MAX_OUT_PATH), and this machine's default temporary folder is 70 characters long already.
+#
+# No secrets, a read-only token, every action pinned to a commit. Not a required check, but red means a real failure.
+
+name: verify
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:  # a newer push stops the run of the older one on the same branch or pull request
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONIOENCODING: utf-8  # the log is UTF-8: a failure message outside the code page must not stop the run
+  PYTHONDONTWRITEBYTECODE: "1"  # as tools/verify.py does: write nothing into the checkout
+
+jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Leave this push to the pull request run if the branch has an open pull request to main
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if open=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main \
+                -f "head=$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" --jq length); then
+              if [ "$open" != 0 ]; then
+                run=false
+                echo "Not checked in this run: the branch has an open pull request to main, and the pull" \
+                  "request run checks this commit." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "::warning::Could not ask whether a pull request is open; checking this push anyway."
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: verify (${{ github.event_name }})
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      level: ${{ steps.verify.outputs.level }}
+    steps:
+      # The setting most likely to break things: text files get CRLF in the working tree, as a default Git for
+      # Windows writes them. What must stay byte for byte is protected by .gitattributes (docs/08, section 8).
+      - name: Check out with the line endings of a default Git for Windows
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # tools/verify.py compares with the merge base on main
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.11.32"
+          enable-cache: false
+      - name: Install exactly what uv.lock lists
+        run: uv sync --locked
+      # tests/test_t42_python39.py imports the core under the interpreter of the lab's Maya; without one it skips
+      - name: Add a Python 3.9 for the Maya compatibility test
+        run: uv python install 3.9
+      - name: Run the level this change needs
+        id: verify
+        shell: uv run --locked python {0}
+        run: |
+          import os
+          import subprocess
+          import sys
+          import time
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          from pathlib import Path
+
+          sys.path.insert(0, "tools")
+          import verify  # the level rule is verify.py's own
+
+
+          def said_by(*cmd):
+              return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
+          def plain(text, limit=240):  # one line: the start of a message and, when it is long, its end
+              flat = " ".join(str(text).split()).replace("`", "'")
+              return flat if len(flat) <= limit else f"{flat[:100]} ... {flat[105 - limit:]}"
+
+
+          files = verify.changed_files()
+          level = verify.pick_level(files)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"level={level}\n")
+
+          # verify.py runs as it does on a developer's machine; pytest only writes one more file, outside the repo
+          junit = Path(os.environ["RUNNER_TEMP"]) / "verify-junit.xml"
+          began = time.monotonic()
+          run = subprocess.Popen([sys.executable, "tools/verify.py", "--level", level],
+                                 env={**os.environ, "PYTEST_ADDOPTS": f"--junitxml={junit.as_posix()}"},
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                 errors="replace")
+          said = []
+          for line in run.stdout:
+              print(line, end="", flush=True)
+              said.append(line.strip())
+          code = run.wait()
+          took = time.monotonic() - began
+
+          passed, skipped, failed = 0, Counter(), []
+          if junit.is_file():
+              for case in ET.parse(junit).iter("testcase"):
+                  bad = next((child for child in case if child.tag in ("failure", "error")), None)
+                  skip = case.find("skipped")
+                  if bad is not None:
+                      failed.append(f"{case.get('classname')}::{case.get('name')}: {plain(bad.get('message'))}")
+                  elif skip is not None:
+                      skipped[plain(skip.get("message") or "no reason given")] += 1
+                  else:
+                      passed += 1
+              tests = f"**{passed} passed, {sum(skipped.values())} skipped, {len(failed)} failed or in error**"
+          else:
+              tests = "did not run (the log says where verify.py stopped)"
+
+          changed = ("an unknown number of files (no merge base with main)" if files is None
+                     else f"{len(files)} changed file{'' if len(files) == 1 else 's'}")
+          endings = Counter(row.split()[1] for row in said_by("git", "ls-files", "--eol").splitlines() if row.strip())
+          kept = [row for row in said if "tracked files checked" in row
+                  or row.startswith(("verify level:", "Added lines", "Warning:", "--- ", "verify PASSED",
+                                     "verify FAILED"))]
+          page = [f"## verify: {level} level, {'passed' if code == 0 else 'FAILED'}", "",
+                  f"- Level: **{level}**, picked by `tools/verify.py` from {changed}.",
+                  f"- Tests: {tests}.",
+                  f"- Whole run: {took:.0f} s (limit for this level on a developer's machine: "
+                  f"{verify.BUDGET_S.get(level, '-')} s).",
+                  f"- Checkout: `core.autocrlf={said_by('git', 'config', '--get', 'core.autocrlf')}`; "
+                  f"{endings['w/crlf']} of {sum(endings.values())} tracked files have CRLF in the working tree.",
+                  f"- Machine: {os.environ.get('ImageOS', '?')} image {os.environ.get('ImageVersion', '?')}, "
+                  f"Python {sys.version.split()[0]}, {said_by('uv', '--version')}.",
+                  "", "What `tools/verify.py` printed (seconds per step; the tests/production line is not printed "
+                  "at the docs level):", "", "```", *kept, "```"]
+          if skipped:
+              page += ["", "Skipped, by reason:", ""] + [f"- {n} x {why}" for why, n in skipped.most_common()]
+          if failed:
+              page += ["", "Failed or in error:", ""] + [f"- `{row}`" for row in failed[:30]]
+              page += [f"- and {len(failed) - 30} more: see the log"] if len(failed) > 30 else []
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(page) + "\n")
+          sys.exit(code)
+
+  heavy:
+    name: heavy tests (${{ github.event_name }})
+    needs: verify
+    # Also when the fast level is red: the heavy tests' own result is worth having either way.
+    if: ${{ !cancelled() && needs.verify.outputs.level == 'fast' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out with the line endings of a default Git for Windows
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.11.32"
+          enable-cache: false
+      - name: Install exactly what uv.lock lists
+        run: uv sync --locked
+      - name: Run the heavy tests that guard this change (every heavy test on a pull request, on main, by hand)
+        shell: uv run --locked python {0}
+        run: |
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          from pathlib import Path
+
+          sys.path.insert(0, "tools")
+          import verify  # the selection is verify.py's own: tests/tiers.py says which heavy tests guard a change
+
+          NO_FEBIO = "FEBio not found"  # how asrp_core.doctor says that FEBio is not on this machine
+
+
+          def plain(text, limit=240):  # one line: the start of a message and, when it is long, its end
+              flat = " ".join(str(text).split()).replace("`", "'")
+              return flat if len(flat) <= limit else f"{flat[:100]} ... {flat[105 - limit:]}"
+
+
+          files = verify.changed_files()
+          every = verify.heavy_for(None)
+          # a task branch's push runs what guards its change; a pull request, main (where nothing differs from main)
+          # and a run by hand run every heavy test
+          run_all = os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] == "refs/heads/main"
+          picked = every if run_all else verify.heavy_for(files)
+          changed = ("an unknown number of files (no merge base with main)" if files is None
+                     else f"{len(files)} changed file{'' if len(files) == 1 else 's'}")
+          if run_all:
+              where = f"{os.environ['GITHUB_EVENT_NAME']} on {os.environ['GITHUB_REF_NAME']}"
+              selection = f"all {len(every)} heavy tests ({where})"
+          else:
+              selection = f"{len(picked)} of {len(every)} heavy tests: those that guard the {changed}"
+          page = ["- This machine has no FEBio, no Blender and no lab data from outside the repository: tests that "
+                  "need them skip and say why below.",
+                  f"- Selection: {selection}, by `verify.heavy_for` from `tests/tiers.py`."]
+          if not run_all and verify.unguarded(files):
+              page.append(f"- No heavy test guards `{', '.join(verify.unguarded(files))}`, so every heavy test was "
+                          "selected; add it to `tests/tiers.py`.")
+          page.append("- Not run here: the Blender add-on and playback checks of the merge level. "
+                      + ("The release level on the development machine runs them." if run_all else
+                         "This change touches the Blender bridge, so run `uv run python tools/verify.py` on the "
+                         "development machine." if verify.needs_bridge(files) else
+                         "This change does not touch the Blender bridge, so the merge level would not run them "
+                         "either."))
+
+          code, verdict = 0, "nothing to run"
+          if picked:
+              junit = Path(os.environ["RUNNER_TEMP"]) / "heavy-junit.xml"
+              # A short folder for pytest's temporary files, on the drive of the default one. This machine's default
+              # (the user's temporary folder, then pytest's own two levels) is 70 characters long, and a session's
+              # full path may not be longer than 100 (MAX_OUT_PATH in src/asrp_core/sessions.py): the first run
+              # here refused 17 tests for that alone. Only this machine's folder is shortened; the limit is as it was.
+              short = Path(Path(tempfile.gettempdir()).anchor) / "t"
+              began = time.monotonic()
+              code = subprocess.run(verify.PYTEST + picked + [f"--junitxml={junit}", f"--basetemp={short}"],
+                                    cwd=verify.REPO, env={**os.environ, "ASRP_SLOW": "1"}).returncode
+              took = time.monotonic() - began
+              passed, skipped, no_febio, other, seconds = 0, Counter(), [], [], Counter()
+              for case in ET.parse(junit).iter("testcase") if junit.is_file() else []:
+                  seconds[case.get("classname")] += float(case.get("time") or 0)
+                  bad = next((child for child in case if child.tag in ("failure", "error")), None)
+                  skip = case.find("skipped")
+                  if bad is not None:
+                      row = f"{case.get('classname')}::{case.get('name')}: {plain(bad.get('message'))}"
+                      (no_febio if NO_FEBIO in (bad.get("message") or "") + (bad.text or "") else other).append(row)
+                  elif skip is not None:
+                      skipped[plain(skip.get("message") or "no reason given")] += 1
+                  else:
+                      passed += 1
+              if code not in (0, 1) or not junit.is_file() or (code == 1 and not no_febio and not other):
+                  code, verdict = code or 1, f"pytest stopped with exit code {code} (see the log)"
+              elif other:
+                  code, verdict = 1, f"{len(other)} failed for a reason other than the missing FEBio"
+              elif no_febio:
+                  code, verdict = 0, f"nothing failed apart from the {len(no_febio)} that need FEBio"
+              elif not passed:
+                  code, verdict = 0, "nothing ran: every selected test skipped on this machine"
+              else:
+                  code, verdict = 0, "nothing failed"
+              page += [f"- Tests: **{passed} passed, {sum(skipped.values())} skipped, {len(no_febio)} failed only "
+                       f"because FEBio is not installed here, {len(other)} failed for another reason**.",
+                       f"- pytest: {took:.0f} s. Its temporary files were under `{short}`: this machine's default "
+                       "folder is too long for the 100 character limit on a session's full path."]
+              if other:
+                  by_file = Counter(row.split("::")[0] for row in other).most_common(20)
+                  page += ["", "Failed for another reason, by test file: "
+                           + ", ".join(f"{name} {n}" for name, n in by_file) + ".", ""]
+                  page += [f"- `{row}`" for row in other[:30]]
+                  page += [f"- and {len(other) - 30} more: see the log"] if len(other) > 30 else []
+              if no_febio:
+                  page += ["", "Failed only because FEBio is not installed here (known; these should skip):", ""]
+                  page += [f"- `{row}`" for row in no_febio[:30]]
+              if skipped:
+                  page += ["", "Skipped, by reason:", ""] + [f"- {n} x {why}" for why, n in skipped.most_common()]
+              if seconds:
+                  page += ["", "Slowest test files, in seconds:", ""]
+                  page += [f"- {name}: {spent:.0f}" for name, spent in seconds.most_common(10)]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join([f"## heavy tests: {verdict}", "", *page]) + "\n")
+          sys.exit(code)

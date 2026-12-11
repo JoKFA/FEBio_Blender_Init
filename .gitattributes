@@ -4,3 +4,8 @@
 # docs/08 section 10.
 data/** -text
 tests/fixtures/** -text
+
+# .gitignore stays LF on every machine. With core.autocrlf=true its blank lines check out as a lone CR, which git
+# reads as a pattern that matches the repository root itself, so `git check-ignore` calls the root ignored and the
+# guard that keeps Ziva's shapes out of the tree (asrp_core.ziva_compare.check_out_folder) lets the root through.
+.gitignore text eol=lf
