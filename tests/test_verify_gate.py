@@ -117,7 +117,9 @@ def test_named_files_from_file_and_parametrized_node_arguments():
 
 @pytest.fixture
 def git_history(monkeypatch):
-    def install(*, refs=("origin/main", "main"), branch=(), last=(), staged=(), unstaged=(), untracked=()):
+    def install(*, refs=("origin/main", "main"), branch=(), last=(), staged=(), unstaged=(), untracked=(),
+                new_folder=(), fail=()):
+        # new_folder: untracked files in a folder git does not know yet; fail: git actions that exit 128
         ref_names = {
             "origin/main": "origin/main", "refs/remotes/origin/main": "origin/main",
             "main": "main", "refs/heads/main": "main",
@@ -143,8 +145,10 @@ def git_history(monkeypatch):
                 found = [base_by_ref[rev] for rev in revisions if rev in base_by_ref]
                 lines, code = found, 0 if found else 1
             elif action == "status":
+                # like git: without -uall a new folder is one line, the folder itself
+                folders = new_folder if "-uall" in options else sorted({p.rsplit("/", 1)[0] + "/" for p in new_folder})
                 lines = [*(f"M  {path}" for path in staged), *(f" M {path}" for path in unstaged),
-                         *(f"?? {path}" for path in untracked)]
+                         *(f"?? {path}" for path in (*untracked, *folders))]
                 code = 0
             elif action == "ls-files" and ("--others" in options or "-o" in options):
                 lines, code = untracked, 0
@@ -154,6 +158,8 @@ def git_history(monkeypatch):
                 lines, code = diff(revisions, options), 0
             else:
                 pytest.fail(f"Unexpected git query: {cmd}")
+            if action in fail:
+                lines, code = [], 128
             separator = "\0" if "-z" in options else "\n"
             stdout = "".join(f"{line}{separator}" for line in lines)
             if not (kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines")):
@@ -245,6 +251,28 @@ def test_changed_files_falls_back_to_local_main_and_combines_all_changes(git_his
         untracked=("src/new.py",),
     )
     assert verify.changed_files() == ["src/a.py", "src/new.py", "src/staged.py", "src/working.py", "src/z.py"]
+
+
+def test_changed_files_lists_a_file_in_a_new_folder_by_its_own_path(git_history):
+    git_history(new_folder=("src/asrp_core/newpkg/core.py",))
+    assert verify.changed_files() == ["src/asrp_core/newpkg/core.py"]  # the folder alone matches no file guard
+
+
+@pytest.mark.parametrize("action", ["status", "diff"])
+def test_changed_files_is_unknown_when_a_git_query_fails(git_history, action):
+    git_history(branch=("src/a.py",), unstaged=("src/b.py",), fail=(action,))
+    assert verify.changed_files() is None  # unknown selects every heavy test; an empty list would select none
+
+
+def test_the_session_and_lab_v2_helpers_bring_in_the_heavy_tests_that_import_them():
+    # segment.py is read and written by the session modules; tests/lab_v2.py loads the frozen lips-ours store
+    for changed, users in (
+            ("src/asrp_core/segment.py", ("tests/test_t47_lips_real.py", "tests/test_t47_baseline_root.py",
+                                          "tests/test_t47_continuation_real.py", "tests/test_t47_review.py")),
+            ("tests/lab_v2.py", ("tests/test_lab_facts.py", "tests/test_t42_compare.py",
+                                 "tests/test_final_shape.py::test_real_asset_at_rest_gives_the_base"))):
+        picked = verify.heavy_for([changed])
+        assert set(users) <= set(picked), (changed, sorted(set(users) - set(picked)))
 
 
 def test_changed_files_is_unknown_without_either_main_ref(git_history):
