@@ -171,11 +171,11 @@ asrp compare RESULTS ZIVA --object OBJECT --surface SURFACE --ziva-physics STREA
 可传 `--ziva-driver SOURCE_NAME` 和 `--target FILE`。只提供最终层的参考显示面，可选最终流单独比较。
 按封存身份、参考坐标与有序行、真实采样时刻和实际驱动配对，单位从参考来源核对后换一次。驱动或拓扑模型的差别在报告中说明。
 配对的门：顶点数相同（Ziva 包带面表时面表也相同），第 0 帧原序静止坐标逐点差不超过 `1e-4 mm`（Ziva 包 float32 读回的容差；真实嘴唇对实测 `8e-6 mm`），帧数相同，驱动逐帧一致；不符就拒绝并指出第一处。
-可比才写每层逐帧距离及热图。报告另给两项不依赖 Ziva 的参考指标（ADR-25）：一是每个附着的跟随比例，附着把所选表面的顶点绑到一个有刚体轨道的物体时，取附着权重大于 0 的顶点，`Σ(u·r) ÷ Σ(r·r)`（`u` 为物理层实际位移，`r` 为该物体刚体运动带来的位移），以第 0 帧和沉降末帧各作参照，我方与 Ziva 各报一个数，按附着 id 列出，并附建造记录里的附着标签（显示名可改，不作键）；二是给了 `--target` 时训练态（静止形状加 landmark 蒙皮位移、不含物理）、我方最终层、Ziva 最终层到目标的距离及最终 ÷ 初始。没有同一表面的最终流就报告不可用。点数相同不能证明对应；身份或原序错配、缺单位、坏封存、截断、错帧或错运动时拒绝。结果报告无物理通过线。
+可比才写每层逐帧距离及热图。报告另给两项不依赖 Ziva 的参考指标（ADR-25）：一是每个附着的跟随比例，附着把所选表面的顶点绑到一个有刚体轨道的物体时，取附着权重大于 0 的顶点，`Σ(u·r) ÷ Σ(r·r)`（`u` 为物理层实际位移，`r` 为该物体刚体运动带来的位移），以第 0 帧和沉降末帧各作参照，我方与 Ziva 各报一个数，按附着 id 列出（显示名可改，不作键）；二是给了 `--target` 时训练态（静止形状加 landmark 蒙皮位移、不含物理）、我方最终层、Ziva 最终层到目标的距离及最终 ÷ 初始。没有同一表面的最终流就报告不可用。点数相同不能证明对应；身份或原序错配、缺单位、坏封存、截断、错帧或错运动时拒绝。结果报告无物理通过线。
 
 `compare` 的输出键名：`out`（输出文件夹的绝对路径）、`report`（`compare_report.json`）、`pairing`（`vertices`、`faces`、`rest_max_mm`、`rest_gate_mm`、`frames`、`driver`）、`layers`（每层 `max_mm`、`mean_mm` 取逐帧最大，或 `available: false` 与 `reason`）。输出文件夹含 `compare_report.json`、`heatmap.json`、`heatmap_<layer>.f32` 和 `ziva_playback/`。
 
-拒绝码：两个 Ziva 流都没给、结果移动刚体却没给 `--ziva-driver` 为 `usage`；输出已存在为 `conflict`；对象或表面不在清单中为 `selection_mismatch`，所选层不可用为 `layer_unavailable`；Ziva 导出声明的长度单位没有已知换算为 `unsupported`；配对门任一条不符（顶点数、面表、第 0 帧原序静止、帧数与 fps、驱动逐帧）、导出不完整或封存不符、驱动对不上或有歧义都是 `invalid`，`at` 指出第一处；清单所列文件被改为 `digest_mismatch`。
+拒绝码：两个 Ziva 流都没给、结果移动刚体却没给 `--ziva-driver` 为 `usage`；输出已存在为 `conflict`；对象或表面不在清单中为 `selection_mismatch`，所选层不可用为 `layer_unavailable`；Ziva 导出声明的长度单位没有已知换算、所选状态是续算状态（不含第 0 帧，第 0 帧静止门无从配对）为 `unsupported`；配对门任一条不符（顶点数、面表、第 0 帧原序静止、帧数与 fps、驱动逐帧）、导出不完整或封存不符、驱动对不上或有歧义都是 `invalid`，`at` 指出第一处；清单所列文件被改为 `digest_mismatch`。
 
 ### 2.8 v2 导入、迁移、查询
 
@@ -335,7 +335,7 @@ asrp session list-states SESSION
 按状态 ID 排序的 `states`，每项有 `state_id`、`parent_state_id`、实际发布的 `start_frame` 与 `end_frame`。
 缺父时列出原父 ID 与 `missing_parent_ids`，允许多根和空树。
 状态身份、指针、会话归属或树结构矛盾报错；发布竞态无法读取一致快照时提示重试。
-拒绝码：会话或其 `session.json` 不存在为 `missing`；`session.json` 不是 `asrp-session/1` 为 `unsupported_format`；`states/` 里有文件或链接、目录名不是其状态身份的摘要、`parent_state_id` 既非 `null` 也非 64 位十六进制、状态属于别的会话、父链成环、当前指针不指向本会话的状态都是 `invalid`；帧范围取自身份绑定的 `input.json`，它与 `state.json#/identity/input_sha256` 不符为 `digest_mismatch`（`at` 为 `states/<state_id>/input.json`）；缺 `SESSION` 为 `usage`（退出码 2）。
+拒绝码：会话、其 `session.json` 或 `states/` 不存在为 `missing`；`session.json` 的封存摘要不符为 `digest_mismatch`（同 2.9）；`session.json` 不是 `asrp-session/1` 为 `unsupported_format`；`states/` 本身或其中有文件或链接、目录名不是其状态身份的摘要、`parent_state_id` 既非 `null` 也非 64 位十六进制、状态属于别的会话或别的建造、`input.json` 不是 JSON 对象、父链成环、当前指针不指向本会话的状态都是 `invalid`；帧范围取自身份绑定的 `input.json`，它与 `state.json#/identity/input_sha256` 不符为 `digest_mismatch`（`at` 为 `states/<state_id>/input.json`）；缺 `SESSION` 为 `usage`（退出码 2）。
 尝试目录不算状态，无缓存也可列出。推进和清档都在会话锁内收拾上一次失败或中断的私有尝试，见 [会话与结果](sessions-and-results.md) 第 1 节。
 
 ### 2.10 `asrp results export-state`

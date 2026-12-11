@@ -31,7 +31,7 @@ def list_motions(folder) -> dict:
     if not folder.is_dir():
         raise RevisionError("missing", "The motion folder does not exist", str(folder))
     out = []
-    for path in sorted(folder.glob("*.json"), key=lambda p: p.name):
+    for path in sorted((p for p in folder.glob("*.json") if not p.is_dir()), key=lambda p: p.name):
         doc = segment.outline(_read(path), str(path))
         out.append(dict(file=path.name, title=doc.get("title"), start_frame=doc["start_frame"],
                         end_frame=doc["end_frame"]))

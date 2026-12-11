@@ -22,7 +22,7 @@ def _raw(manifest, edge, source_root):
         require(name in capture.attrs and name in capture.maps, "scene.json#/source_to_id" + pointer(key))
         return capture.raw_edge(name)
 
-    raise RevisionError("unsupported", "Edge evidence is read only from a Ziva static capture",
+    raise RevisionError("unsupported_format", "Edge evidence is read only from a Ziva static capture",
                         "scene.json#/origin/kind", "ziva_static", kind)
 
 def query(root, manifest, store_id, revision, edge_id, source_root):

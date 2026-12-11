@@ -354,7 +354,15 @@ def test_the_lips_state_against_zivas_aa_export_gives_the_prototypes_numbers(lip
         for key in ("mean_mm", "p95_mm", "max_mm"):
             assert np.allclose(report["layers"][layer][key], fixed["layers"][layer][key], rtol=0, atol=1e-6), (layer, key)
     assert abs(max(report["layers"]["physics"]["max_mm"]) - 7.650962) < 1e-6
-    follow = report["indicators"]["follow"]["lower_lip_on_jaw"]
+    # follow ratios are keyed by attachment id (page 2.7): the lower lip on the jaw is the build's attachment row whose
+    # target is the jaw object (the first rigid track), read from the state's build record
+    session_folder = Path(lips[0]).parent.parent.parent
+    jaw = json.loads(Path(lips[0]).read_bytes())["rigid_tracks"][0]["object_id"]
+    records = [json.loads((session_folder / "build" / row["record"]["path"]).read_bytes())
+               for row in json.loads((session_folder / "build" / "build.json").read_bytes())["attachments"]]
+    (lip_row,) = [row for row in records if row["target_object_id"] == jaw and row["source_surface_id"] == lips[1]["surface_id"]]
+    assert lip_row["id"] in report["indicators"]["follow"] and "lower_lip_on_jaw" not in report["indicators"]["follow"]
+    follow = report["indicators"]["follow"][lip_row["id"]]
     assert follow["vertices"] == 76 and set(follow["by_reference_frame"]) == {"0", "14"}
     assert abs(follow["by_reference_frame"]["0"]["ziva"]["moved_mean_mm"] - 11.80) < 0.01  # docs/13 E-15, frame 36
     assert follow["measured_at_frame"] == 36

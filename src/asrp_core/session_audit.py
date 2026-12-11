@@ -151,7 +151,9 @@ def verify(target, manifest, *, started=None):
         if time.monotonic() - start >= 10:
             print(f"Deep audit: {stage}", file=sys.stderr, flush=True)
 
-    folder = (target.parent if target.name.casefold() == results.RESULTS_NAME else target).resolve()
+    named = target.name.casefold() == results.RESULTS_NAME  # a folder called results.json is a folder (results.py)
+    file = named and (target.is_symlink() or target.is_junction() or not target.is_dir())
+    folder = (target.parent if file else target).resolve()
     session, meta, identity, attempt = _verified_context(folder)
     progress("verifying the build")
     snapshot = build.load(session / "build")

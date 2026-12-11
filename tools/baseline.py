@@ -21,7 +21,6 @@ GENERATED_SOLVER_INPUT = "model.feb"
 LAYERS = {"physics": "playback.pc2", "final": "playback_final.pc2"}
 PC2_HEADER = struct.Struct("<12siiffi")
 THREAD_VARIABLES = {"OMP_NUM_THREADS", "MKL_NUM_THREADS"}
-VERDICTS = ("inputs", "geometry", "pc2", "environment")
 
 
 def display_path(layer: str) -> str:
@@ -137,38 +136,6 @@ def check(args: argparse.Namespace) -> int:
     return 0
 
 
-def json_summary(value):
-    if isinstance(value, dict):
-        return {"type": "object", "keys": len(value)}
-    if isinstance(value, list):
-        return {"type": "array", "length": len(value)}
-    if isinstance(value, float) and not math.isfinite(value):
-        return repr(value)
-    return value
-
-
-def first_json_difference(sealed, new, item: str) -> dict | None:
-    """Return one changed value per file so large motions don't flood the report."""
-    if isinstance(sealed, dict) and isinstance(new, dict):
-        for key in sorted(sealed.keys() | new.keys()):
-            if key not in sealed or key not in new:
-                return {"item": f"{item}.{key}", "sealed": json_summary(sealed.get(key, "<missing>")),
-                        "new": json_summary(new.get(key, "<missing>"))}
-            difference = first_json_difference(sealed[key], new[key], f"{item}.{key}")
-            if difference is not None:
-                return difference
-    elif isinstance(sealed, list) and isinstance(new, list):
-        if len(sealed) != len(new):
-            return {"item": f"{item}.length", "sealed": len(sealed), "new": len(new)}
-        for i, (before, after) in enumerate(zip(sealed, new)):
-            difference = first_json_difference(before, after, f"{item}[{i}]")
-            if difference is not None:
-                return difference
-    elif type(sealed) is not type(new) or sealed != new:
-        return {"item": item, "sealed": json_summary(sealed), "new": json_summary(new)}
-    return None
-
-
 def worst_difference(sealed: np.ndarray, new: np.ndarray, mismatches: np.ndarray | None = None) -> tuple[float, dict]:
     with np.errstate(over="ignore"):
         difference = np.abs(new - sealed)
@@ -199,11 +166,11 @@ def judge_cache(path: Path, own: np.ndarray) -> dict:
             "max_readback_error_mm": float(np.abs(decoded - own).max())}
 
 
-def failed_verdicts(error: Exception, names=VERDICTS) -> dict:
-    return {name: {"passed": False, "error": str(error)} for name in names}
-
-
 PAIR_VERDICTS = ("identity", "drive", "environment", "geometry")
+
+
+def failed_verdicts(error: Exception, names=PAIR_VERDICTS) -> dict:
+    return {name: {"passed": False, "error": str(error)} for name in names}
 
 
 def live_manifest(live: Path) -> dict:
@@ -234,7 +201,7 @@ def pair_verdicts(args: argparse.Namespace, record: dict) -> dict:
     except (OSError, ValueError, KeyError, TypeError) as e:
         return {name: {"passed": False, "error": str(e)} for name in PAIR_VERDICTS}
     identity = agreement({
-        "tag": (pair.get("tag"), args.baseline.name),
+        "tag": (pair.get("tag"), args.baseline.resolve().name),  # `.` or `..` names the folder it stands for
         "sealed_manifest_sha256": (pair.get("sealed_manifest_sha256"), sha256(args.baseline / MANIFEST)),
         "sealed_motion_sha256": ((pair.get("sealed_motion") or {}).get("sha256"),
                                  sha256(inside(args.baseline, INPUTS) / "trajectory.json")),

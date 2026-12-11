@@ -222,17 +222,20 @@ def _lineage(root: Path, manifest: dict, digest: str, selection: tuple, surface:
         folder = session_store.state_folder(session, parent)
         if not os.path.lexists(folder / results.RESULTS_NAME):
             raise RevisionError("missing", f"Parent state {parent} is not in the session", f"states/{parent}")
-        try:
-            read = results.inspect(folder / results.RESULTS_NAME)
-        except RevisionError as exc:  # an ancestor's error names the ancestor, not the leaf
-            exc.details["at"] = f"states/{parent}/" + (exc.details.get("at") or "")
-            raise
-        parent_surface, parent_stream = _select(read.manifest, *selection)
-        parent_fps, frames, seconds = _timeline(read.manifest)
+        def named(call, *args):  # every ancestor error names the ancestor, not the leaf
+            try:
+                return call(*args)
+            except RevisionError as exc:
+                exc.details["at"] = f"states/{parent}/" + (exc.details.get("at") or "")
+                raise
+
+        read = named(results.inspect, folder / results.RESULTS_NAME)
+        parent_surface, parent_stream = named(_select, read.manifest, *selection)
+        parent_fps, frames, seconds = named(_timeline, read.manifest)
         if parent_surface["reference_sha256"] != surface["reference_sha256"] or abs(parent_fps - fps) > 1e-9:
             raise _invalid("A parent state's surface or frame rate differs from the child's", f"states/{parent}")
         chain.append((entry(parent, read.sha256, parent_stream, frames), frames, seconds,
-                      _pc2(folder, parent_stream, points, len(frames))))
+                      named(_pc2, folder, parent_stream, points, len(frames))))
         parent_identity = session_results.read_identity(folder)
         if parent_identity["session_id"] != identity["session_id"]:
             raise _invalid("A parent state belongs to another session", f"states/{parent}")

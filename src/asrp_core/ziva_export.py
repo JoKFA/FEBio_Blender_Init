@@ -142,11 +142,13 @@ def read_points(folder, stream_id: str) -> tuple[np.ndarray, list[int]]:
     count = ident["real_frames"]["count"]
     points = np.fromfile(folder / ident["file"]["name"], dtype="<f4").astype(np.float64)
     points = points.reshape(-1, ident["vertices"], 3)[:count]
-    first, last = ident["real_frames"]["first"], ident["real_frames"]["last"]
-    if count and last != first + count - 1:  # the numbers are built as first..first+count-1: only consecutive frames
-        raise ZivaExportError(f"{folder.name}/{ident['file']['name']}: its {count} real frames run from {first} to "
-                              f"{last}, not one after another; their frame numbers cannot be told")
-    return points, list(range(first, first + count)) if count else []
+    listed = [int(f) for f in _stream(session(folder), stream_id, folder)["frames"]][:count]
+    first = listed[0] if listed else None
+    if count and listed != list(range(first, first + count)):  # every listed number, not only its two ends
+        raise ZivaExportError(f"{folder.name}/{ident['file']['name']}: its {count} real frames are listed as "
+                              f"{listed[:8]}{'...' if count > 8 else ''}, not one after another from {first}; "
+                              "their frame numbers cannot be told")
+    return points, listed
 
 
 def rest_faces(folder, stream_id: str) -> tuple[np.ndarray, np.ndarray]:

@@ -167,7 +167,8 @@ def outline(raw, filename) -> dict:
     _metadata(doc, at)
     first, last = doc.get("start_frame"), doc.get("end_frame")
     v2.require(v2.number(doc.get("fps")) and doc["fps"] > 0, at + "/fps")
-    v2.require(v2.count(first) and v2.count(last) and last > first, at + "/end_frame")
+    v2.require(v2.count(first), at + "/start_frame")
+    v2.require(v2.count(last) and last > first, at + "/end_frame")
     for field, width in (("drivers", 16), ("landmarks", 3)):
         group = doc.get(field)
         v2.require(isinstance(group, dict), at + "/" + field, "Expected a channel object")

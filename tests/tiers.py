@@ -103,6 +103,9 @@ HEAVY = {
     "tests/test_t46_real.py": (*T46, *SOLVE, "tools/baseline.py",
                                "tools/check_playback.py", "tests/t46_official.py", "tests/t46_blender_playback.py",
                                "blender_addon/"),
+    # T-55 fix round 2: the add-on's load (sweep, receipt and PC2 checks, rate, timeout, doctor) in one headless Blender
+    # with a fake core (NOT VERIFIED without Blender).
+    "tests/test_t55_playback.py": ("blender_addon/", "tests/t55_blender_loading.py"),
     # T-46 command contracts on a synthetic stand-in solver; the end-to-end milestone stays in fast.
     "tests/test_t46_contract.py": T46,
     # ADR-63 point 2: build, candidate run, results inspect and export through the CLI with the v1 modules unimportable.

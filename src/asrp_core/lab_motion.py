@@ -290,10 +290,14 @@ def _driver(manifest, name):
             raise RevisionError("invalid", f"Driver {name!r} is not a hinge; the lab's jaw column turns a hinge",
                                 "--driver", [d["channel"] for d in hinges], name)
     axis = [float(a) for a in _value(row["hinge"]["axis"])]
-    if max(abs(a - b) for a, b in zip(axis, LAB_WORLD_AXIS)) > 1e-6:
+    pivot = [float(p) for p in _value(row["hinge"]["pivot_mm"])]
+    if len(axis) != 3 or len(pivot) != 3:
+        raise RevisionError("invalid", f"Driver {row['channel']!r} needs a 3-vector axis and pivot_mm", "--driver",
+                            [3, 3], [len(axis), len(pivot)])
+    if max(abs(a - b) for a, b in zip(axis, LAB_WORLD_AXIS, strict=True)) > 1e-6:
         raise RevisionError("unsupported", f"Driver {row['channel']!r} turns about {axis}; the lab's jaw turns about "
                             "world X", "--driver", list(LAB_WORLD_AXIS), axis)
-    return row["channel"], [float(p) for p in _value(row["hinge"]["pivot_mm"])]
+    return row["channel"], pivot
 
 
 def _unit(manifest):
@@ -434,7 +438,7 @@ def convert(motion, revision, out, *, store_root, transitions, starts_at_rest, e
         doc["title"] = title
     doc["source"] = dict(motion_sha256=hashlib.sha256(data).hexdigest(),
                          table_sha256=hashlib.sha256(table_raw).hexdigest(),
-                         motion_hint="/".join(Path(motion).absolute().parts[-3:]), transitions=names, source_unit=unit,
+                         motion_hint="/".join(Path(motion).resolve().parts[-3:]), transitions=names, source_unit=unit,
                          bound_columns=bound, unused_columns=unused)
     raw = json.dumps(doc, ensure_ascii=False, allow_nan=False).encode("utf-8")
     segment.outline(raw, out.name)

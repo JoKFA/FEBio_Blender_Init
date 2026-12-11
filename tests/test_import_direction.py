@@ -18,7 +18,8 @@ REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "asrp_core"
 
 # The v1 modules: the prototype scene, generator and runner, the v1 revision and legacy-run readers, and migration.
-V1 = {"generate", "simulate", "scene", "v1_revision", "legacy_results", "scene_migration", "run_revision", "jobs"}
+V1 = {"generate", "simulate", "scene", "v1_revision", "legacy_results", "scene_migration", "run_revision", "jobs",
+      "candidate_run", "results_candidate", "results_bundle"}
 
 # (importer, v1 module) -> the active card that removes the import, and why it is still there.
 ALLOWED: dict = {}

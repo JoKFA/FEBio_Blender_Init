@@ -19,6 +19,9 @@ def list_states(args) -> dict:
     meta = results.read_json_member(session, "session.json")
     if not isinstance(meta, dict) or meta.get("format") != "asrp-session/1":
         raise RevisionError("unsupported_format", "Unsupported session", "session.json#/format")
+    from asrp_core import sessions  # here: `sessions` dispatches this command
+
+    sessions._check_seal(meta)  # a session.json changed after creation is no listing's ground
     # The pointer is read before the states: a publish renames the state in first and moves the pointer after, so the
     # pointer read here can only name a state the listing below sees (a consistent snapshot without a retry).
     current = results.read_json_member(session, session_store.CURRENT)
@@ -26,7 +29,11 @@ def list_states(args) -> dict:
                and current.get("session_id") == meta["session_id"], session_store.CURRENT)
     states = {}
     folder = session / "states"
-    for entry in sorted(folder.iterdir() if folder.is_dir() else (), key=lambda p: p.name):
+    if not folder.is_symlink() and not folder.exists():
+        raise RevisionError("missing", "The session has no states folder", "states")
+    v2.require(not folder.is_symlink() and not folder.is_junction() and folder.is_dir(), "states",
+               "states must be a plain folder (no file or link)")
+    for entry in sorted(folder.iterdir(), key=lambda p: p.name):
         at = f"states/{entry.name}/state.json"
         v2.require(not entry.is_symlink() and not entry.is_junction() and entry.is_dir(), f"states/{entry.name}",
                    "Only state folders belong in states/ (no file or link)")
@@ -35,6 +42,8 @@ def list_states(args) -> dict:
         v2.require(session_results.digest(identity) == entry.name, at, "The folder is not named by its state's identity")
         v2.require(identity["session_id"] == meta["session_id"], at + "#/identity/session_id",
                    "The state belongs to another session")
+        v2.require(identity["build_id"] == meta["build_id"], at + "#/identity/build_id",
+                   "The state was built by another build than the session's")
         parent = identity["parent_state_id"]
         v2.require(parent is None or v2.digest(parent), at + "#/identity/parent_state_id", "Expected null or 64 hex")
         # the frames come from input.json, which the identity binds (input_sha256); segment.json is bound by nothing
@@ -43,6 +52,7 @@ def list_states(args) -> dict:
             raise RevisionError("digest_mismatch", "Published member differs from the state identity",
                                 f"states/{entry.name}/input.json")
         effective = store.strict_json(data, "input.json")
+        v2.require(isinstance(effective, dict), f"states/{entry.name}/input.json", "Expected a JSON object")
         start, end = effective.get("start_frame"), effective.get("end_frame")
         v2.require(v2.count(start) and v2.count(end) and end > start, f"states/{entry.name}/input.json")
         states[entry.name] = dict(state_id=entry.name, parent_state_id=parent,

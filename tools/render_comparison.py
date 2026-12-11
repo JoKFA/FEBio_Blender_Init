@@ -7,9 +7,10 @@ ziva_playback/); PLAYBACK is the folder `asrp results export-playback` wrote fro
 object, surface and layer (playback.json, playback.pc2). Both formats: docs/architecture/store-and-results-interface.md
 sections 2.6 and 2.7. Without --frames the first and the last compared frame are drawn.
 
-It runs in two halves. This half (plain Python) checks that the playback is the compared state (the receipt's source
-manifest digest, absolute frames and vertex count against the compare report), reads the two PC2 caches and the heat
-map, and writes one temporary .npz. Then it starts Blender with `--background --factory-startup` (never a window) on
+It runs in two halves. This half (plain Python) checks that the playback is the compared state, object, surface and
+layer (the receipt's source manifest digest, absolute frames, object_id, surface_id, layer and vertex count against the
+compare report and --layer), reads our PC2 cache and Ziva's cache of that layer (the file ziva_playback/playback.json
+names for it), checks both and the heat map, and writes one temporary .npz. Then it starts Blender with `--background --factory-startup` (never a window) on
 this same file, and that half renders one PNG per frame and picture with the Workbench engine, from an orthographic
 camera that looks along -Y (the face looks down +Y), all three on our rest triangles (the compare pairs the rows, so
 Ziva's rows are drawn on the same triangles):
@@ -43,11 +44,45 @@ def read_json(path: Path) -> dict:
 
 
 def read_pc2(path: Path) -> np.ndarray:
-    data = path.read_bytes()
-    sig, _version, points, _start, _rate, samples = PC2_HEADER.unpack_from(data)
-    if sig != b"POINTCACHE2\0" or len(data) != PC2_HEADER.size + samples * points * 12:
-        raise SystemExit(f"{path}: not a complete PC2 cache")
-    return np.frombuffer(data, dtype="<f4", offset=PC2_HEADER.size).reshape(samples, points, 3).astype(np.float64)
+    """A PC2 cache as both writers here fix it: version 1, at least one point and sample, start 0.0, rate 1.0, the exact
+    length, finite values."""
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise SystemExit(f"cannot read {path}: {e}") from e
+    if len(data) < PC2_HEADER.size:
+        raise SystemExit(f"{path}: shorter than a PC2 header")
+    sig, version, points, start, rate, samples = PC2_HEADER.unpack_from(data)
+    if (sig != b"POINTCACHE2\0" or version != 1 or points < 1 or samples < 1 or start != 0.0 or rate != 1.0
+            or len(data) != PC2_HEADER.size + samples * points * 12):
+        raise SystemExit(f"{path}: not a complete PC2 cache (version 1, start 0.0, rate 1.0, exact length)")
+    values = np.frombuffer(data, dtype="<f4", offset=PC2_HEADER.size).reshape(samples, points, 3).astype(np.float64)
+    if not np.isfinite(values).all():
+        raise SystemExit(f"{path}: the cache holds a NaN or infinite coordinate")
+    return values
+
+
+def ziva_cache(ziva: dict, layer: str) -> str:
+    """The file name of Ziva's cache of this layer in ziva_playback/playback.json: `versions` names each layer when the
+    compare wrote a final one; without it the one cache is the physics layer."""
+    versions = ziva.get("versions")
+    name = versions.get(layer) if isinstance(versions, dict) else ziva.get("cache") if layer == "physics" else None
+    if not isinstance(name, str) or not name or Path(name).name != name:
+        raise SystemExit(f"ziva_playback/playback.json names no {layer} cache")
+    return name
+
+
+def triangles(faces, vertices: int) -> np.ndarray:
+    """Each face fanned into triangles by its own corner count (a surface may mix triangles, quads and larger faces)."""
+    if not isinstance(faces, list) or not faces:
+        raise SystemExit("the playback receipt has no faces")
+    out = []
+    for face in faces:
+        if (not isinstance(face, list) or len(face) < 3
+                or any(type(i) is not int or not 0 <= i < vertices for i in face)):
+            raise SystemExit(f"a face of the playback receipt is not three or more rows of the {vertices}: {face!r}")
+        out += [(face[0], face[k], face[k + 1]) for k in range(1, len(face) - 1)]
+    return np.asarray(out, dtype=np.int64)
 
 
 def gather(compare_dir: Path, playback_dir: Path, layer: str, frames: list[int] | None) -> dict:
@@ -62,10 +97,16 @@ def gather(compare_dir: Path, playback_dir: Path, layer: str, frames: list[int] 
     if ours.get("results_sha256") != want["results_sha256"] or ours.get("absolute_frames") != want["absolute_frames"]:
         raise SystemExit("the playback is not of the compared state (results_sha256 or absolute frames differ); export "
                          "it from the state the compare read")
+    for key, value in (("object_id", want.get("object_id")), ("surface_id", want.get("surface_id")), ("layer", layer)):
+        if value is None or ours.get(key) != value:
+            raise SystemExit(f"the playback is of {key} {ours.get(key)!r}, the compare and --layer ask for {value!r}; "
+                             "export the compared object, surface and layer")
     ours_points = read_pc2(playback_dir / ours["cache"]["path"])
-    ziva_points = read_pc2(compare_dir / "ziva_playback" / "playback.pc2")
+    ziva_points = read_pc2(compare_dir / "ziva_playback" / ziva_cache(ziva, layer))
     count, vertices = len(want["absolute_frames"]), want["vertices"]
     heat = np.fromfile(compare_dir / entry["file"], dtype="<f4").astype(np.float64)
+    if not np.isfinite(heat).all():
+        raise SystemExit(f"{entry['file']}: the heat map holds a NaN or infinite distance")
     if len(ziva.get("vertices", [])) != vertices:
         raise SystemExit(f"ziva_playback has {len(ziva.get('vertices', []))} rest vertices, the compare paired {vertices}")
     if ours_points.shape != (count, vertices, 3) or ziva_points.shape != ours_points.shape or heat.size != count * vertices:
@@ -78,7 +119,7 @@ def gather(compare_dir: Path, playback_dir: Path, layer: str, frames: list[int] 
     rows = [absolute.index(f) for f in frames]
     heat = heat.reshape(count, vertices)[rows]
     return {"frames": np.asarray(frames), "ours": ours_points[rows], "ziva": ziva_points[rows], "heat": heat,
-            "faces": np.asarray(ours["faces"], dtype=np.int64), "rest": ours_points[0], "layer": np.asarray(layer)}
+            "faces": triangles(ours.get("faces"), vertices), "rest": ours_points[0], "layer": np.asarray(layer)}
 
 
 def main_python() -> int:
@@ -98,7 +139,8 @@ def main_python() -> int:
         raise SystemExit("Blender not found (set ASRP_BLENDER)")
     args.out.mkdir(parents=True, exist_ok=True)
     scale = float(data["heat"].max())
-    (args.out / "heat_scale.json").write_text(json.dumps({"layer": args.layer, "red_mm": scale}), encoding="utf-8")
+    (args.out / "heat_scale.json").write_text(json.dumps({"layer": args.layer, "red_mm": scale}, allow_nan=False),
+                                              encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="asrp-render-") as work:
         npz = Path(work) / "frames.npz"
         np.savez(npz, **data)

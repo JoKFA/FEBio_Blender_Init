@@ -298,7 +298,7 @@ def _advance(session, meta, args):
         return _reuse(session, meta, ident, state_id, snapshot)
     first, last = effective["start_frame"], effective["end_frame"]
     fps = snapshot.record["physical"]["values"]["fps"]
-    attempt = session_store.Attempt(session, meta["session_id"], last, order)
+    attempt = session_store.Attempt(session, meta["session_id"], last, order, getattr(args, "report", None))
     folder, progress = attempt.folder, attempt.phase
     try:
         progress("preparing")
@@ -367,7 +367,8 @@ def clear_archive(args):
                 or identity["build_id"] != meta["build_id"]):
             raise RevisionError("digest_mismatch", "State identity differs from the session or its published name",
                                 "state.json#/identity")
-        session_store.prune_attempts(session, meta["session_id"])
+        if os.path.lexists(session / "work"):  # a removed work/ holds no attempt to prune; clear_cache remakes it
+            session_store.prune_attempts(session, meta["session_id"])
         removed = session_store.clear_cache(session, folder)
     return dict(removed=removed, session_id=meta["session_id"], state_id=args.state)
 

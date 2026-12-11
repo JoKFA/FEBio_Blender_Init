@@ -4,6 +4,7 @@ or constants, rows of finite numbers, faces inside them, and the display frame r
 import hashlib
 import json
 import math
+import struct
 
 
 class AttachRefused(ValueError):
@@ -59,9 +60,24 @@ def faces_of(faces, n: int, what: str) -> list:
     return faces
 
 
-def display_rate(fps: float) -> tuple[int, float]:
+def reference_sha256(vertices: list, faces: list) -> str:
+    """store-and-results-interface.md section 4, the fingerprint of a rest surface (the core's
+    `scene_view.reference_sha256`): ASRP-REST-1, NUL, u64 vertex count, xyz as little-endian f64, u64 face count, then
+    per face the u64 corner count and u64 rows. A negative zero counts as zero; nothing is sorted."""
+    raw = bytearray(b"ASRP-REST-1\0" + struct.pack("<Q", len(vertices)))
+    for v in vertices:
+        raw += struct.pack("<3d", *(x if x else 0.0 for x in v))
+    raw += struct.pack("<Q", len(faces))
+    for f in faces:
+        raw += struct.pack(f"<{len(f) + 1}Q", len(f), *f)
+    return sha256(bytes(raw))
+
+
+def display_rate(fps) -> tuple[int, float]:
     """(fps, fps_base) that give exactly `fps` frames per second in Blender: a whole rate stays whole, another one is
-    the next whole number over a base, never rounded down."""
+    the next whole number over a base, never rounded down. Zero, a negative, a non-finite rate and a bool are refused."""
+    if not finite(fps) or fps <= 0:
+        raise AttachRefused(f"Blender cannot show {fps!r} frames per second")
     whole = round(fps)
     pair = (whole, 1.0) if whole >= 1 and abs(fps - whole) <= 1e-9 * fps else (math.ceil(fps), math.ceil(fps) / fps)
     if not 1 <= pair[0] <= 240 or not 0.1 <= pair[1] <= 120:

@@ -104,20 +104,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from asrp_core import run
+    from asrp_core.cli_common import error_exit
     from asrp_core.doctor import febio_exe
+    from asrp_core.revision_store import RevisionError
 
     def show(p: run.Progress) -> None:
         print(f"progress   frame {p.done} / {p.total if p.total is not None else '?'}", flush=True)
 
-    def usage(message: str) -> int:
-        print(f"ERROR  {message}")
-        return 2
+    def usage(message: str, at: str) -> int:  # one JSON error on stderr, exit 2, as every other usage refusal
+        return error_exit(RevisionError("usage", message, at))
 
     if any(value is not None for value in (args.revision, args.segment, args.store, args.profile,
                                            args.expect_store_id, args.settings)):
-        return usage("--feb is exclusive with a revision, a segment and the store arguments")
-    if not math.isfinite(args.timeout):
-        return usage("--timeout must be finite")
+        return usage("--feb is exclusive with a revision, a segment and the store arguments", "--feb")
+    if not (math.isfinite(args.timeout) and args.timeout > 0):
+        return usage("--timeout must be a positive number of seconds", "--timeout")
     try:
         prepared = run.standin(Path(args.feb))
         result = run.execute(prepared, Path(args.runs_dir), febio_exe(), args.name, show, None, args.timeout, args.threads,
@@ -146,6 +147,7 @@ def plain_run(args: argparse.Namespace) -> int:
     `session advance --parent root`, then `results export-state` into the session's export/. One JSON on stdout."""
     import os
     import secrets
+    import shutil
     from pathlib import Path
     from types import SimpleNamespace
 
@@ -158,13 +160,24 @@ def plain_run(args: argparse.Namespace) -> int:
     def phase(text: str) -> None:
         print(f"progress   {text}", file=sys.stderr, flush=True)
 
+    started = False  # whether the solver was reached; a refusal before it leaves no session behind
+
+    def report(step: str, frame, end) -> None:  # the attempt's own phases (work/active.json), forwarded
+        nonlocal started
+        if step == "solving":
+            started = True
+            if frame is not None:
+                phase(f"solving frame {frame} / {end}")
+        elif step in ("checking", "publishing"):
+            phase(step)
+
     given = (("REVISION", args.revision), ("SEGMENT", args.segment), ("--store", args.store), ("--profile", args.profile))
     if missing := [name for name, value in given if value is None]:
         return error_exit(RevisionError("usage", f"Plain run needs {', '.join(missing)}; or give --feb FILE to run a "
                                                  "ready FEBio input"))
     if args.name is not None:
         return error_exit(RevisionError("usage", "--name names a --feb run folder only"))
-    done = None
+    done = made = None
     try:
         v2.require(math.isfinite(args.timeout) and args.timeout > 0, "--timeout", "Expected a positive number of seconds")
         runs = Path(args.runs_dir).resolve()
@@ -196,6 +209,7 @@ def plain_run(args: argparse.Namespace) -> int:
                                                 out=session, expect_store_id=args.expect_store_id, threads=args.threads,
                                                 comparison=False,
                                                 settings=None if args.settings is None else Path(args.settings)))
+                made = session
                 break
             except RevisionError as exc:
                 if exc.details["code"] != "conflict":
@@ -203,12 +217,22 @@ def plain_run(args: argparse.Namespace) -> int:
         else:
             raise RevisionError("conflict", f"No free session folder after {SESSION_LEAF_TRIES} names", "--runs-dir")
         phase(f"solving the root segment in {session}")
-        done = sessions.advance(SimpleNamespace(session=session, parent="root", segment=named, timeout=args.timeout))
+        done = sessions.advance(SimpleNamespace(session=session, parent="root", segment=named, timeout=args.timeout,
+                                                report=report))
         live = session / done["results"]
         phase("exporting the state")
         exported = session_results.export_state(live, session / "export", done["results_sha256"])
     except KeyboardInterrupt:
-        error_exit(RevisionError("cancelled", "Cancelled by the user"))
+        if done is None:
+            if made is not None and not started:  # nothing solved yet: leave nothing behind
+                shutil.rmtree(made, ignore_errors=True)
+            error_exit(RevisionError("cancelled", "Cancelled by the user"))
+            return 2
+        live = session / done["results"]  # published (ADR-66): name it and how to finish the export (2.10)
+        error_exit(RevisionError("cancelled", f"Cancelled by the user after state {done['state_id']} was published "
+                                              f"in session {session} at {live}. Export it with `asrp results "
+                                              f"export-state {live} --out {session / 'export'}`",
+                                 str(live), actual=done["state_id"]))
         return 2
     except Exception as exc:
         if isinstance(exc, RevisionError):
@@ -219,6 +243,8 @@ def plain_run(args: argparse.Namespace) -> int:
             details = RevisionError("invalid", str(exc)).details
         else:
             raise
+        if done is None and made is not None and not started:  # refused before the solver: leave nothing behind
+            shutil.rmtree(made, ignore_errors=True)
         if done is not None:  # published: say so, and how to export it again (2.10)
             details = details | {"message": f"State {done['state_id']} is published at {live}, but exporting it "
                                             f"failed: {details['message']}. Export it with `asrp results export-state "

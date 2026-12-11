@@ -84,11 +84,13 @@ asrp/
 │
 ├─ docs/                      设计文档（本目录），唯一依据
 ├─ src/asrp_core/             核心程序（严禁 import bpy）：
-│  ├─ cli.py                  命令行：doctor、check、import-asset、convert-motion、set-motion-title、list-motions、run、compare
+│  ├─ cli.py                  命令行：doctor、convert-motion、set-motion-title、list-motions、run、build、compare；scene 与 import-bundle 在 scene_cli.py，results 在 results_cli.py，session 在 sessions.py（v1 的 check、import-asset 已退役，留在标签 prototype-2026-12-02，ADR-61）
 │  ├─ asset/                  实验室导出导入、唯一单位与轴换算（coords.py）、蒙皮换算（skin.py）
-│  ├─ scene.py / trajectory.py / motions.py   场景描述、运动格式与运动列表
+│  ├─ scene_v2.py / scene_view.py / scene_edit.py / revision_store.py   v2 场景版本、只读场景视图、编辑与版本库（v1 的 scene.py 已退役，留在同一标签）
+│  ├─ trajectory.py / motions.py / segment.py / lab_motion.py   运动格式、运动列表、运动段与实验室运动换算
 │  ├─ tetmesh.py / embed.py   四面体校验加载与表面嵌入
-│  ├─ generate.py / febio.py / run.py / simulate.py   .feb 生成、FEBio 调用、运行外壳与全流程编排
+│  ├─ build.py / febio.py / run.py / sessions.py / session_*.py / backends/   建造封存、FEBio 调用、--feb 直调与分段会话（v1 的 generate.py、simulate.py 已退役，留在同一标签）
+│  ├─ results.py / results_cli.py / export_playback.py   结果清单核验、状态包与回放导出
 │  ├─ plausibility.py / compare.py / ziva_compare.py  合理性检查与 Ziva 对比
 │  ├─ skinning.py / final_shape.py / playback.py / provenance.py / doctor.py
 ├─ blender_addon/asrp_blender/  Blender 5.2 插件（只管界面，无第三方依赖）

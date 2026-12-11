@@ -135,29 +135,29 @@ def lab_target(path: Path, rest_mm) -> Path:
 # --- 1. compare on a child state: the parent is read from the identity -------------------------------------------------
 
 
-def test_a_child_states_compare_knows_it_is_a_child_so_the_training_shape_needs_the_held_landmarks(w, base, tmp_path):
-    """The page (3.1): a child's missing landmark channel is held at its parent's end, so the training shape (rest plus
-    the landmark displacement of the state's own segment) cannot be made from this child's file alone. A reader that
-    looks for `parent_state_id` at the wrong JSON path takes the child for a root, where a missing channel is at rest,
-    and reports a training shape. The same command on the root is the control: there it is available."""
+def test_a_child_states_compare_is_refused_as_unsupported_because_it_does_not_start_at_frame_0(w, base, tmp_path):
+    """Page 2.7 pairs Ziva's frame 0 with the rest surface and the same frames; a child state publishes
+    `parent_end+1..end`, so it holds no frame 0: `unsupported`, exit 1, no `--out` folder. The same command on the root
+    is the control: there it succeeds and the training shape is available."""
     root_arr, surface = state_of(w, base, "root")
     kid_arr, _ = state_of(w, base, "kid")
     rest = root_arr[0]
     target = lab_target(tmp_path / "target.py", rest)
-    reports = {}
-    for name, arr, ids in (("root", root_arr, list(range(ROOT_FRAMES))), ("kid", kid_arr, list(range(KID[0] + 1, KID[1] + 1)))):
-        points = arr + 0.1  # Ziva's frame 0 must be our rest (the gate), the other frames are anything
-        points[0] = rest
-        z = zexport(tmp_path / f"z_{name}", points, rest, ids)
-        out = tmp_path / f"out_{name}"
-        res = run_compare(w, base, name, surface, z, out, "--target", target)
-        assert res.returncode == 0, res.stdout + res.stderr
-        reports[name] = json.loads((out / "compare_report.json").read_bytes())
-    training_root = find(reports["root"], "training_shape")
-    training_kid = find(reports["kid"], "training_shape")
+    points = root_arr + 0.1  # Ziva's frame 0 must be our rest (the gate), the other frames are anything
+    points[0] = rest
+    z = zexport(tmp_path / "z_root", points, rest, list(range(ROOT_FRAMES)))
+    out = tmp_path / "out_root"
+    res = run_compare(w, base, "root", surface, z, out, "--target", target)
+    assert res.returncode == 0, res.stdout + res.stderr
+    training_root = find(json.loads((out / "compare_report.json").read_bytes()), "training_shape")
     assert training_root and training_root.get("available") is not False, training_root
-    assert training_kid and training_kid["available"] is False, training_kid
-    assert "child" in training_kid["reason"], training_kid
+    kid_points = kid_arr + 0.1
+    z = zexport(tmp_path / "z_kid", kid_points, rest, list(range(KID[0] + 1, KID[1] + 1)))
+    (tmp_path / "res").mkdir()
+    out = tmp_path / "res" / "out"
+    err = sup.refusal(run_compare(w, base, "kid", surface, z, out, "--target", target), "unsupported")
+    assert err["at"] == "results.json#/timeline" and err["expected"] == 0 and err["actual"] == KID[0] + 1, err
+    nothing_left(out)
 
 
 # --- 2. compare on a live state: a driver that names no channel --------------------------------------------------------

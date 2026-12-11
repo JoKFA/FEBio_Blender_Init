@@ -47,11 +47,9 @@ from asrp_core import (
     landmark_geometry,
     playback,
     results,
-    session_results,
     ziva_export,
 )
 from asrp_core import revision_store as store
-from asrp_core import scene_v2 as v2
 from asrp_core.asset import coords
 from asrp_core.revision_store import RevisionError
 
@@ -89,6 +87,8 @@ class Side:
     jaw: np.ndarray | None = None
     jaw_missing: str = ""
 
+
+MOVES_MM = 1e-9  # a rigid track moves when an element leaves the identity by more than this (float noise of a still body stays below)
 
 def _invalid(message, at=None, expected=None, actual=None):
     return RevisionError("invalid", message, at, expected, actual)
@@ -129,7 +129,7 @@ class Ours:
     jaw: np.ndarray | None
     channel: str | None
     driver_object: str | None = None
-    groups: dict | None = None  # attachment name -> (vertex indices, the target's track, target object id)
+    groups: dict | None = None  # attachment id -> (vertex indices, the target's track, target object id, label)
     settle: int | None = None  # index of the root segment's settle_until_frame in `frames`
     snapshot: object = None
 
@@ -151,8 +151,9 @@ def _driver(root: Path, manifest: dict, source: str | None, frames: int):
     the identity (none moving: the identity). Two different moving tracks and no channel of that name are ambiguous
     and refused: a guess would compare the wrong bone."""
     tracks = manifest.get("rigid_tracks") or []
-    if source is None:
-        if tracks:
+    if source is None:  # a body that stays at the identity (a gravity settle) needs no driver pairing (2.7)
+        if any(np.abs(np.asarray(t["transforms"], dtype=np.float64).reshape(-1, 4, 4) - np.eye(4)).max() > MOVES_MM
+               for t in tracks):
             raise RevisionError("usage", "Give --ziva-driver SOURCE_NAME: these results move rigid bodies, and the "
                                 "pairing compares the driver frame by frame", "--ziva-driver")
         return None, None, None
@@ -170,7 +171,7 @@ def _driver(root: Path, manifest: dict, source: str | None, frames: int):
     # an exported state carries no build, so the channel cannot be looked up: the one moving body, said so below
     moving = {}
     for oid, a in rows.items():
-        if np.abs(a - np.eye(4)).max() > 0:
+        if np.abs(a - np.eye(4)).max() > MOVES_MM:
             moving.setdefault(a.tobytes(), (oid, a))
     if len(moving) > 1:
         raise _invalid(f"No driver channel is called {source!r} and {len(moving)} rigid bodies move differently: "
@@ -188,6 +189,10 @@ def read_ours(path: Path, object_id: str, surface_id: str, layers, source: str |
     manifest = read.manifest
     root = (path.parent if path.is_file() else path).resolve()
     fps, frames, _ = export_playback._timeline(manifest)
+    if frames[0] != 0:  # 2.7 pairs frame 0 with the rest surface; a continuation state does not hold frame 0
+        raise RevisionError("unsupported", f"This state continues its parent from frame {frames[0]}: the pairing "
+                            "holds Ziva's frame 0 against the rest surface (2.7), and frame 0 is the root state's. "
+                            "Compare a root state", "results.json#/timeline", 0, frames[0])
     arrays = {}
     for layer in layers:
         surface, arrays[layer] = export_playback._select(manifest, object_id, surface_id, layer)
@@ -199,31 +204,21 @@ def read_ours(path: Path, object_id: str, surface_id: str, layers, source: str |
                 manifest["subject"]["kind"], jaw, channel, driver_object)
     tracks = {t["object_id"]: np.asarray(t["transforms"], dtype=np.float64).reshape(-1, 4, 4)
               for t in manifest.get("rigid_tracks") or []}
-    parent = _parent_of(root)
-    state = root
-    while parent is not None and ours.kind == "session_state":  # the settle frame is the root segment's
-        state = root.parent / parent
-        parent = _parent_of(state)
-    if parent is None:
-        init = results.read_json_member(state, "segment.json").get("initialization") or {}
-        settle = init.get("settle_until_frame")
-        ours.settle = ours.frames.index(settle) if settle in ours.frames and settle else None
+    # a root state: a live one's settle frame is in its digest-bound effective input; a package carries its segment
+    init = results.read_json_member(root, "input.json" if ours.kind == "session_state" else "segment.json").get(
+        "initialization") or {}
+    settle = init.get("settle_until_frame")
+    ours.settle = ours.frames.index(settle) if settle in ours.frames and settle else None
     if ours.kind == "session_state":  # the attachment table and the landmark binding live in the sealed build
         ours.snapshot = build.load(root.parent.parent / "build")
         ours.groups = {}
         for row in ours.snapshot.attachments_by_id.values():  # the build record's rows, not a solver's groups
             if row["source_surface_id"] == surface_id and row["target_object_id"] in tracks:
                 index = np.asarray([s["vertex"] for s in row["support"] if s["weight"] > 0], dtype=np.int64)
-                ours.groups[row["group"]["name"]] = (index, tracks[row["target_object_id"]], row["target_object_id"],
-                                                     {"attachment_id": row["id"]})
+                # keyed by attachment id (2.7); a label only from a field any profile may write, never a solver group
+                ours.groups[row["id"]] = (index, tracks[row["target_object_id"]], row["target_object_id"],
+                                          {})
     return ours
-
-
-def _parent_of(folder: Path) -> str | None:
-    """A state's parent id, from its identity (`state.json#/identity/parent_state_id`): None or 64 hex digits."""
-    parent = session_results.read_identity(folder)["parent_state_id"]
-    v2.require(parent is None or v2.digest(parent), "state.json#/identity/parent_state_id")
-    return parent
 
 
 def training_shape(ours: Ours, root: Path, object_id: str, surface_id: str) -> tuple[np.ndarray | None, str]:
@@ -234,14 +229,12 @@ def training_shape(ours: Ours, root: Path, object_id: str, surface_id: str) -> t
     skin = ours.snapshot.skins.get(object_id, {}).get(surface_id)
     if skin is None:
         return None, "the selected surface has no landmark binding"
-    channels = results.read_json_member(root, "segment.json")["landmarks"]
-    child = _parent_of(root) is not None
+    # the effective input bound by the state's identity (3.2): every bound landmark channel, every frame
+    channels = results.read_json_member(root, "input.json")["landmarks"]
     missing = [name for name in skin.names if name not in channels]
-    if missing and child:  # a root channel left out is at rest (3.1); a child's is held at its parent's end
-        return None, f"the child state's segment has no landmark {missing[0]!r}: it holds its parent's end"
-    still = np.zeros((len(ours.frames), 3))
-    moved = np.stack([np.asarray(channels[name], dtype=np.float64) if name in channels else still
-                      for name in skin.names], axis=1)
+    if missing:
+        return None, f"the state's effective input has no landmark {missing[0]!r}"
+    moved = np.stack([np.asarray(channels[name], dtype=np.float64) for name in skin.names], axis=1)
     moved = moved[len(moved) - len(ours.frames):]  # a child state does not publish its row 0
     rest = np.asarray(skin.rest_world, dtype=np.float64)[:, :3, 3]
     model = landmark_geometry.LipModel(tuple(skin.names), np.asarray(skin.weights, dtype=np.float64),
@@ -264,7 +257,7 @@ def pair(folder: Path, streams: dict, ours: Ours, source: str | None) -> dict:
                                 "#/linear_unit", sorted(UNITS), unit)
         mm = UNITS[unit]
         out = dict(unit=unit, mm_per_scene_unit=mm, fps=float(report.get("fps", 0)), layers={})
-        rest_worst, faces_note, triangles = 0.0, "", None
+        rest_worst, notes, triangles = 0.0, {}, {}  # each stream keeps its own face note and triangles
         for layer, sid in streams.items():
             ident = ziva_export.identity(folder, sid)
             if not ident["complete"]:
@@ -274,12 +267,12 @@ def pair(folder: Path, streams: dict, ours: Ours, source: str | None) -> dict:
                 raise _invalid(f"Ziva's {sid} has {ident['vertices']} vertices, the selected surface "
                                f"{len(ours.rest_mm)}", f"{sid}/vertices", len(ours.rest_mm), ident["vertices"])
             _, tri = ziva_export.rest_faces(folder, sid)
-            triangles = tri if triangles is None else triangles
+            triangles[layer] = tri
             if ident["topology"]["varies_per_frame"]:
-                faces_note = "not compared: the export re-triangulates per frame, so frame 0's triangles are no identity"
+                notes[layer] = "not compared: the export re-triangulates per frame, so frame 0's triangles are no identity"
             else:
                 _same_faces(ours.faces, tri, sid)
-                faces_note = "the same face table"
+                notes[layer] = "the same face table"
             points, real = ziva_export.read_points(folder, sid)
             points = np.stack([coords.to_mm_zup(f, mm) for f in points])
             gap = np.linalg.norm(points[0] - ours.rest_mm, axis=1)
@@ -305,7 +298,9 @@ def pair(folder: Path, streams: dict, ours: Ours, source: str | None) -> dict:
     if source is not None:
         out["jaw"] = check_same_jaw_motion(Side("ours", ours.layers[next(iter(ours.layers))], jaw=ours.jaw),
                                            Side("ziva", np.empty((0, 0, 3)), jaw=jaw))
-    out.update(rest_max_mm=rest_worst, faces=faces_note, triangles=triangles, jaw_rows=jaw)
+    faces = (next(iter(notes.values())) if len(set(notes.values())) == 1
+             else "; ".join(f"{layer}: {note}" for layer, note in notes.items()))
+    out.update(rest_max_mm=rest_worst, faces=faces, triangles=triangles, jaw_rows=jaw)
     return out
 
 
@@ -325,11 +320,11 @@ def _same_faces(ours_faces, theirs_triangles, sid: str) -> None:
     count = sum(left.values())
     for n, face in enumerate(ours_faces):
         face = [int(i) for i in face]
-        options = {3: [[face]], 4: [[face[:3], [face[0], *face[2:]]], [face[1:], [face[0], face[1], face[3]]]]}
+        options = {3: lambda f: [[f]], 4: lambda f: [[f[:3], [f[0], *f[2:]]], [f[1:], [f[0], f[1], f[3]]]]}
         if len(face) not in options:
             raise _invalid(f"Face {n} of the selected surface has {len(face)} sides: which triangles Ziva made of it "
                            "is a choice that cannot be compared", f"{sid}/faces/{n}", "3 or 4 sides", len(face))
-        for split in options[len(face)]:
+        for split in options[len(face)](face):
             keys = [_turn(t) for t in split]
             if all(left.get(k, 0) >= keys.count(k) for k in keys):
                 for k in keys:
@@ -560,7 +555,9 @@ def write_package(folder: Path, theirs: dict, streams: dict, export: str, fps: f
     points = physics if physics is not None else final  # a final stream alone is never written as the physics cache
     source = {"feb": f"ziva_{export}", "kind": "ziva export", "export": export,
               "streams": {layer: theirs["layers"][layer][1]["file"]["name"] for layer in theirs["layers"]}}
-    playback.write_reference_bundle(folder, points[0], theirs["triangles"], physics, fps, source, TOPOLOGY_NOTE,
+    # points[0] is Ziva's frame 0 of a root state, held within the rest gate of our rest surface
+    playback.write_reference_bundle(folder, points[0], theirs["triangles"]["physics" if physics is not None else "final"],
+                                    physics, fps, source, TOPOLOGY_NOTE,
                                     material="ziva", final_frames=final)
     worst = {}
     for name, values in (("playback.pc2", physics), ("playback_final.pc2", final)):
@@ -574,7 +571,7 @@ def write_package(folder: Path, theirs: dict, streams: dict, export: str, fps: f
     return {"folder": PACKAGE, "streams": streams, "files": sorted(p.name for p in folder.iterdir()), "fps": fps,
             "frames": int(points.shape[0]), "read_back_max_mm": worst, "read_back_limit_mm": PACKAGE_TOLERANCE_MM,
             "topology": {"faces_from": "frame 0 (the export's rest OBJ)", "fixed": True,
-                         "faces": int(len(theirs["triangles"])), "note": TOPOLOGY_NOTE}}
+                         "faces": int(len(theirs["triangles"]["physics" if "physics" in theirs["triangles"] else "final"])), "note": TOPOLOGY_NOTE}}
 
 
 def compare_results(results_path, ziva_folder, out_folder, object_id: str, surface_id: str, *, physics=None,

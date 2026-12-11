@@ -60,5 +60,5 @@
 | **控制器 / 音素 / 蒙皮前与后** | 实验室优化出下颌与 landmark 驱动的算法 / 发音单位（如 AA）/ 物理层输出 vs 叠加 landmark 后最终形状 |
 | **mm、N、MPa、s / 物理尺度 `k`** | 项目统一单位（质量单位吨 `t`，只在导入时换算一次）；`k = 0.67` 将 1.5 倍模型按真人大小送入 FEBio（进乘出除） |
 | **派生驱动源 / 嘴角锚（`α = 0.5`）** | 原型嘴角近似刚体，取下颌刚体运动比例 `α = 0.5` 随动（地基多组织切片由真实嘴周组织取代） |
-| **验证门 / 合理性检查** | 开发验证按 [08](08-engineering-standards.md) 第 5 节用 `tools/verify.py`（`docs`、`fast`、`merge`、`release`、`panel`）；运行结果的物理检查见 [07](07-validation.md) 第 3 节 |
+| **验证门 / 合理性检查** | 开发验证按 [08](08-engineering-standards.md) 第 5 节用 `tools/verify.py`（`docs`、`fast`、`merge`、`release`；原型面板的 `panel` 级已退役，留在标签 `prototype-2026-12-02`，[ADR-61](decisions/ADR-61.md)）；运行结果的物理检查见 [07](07-validation.md) 第 3 节 |
 | **哈希值（指纹）** | 文件内容 SHA-256 摘要，改一字节即变，用于防漂移与溯源 |

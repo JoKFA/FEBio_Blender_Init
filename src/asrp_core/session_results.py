@@ -499,6 +499,13 @@ def verify_live(folder, manifest, snapshot=None):
             return snapshot.rests[sid]["vertices_mm"]
     else:
         record = results.read_json_member(build, "build.json")
+        from asrp_core import (
+            build as builds,  # the module: `build` here is the session's build folder
+        )
+
+        if not isinstance(record, dict) or record.get("format") != builds.FORMAT:
+            raise RevisionError("unsupported_format", "Unsupported build", "build.json#/format", builds.FORMAT,
+                                record.get("format") if isinstance(record, dict) else None)
 
         def rest_vertices(sid):
             row = next(row for row in surfaces_of(record) if row["surface_id"] == sid)

@@ -71,18 +71,23 @@ def set_current(session, session_id, state_id):
 class Attempt:
     """One attempt's private folder and its line in `work/active.json`."""
 
-    def __init__(self, session, session_id, end_frame, order):
+    def __init__(self, session, session_id, end_frame, order, report=None):
         self.id = str(uuid4())
         self.work = session / "work" / self.id
         self.folder = self.work / "solve"
         self.console = self.work / "solver-console.txt"  # outside FEBio's working folder
         self.active = session / "work" / "active.json"
         self.end_frame = end_frame
+        self.report = report  # an optional caller's view of the same phases: `asrp run` prints them on stderr
         self.work.mkdir()
         self.record = dict(format=ATTEMPT_FORMAT, attempt_id=self.id, session_id=session_id, order=order,
                            phase="preparing", end_frame=end_frame, solver_pid=None)
-        self._record()
-        self.folder.mkdir()
+        try:
+            self._record()
+            self.folder.mkdir()
+        except BaseException:
+            shutil.rmtree(self.work, ignore_errors=True)  # never an attempt folder without its record
+            raise
 
     def _record(self, **members):
         self.record.update(members)
@@ -99,6 +104,8 @@ class Attempt:
 
     def phase(self, phase, done=None):
         replace_json(self.active, dict(attempt_id=self.id, phase=phase, last_frame=done, end_frame=self.end_frame))
+        if self.report is not None:
+            self.report(phase, done, self.end_frame)
 
     def publish(self, session, state_id):
         """The first publication step: the attempt's folder becomes the state, by one rename."""
