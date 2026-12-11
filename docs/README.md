@@ -45,7 +45,7 @@
 | [09-roadmap-and-tasks.md](09-roadmap-and-tasks.md) + `tasks/` | 地基主线及停点、地基之上的演进方向，以及活跃任务卡索引 |
 | [10-decisions.md](10-decisions.md) + `decisions/` | 现行决策索引，含 51 份现行 ADR；另有 11 份旧 ADR 在 `archive/decisions/` |
 | [11-risks-and-questions.md](11-risks-and-questions.md) | 负责人待拍板项、地基 13 项不定项总表、实验室待答/待取清单、活跃风险与假设台账 |
-| [12-lab-export-checklist.md](12-lab-export-checklist.md) | 下次上 Ziva 机器要取的清单（`D12–D22`）与发给实验室的 2 个问题 |
+| [12-lab-export-checklist.md](12-lab-export-checklist.md) | 下次上 Ziva 机器要取的清单（`D12–D23`）与发给实验室的 2 个问题 |
 | [13-explanations.md](13-explanations.md) + `explanations/` | 长期有效的设计解释（`E-11/13/20/22/24/25`）、T-34 逐帧基线（`E-19`）及归档解释索引 |
 | [glossary.md](glossary.md) | 全项目统一术语表（含 15 个地基核心术语与旧分法说明） |
 | [templates/](templates/) | 任务卡和合并请求模板 |
