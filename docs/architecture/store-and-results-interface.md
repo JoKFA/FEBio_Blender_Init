@@ -265,7 +265,7 @@ asrp session advance SESSION --parent {root|STATE} --segment FILE [--timeout SEC
 - 动手前按顺序核对：`SESSION` 的全路径只含 ASCII 且不超过 100 个字符（与 `session create` 的 `--out` 同一条规则，会话目录搬走后可能不再满足，要在求解之前拒绝，不能算完才在发布时撞上 Windows 路径上限）；`session.json` 的格式；提交规则 `policy`；读取并核验建造；封存摘要（见 3.2 的“会话封存”）；建造 ID；锁定的求解环境；父状态。`advance` 与 `clear-archive` 在这几步上顺序相同：格式、`policy`、读建造、封存、建造 ID，`clear-archive` 再核目标状态。
 - 求解器输入在启动前按计划回核；结束后对全部原始文本记录（取整、去重与挑帧之前）做硬门核对。新续算档只在满足下面四条时才接受：FEBio 正常结束；日志里的“converged at”时刻都是有限数（`nan`、`inf` 是 `solver_failed`，位置 `model.log`，与读不出来的时刻同样处理）且不递减（相等允许，往回走才拒绝：FEBio 只打印 6 位有效数字，大的绝对时间上健康的相邻步会打印出同一个时刻，实测三个相邻步都打印 `10000`）；最后收敛时刻等于计划末时，按日志的打印精度判（6 位有效数字：记录文本等于计划末时按 6 位有效数字写出的文本，或与之相差不超过该文本末位的半个单位）；日志在最后收敛步之后确有最终写档记录，且写出的存档文件通过对 FEBio 存档的结构核对（见 3.2 的“续算缓存”）。
 - 求解失败时 `solver_failed` 的消息是日志里 FEBio 自己报的原因（如“负雅可比”；没有具体错误框则报停止原因不可用），不是一句笼统的“没有正常结束”；日志读法认得的其他具体失败也一样把原因写进消息，例如正常结束却写着 `No contact pairs found` 时，消息说 “No contact pairs found”（接触对为空）；位置仍是 `model.log`。
-- 全部适用的硬检查通过后，整目录原子发布到 `SESSION/states/<state_id>/`，再原子更新 `SESSION/current.json`。若唯一异常是有限正四面体体积比超出 `[0.5, 2.0]`，或重力下垂偏离估计（`sag_outside_estimate`，见 3.1），仍发布状态，并在 `checks.json` 记录明细，在 stdout 的 `warnings`（警告代码字符串的数组）里给出 `volume_ratio_out_of_range` 或 `sag_outside_estimate`。
+- 全部适用的硬检查通过后，整目录原子发布到 `SESSION/states/<state_id>/`，再原子更新 `SESSION/current.json`。若唯一异常是有限正四面体体积比超出 `[0.5, 2.0]`，或重力下垂偏离估计（`sag_outside_estimate`，见 3.1），仍发布状态，并在 `checks.json` 记录明细，在 stdout 的 `warnings`（警告代码字符串的数组）里给出 `volume_ratio_out_of_range` 或 `sag_outside_estimate`。体积比只警告是检查策略 `asrp-session-checks/1` 的口径；T-57 的新策略版本起，开口尖端以外的越界拒绝提交（[07 检查 (d)](../07-validation.md)）。
 
 ```text
 # real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
