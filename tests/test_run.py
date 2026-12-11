@@ -6,8 +6,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -374,11 +376,12 @@ def test_a_missing_feb_or_a_non_english_path_is_refused_in_plain_words(tmp_path)
 
 def test_run_of_a_missing_segment_starts_nothing(tmp_path, capsys):
     """A plain run (ADR-66) whose segment file is missing is `missing` (interface page 3) and makes no runs folder."""
+    runs = Path(tempfile.mkdtemp(prefix="r_")) / "runs"  # short: 2.9 caps a session folder at 100 characters
     assert cli.main(["run", "0" * 64, str(tmp_path / "seg.json"), "--store", str(tmp_path / "store"),
-                     "--profile", "legacy-v1", "--runs-dir", str(tmp_path / "runs")]) == 1
+                     "--profile", "legacy-v1", "--runs-dir", str(runs)]) == 1
     err = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
     assert err["code"] == "missing" and err["at"].endswith("seg.json")
-    assert not (tmp_path / "runs").exists()
+    assert not runs.exists()  # nothing made: not even the runs folder
 
 
 def test_the_installed_entry_point_works(tmp_path):

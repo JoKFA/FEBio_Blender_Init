@@ -61,6 +61,13 @@ def test_a_failure_after_the_mesh_exists_leaves_no_mesh_or_object(blender):
     assert blender["preview_failure"] == {"raised": "KeyError", "unchanged": True}
 
 
+def test_a_loaded_preview_is_the_one_selected_and_active_object(blender):
+    # the walk: Blender's start-up cube stayed selected, so Frame Selected framed the cube, not the lips
+    r = blender["operator_load"]
+    assert r["result"] == "FINISHED" and len(r["new"]) == 1, r
+    assert r["selected"] == r["new"] and r["active"] == r["new"][0], r
+
+
 def test_a_core_timeout_cancels_the_operator_and_changes_nothing(blender):
     assert blender["timeout"] == {"result": "CANCELLED", "unchanged": True}
 

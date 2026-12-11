@@ -18,6 +18,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -160,7 +161,7 @@ SAME_WORDS, CHANGED_WORDS = ("same", "identical", "equal", "match", "unchanged")
 # --- C01 -------------------------------------------------------------------------------------------------
 
 
-def c01(label: Path, frozen: Path, work: Path) -> None:
+def c01(label: Path, frozen: Path, work: Path, request) -> None:
     """check the seal; a fresh plain `asrp run` of the frozen v2 input (its store copied, its segment, the legacy-v1
     profile, one thread); then `compare --pair` against the seal. Prints what the card's 正向验收 lists."""
     print(f"\n=== C01 {label.name} ===")
@@ -171,9 +172,11 @@ def c01(label: Path, frozen: Path, work: Path) -> None:
     pair = json.loads((frozen / "pair.json").read_bytes())
     store = work / "store"
     shutil.copytree(frozen / "store", store)  # the frozen store is read-only
+    runs = Path(tempfile.mkdtemp(prefix="c01_"))  # short: 2.9 refuses a session folder longer than 100 characters,
+    request.addfinalizer(lambda: shutil.rmtree(runs, ignore_errors=True))  # which pytest's own tmp_path can exceed
     proc_run = subprocess.run([sys.executable, "-B", "-m", "asrp_core.cli", "run", pair["revision"],
                                str(frozen / "segment.json"), "--store", str(store), "--expect-store-id",
-                               pair["store_id"], "--profile", "legacy-v1", "--runs-dir", str(work / "runs"),
+                               pair["store_id"], "--profile", "legacy-v1", "--runs-dir", str(runs),
                                "--threads", "1"], cwd=work, capture_output=True, text=True, encoding="utf-8",
                               errors="replace")
     assert proc_run.returncode == 0, said(proc_run)
@@ -188,7 +191,7 @@ def c01(label: Path, frozen: Path, work: Path) -> None:
 
 
 @pytest.mark.parametrize("name", REAL_LABELS)
-def test_C01_real_lips_baselines(tmp_path, name):
+def test_C01_real_lips_baselines(tmp_path, name, request):
     import local_paths
 
     store, frozen = local_paths.baselines(), local_paths.baselines_v2()
@@ -198,4 +201,4 @@ def test_C01_real_lips_baselines(tmp_path, name):
         pytest.skip(f"NOT VERIFIED: the frozen v2 input of {name} not on this machine; " + local_paths.HOW_TO_SET)
     if not HAVE_FEBIO:
         pytest.skip("NOT VERIFIED: FEBio not installed")
-    c01(Path(store) / name, Path(frozen) / name, tmp_path / name)
+    c01(Path(store) / name, Path(frozen) / name, tmp_path / name, request)

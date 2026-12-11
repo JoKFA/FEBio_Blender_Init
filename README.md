@@ -87,7 +87,7 @@ With no argument this is the merge level, the check before a small merge request
 
 ## Install the Blender add-on
 
-Do "Setup (Windows)" above first: the panel runs the core program through `uv`, and Run needs FEBio. Then build the add-on package once (from the repo root; again after changing the add-on). The only command line step:
+Do "Setup (Windows)" above first: the add-on runs the core program through `uv` (the solve itself runs outside Blender and needs FEBio). Then build the add-on package once (from the repo root; again after changing the add-on). The only command line step:
 
 ```bash
 mkdir -p dist
@@ -98,8 +98,8 @@ In PowerShell, put `&` in front of the quoted path. This writes `dist/asrp_blend
 
 Then, with the mouse, in Blender (Start menu, no environment variable, nothing else to type):
 
-1. Edit > Preferences > Add-ons, the small arrow at the top right (Add-ons menu) > Install from Disk..., pick `dist/asrp_blender-0.0.1.zip`. Make sure the box in front of ASRP is ticked.
-2. Close the Preferences. The add-on gives two operators (press F3 in the 3D view and search for them): `Check backend` and `Load result manifest`. What to fill in: [docs/16-pipeline.en.md](docs/16-pipeline.en.md) section 5.
+1. Edit > Preferences > Add-ons, the small arrow at the top right (Add-ons menu) > Install from Disk..., pick `dist/asrp_blender-0.0.1.zip`. Make sure the box in front of ASRP is ticked, open its arrow, and set **ASRP project folder** to this repository's folder (the one with `pyproject.toml`).
+2. Press `Check backend` under that folder; the status bar says whether the backend is ready. Close the Preferences. Results load through File > Import > `ASRP result manifest (results.json)`. What to fill in: [docs/16-pipeline.en.md](docs/16-pipeline.en.md) section 5.
 
 The same from the command line (installs into your Blender profile and ticks the add-on):
 
@@ -111,15 +111,7 @@ The project is found in this order: the environment variable `ASRP_PROJECT` (if 
 
 ## Playing a result in Blender
 
-A solved run is a folder with `playback.json` (surface mesh, mm) and `playback.pc2` (per-frame positions). `runs/` is git-ignored, so a fresh clone has to run something first: the lab lips (the three commands above) or the small S1 test block (`uv run python tests/s1_dynamic_jaw.py`, writes `runs/s1_dynamic_jaw`).
-
-In Blender (with the add-on installed, above): delete the default cube, then sidebar (N) > ASRP > Advanced > Load result, pick the run folder (the one that contains `playback.json`), View > Frame Selected (numpad `.`), press play. The object is scaled 0.001 so mm data shows in metres. Load result brings in the lips only; the skull and jaw in the pictures come from `tools/render_prototype.py`:
-
-```bash
-"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" --background --factory-startup --python-exit-code 1 --python tools/render_prototype.py -- runs/<run folder> --out runs/<run folder>/render
-```
-
-It checks the Blender result against the solver's numbers, then renders three side views (rest, settled, jaw fully open). Add `--frames-dir <folder>` to render every frame. That is how this animation was made:
+A plain `asrp run` makes a session folder under `runs/` and exports its state to `<session>/export/`. `uv run asrp results inspect <session>/export/results.json` lists the object and surface IDs. In Blender (add-on installed, above): File > Import > `ASRP result manifest (results.json)`, pick that `results.json`, fill `Object`, `Surface` and `Layer`, then press Space in the 3D view. This is an internal check of the results, not the product's way of working, which comes with the new panel ([docs/06-ui.md](docs/06-ui.md) section 2).
 
 ![The lab's real lips opening and closing as the jaw turns, computed by FEBio and played back in Blender](data/preview/prototype_motion.gif)
 

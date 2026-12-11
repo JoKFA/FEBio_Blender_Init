@@ -17,7 +17,7 @@
 ## 0. Before you start (once per computer)
 
 1. `uv sync`, then `uv run asrp doctor`. Every line should say `ok`. FEBio is a free download after registering at febio.org; set `ASRP_FEBIO` if it is not found.
-2. Blender add-on: build the package with Blender's `extension build` into `dist/`, then Edit > Preferences > Add-ons > Install from Disk and tick ASRP (commands in the root [README](../README.md)).
+2. Blender add-on: build the package with Blender's `extension build` into `dist/`, then Edit > Preferences > Add-ons > Install from Disk, tick ASRP, open it and set `ASRP project folder` to the repository folder (the one with `pyproject.toml`) (commands in the root [README](../README.md)).
 3. Every path the solver sees must be ASCII-only.
 4. Keep the store, session folders and build folders outside the repository or under `runs/`. Ziva's export is the lab's data and lives outside the repository ([12](12-lab-export-checklist.md)).
 
@@ -118,8 +118,8 @@ uv run asrp results export-playback RESULTS --object OBJECT --surface SURFACE --
 
 The steps in Blender (there is no panel; the add-on keeps two operators):
 
-1. `Check backend`: runs `asrp doctor` and shows whether the backend is usable.
-2. `Load result manifest`: fill `Results` (the results manifest `results.json`), `Object`, `Surface` and `Layer` (`Physics` or `Final`), and optionally `Expected manifest SHA-256` and `With ancestors`. The add-on calls the `export-playback` above to verify, previews the result on a mesh of its own, and Space plays it.
+1. `Check backend`: the button under `ASRP project folder` in Edit > Preferences > Add-ons > ASRP. It runs `asrp doctor` and shows in the status bar whether the backend is usable.
+2. `Load result manifest`: File > Import > `ASRP result manifest (results.json)`. Pick the results manifest `results.json` in the file browser and fill, on its right, `Object`, `Surface` and `Layer` (`Physics` or `Final`), and optionally `Expected manifest SHA-256` and `With ancestors`. The add-on calls the `export-playback` above to verify, previews the result on a mesh of its own, and Space plays it.
 
 The host contract is in [06](06-ui.md).
 

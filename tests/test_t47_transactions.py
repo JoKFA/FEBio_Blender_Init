@@ -941,13 +941,6 @@ def test_a_session_at_a_100_character_path_runs_is_its_own_lineage_and_continues
 # --- session create refusals (2.9) ------------------------------------------------------------------------------------
 
 
-def _import_v1_revision(w) -> tuple[Path, str]:
-    store = w.tmp / "store_v1_format"
-    if not store.exists():
-        w.v1_format_revision = c.imported(c.import_v1(c.copy_s1(w.tmp / "s1_copy"), store))["revision"]
-    return store, w.v1_format_revision
-
-
 def _altered_store(w) -> Path:
     store = w.tmp / "store_altered"
     if not store.exists():
@@ -978,9 +971,7 @@ CREATE_REFUSALS = {
     "store_id_mismatch": (lambda w, out: _create_args(w, out, more=("--expect-store-id",
                                                                     "11111111-1111-4111-8111-111111111111")),
                           None, "store_mismatch", "store.json#/store_id", 1),
-    "v1_format_revision": (lambda w, out: _create_args(w, out, revision=_import_v1_revision(w)[1],
-                                                       store=_import_v1_revision(w)[0]),
-                           None, "unsupported_format", "scene.json#/format_version", 1),
+    # T-55 (ADR-63): "v1_format_revision" made its revision with import-v1, which is gone; none can be made any more
     "altered_revision": (lambda w, out: _create_args(w, out, store=_altered_store(w)), None, "digest_mismatch", None, 1),
     # the old holes of mutation testing: both must name their own option, not fail somewhere else
     "out_inside_store": (lambda w, out: _create_args(w, w.store / "sessions_here"), None, "invalid", "--out", 1),

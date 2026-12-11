@@ -9,7 +9,6 @@ import numpy as np
 from asrp_core.backends import febio as backend
 
 REPO = Path(__file__).resolve().parents[1]
-S1 = REPO / "tests" / "fixtures" / "s1"
 
 
 # --- the curve against a function we know -----------------------------------------------------------------------

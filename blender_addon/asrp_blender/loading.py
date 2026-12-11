@@ -30,9 +30,38 @@ FOLDERS: set[Path] = set()  # the temporary folders this Blender made (resolved)
 atexit.register(lambda: [shutil.rmtree(folder, ignore_errors=True) for folder in FOLDERS])
 
 
+def core_project() -> str:
+    """The asrp repository whose venv runs the core: $ASRP_PROJECT, else the folder chosen in the add-on's
+    preferences, else the repository this add-on was loaded from. An add-on installed from disk lives in Blender's
+    extensions folder, so without a choice it has no project: say where to choose one."""
+    override = os.environ.get("ASRP_PROJECT")
+    if override:
+        return override
+    addon = bpy.context.preferences.addons.get(__package__)
+    chosen = bpy.path.abspath(addon.preferences.project_dir) if addon is not None else ""
+    for folder in [chosen] if chosen else [str(Path(__file__).resolve().parents[2])]:
+        if (Path(folder) / "pyproject.toml").is_file():
+            return folder
+    where = f"{chosen!r} holds no pyproject.toml" if chosen else "none is chosen"
+    raise AttachRefused(f"Cannot find the ASRP project ({where}): choose the asrp repository folder in "
+                        "Edit > Preferences > Add-ons > ASRP > ASRP project folder")
+
+
+class ASRP_Preferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    project_dir: bpy.props.StringProperty(
+        name="ASRP project folder", subtype="DIR_PATH",
+        description="The asrp repository (the folder with pyproject.toml) whose environment runs the core")
+
+    def draw(self, context):
+        self.layout.prop(self, "project_dir")
+        self.layout.operator("asrp.check_backend")
+
+
 def core_process(*args: str) -> subprocess.CompletedProcess:
     """One core command through the project's venv."""
-    project = os.environ.get("ASRP_PROJECT") or str(Path(__file__).resolve().parents[2])
+    project = core_project()
     uv = shutil.which("uv")
     if uv is None:
         raise AttachRefused("Cannot find uv on PATH")
@@ -180,11 +209,16 @@ class ASRP_OT_load_result_manifest(bpy.types.Operator):
     bl_options = {"REGISTER"}
 
     filepath: bpy.props.StringProperty(name="Results", subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.json", options={"HIDDEN"})
     object_id: bpy.props.StringProperty(name="Object")
     surface_id: bpy.props.StringProperty(name="Surface")
     layer: bpy.props.EnumProperty(name="Layer", items=[("physics", "Physics", ""), ("final", "Final", "")])
     expect_sha256: bpy.props.StringProperty(name="Expected manifest SHA-256")
     with_ancestors: bpy.props.BoolProperty(name="With ancestors", default=False)
+
+    def invoke(self, context, event):  # File > Import: pick results.json, fill the rest beside the file list
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
 
     def execute(self, context):
         try:
@@ -197,7 +231,16 @@ class ASRP_OT_load_result_manifest(bpy.types.Operator):
                 subprocess.SubprocessError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Loaded {obj.name}")
+        # the preview alone is selected and framed: lips a few cm across sit unseen inside Blender's 2 m start-up cube
+        for other in context.view_layer.objects.selected:
+            other.select_set(False)
+        obj.select_set(True)
+        for area in context.screen.areas if context.screen is not None else ():
+            region = next((r for r in area.regions if r.type == "WINDOW"), None)
+            if area.type == "VIEW_3D" and region is not None:
+                with context.temp_override(area=area, region=region):
+                    bpy.ops.view3d.view_selected()
+        self.report({"INFO"}, f"Loaded {obj.name}: press Space in the 3D view to play")
         return {"FINISHED"}
 
 
@@ -217,9 +260,16 @@ class ASRP_OT_check_backend(bpy.types.Operator):
         except subprocess.TimeoutExpired as exc:
             self.report({"ERROR"}, f"`asrp doctor` did not answer within {exc.timeout:g} s")
             return {"CANCELLED"}
-        except (AttachRefused, OSError, ValueError, subprocess.SubprocessError, TypeError, KeyError) as exc:
+        except AttachRefused as exc:  # no project or no uv: the bridge's own words, not "doctor did not answer"
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        except (OSError, ValueError, subprocess.SubprocessError, TypeError, KeyError) as exc:
             self.report({"ERROR"}, f"`asrp doctor` did not answer with its list of checks: {exc!r}")
             return {"CANCELLED"}
         context.window_manager.asrp_status = proc.stdout
         self.report({"WARNING" if problems else "INFO"}, f"Backend checks not ok: {problems}" if problems else "Backend ready")
         return {"FINISHED"}
+
+
+def menu_import(self, context):
+    self.layout.operator(ASRP_OT_load_result_manifest.bl_idname, text="ASRP result manifest (results.json)")

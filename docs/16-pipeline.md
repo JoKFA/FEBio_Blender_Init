@@ -14,7 +14,7 @@
 ## 0. 开始之前（每台电脑做一次）
 
 1. `uv sync`，再 `uv run asrp doctor`。每一行都应是 `ok`。FEBio 要在 febio.org 免费注册后下载，位置不对时设 `ASRP_FEBIO`。
-2. Blender 插件：用 Blender 的 `extension build` 在 `dist/` 下打包，Edit > Preferences > Add-ons > Install from Disk，勾上 ASRP（命令见根目录 [README](../README.md)）。
+2. Blender 插件：用 Blender 的 `extension build` 在 `dist/` 下打包，Edit > Preferences > Add-ons > Install from Disk，勾上 ASRP，展开它把 `ASRP project folder` 设成仓库文件夹（有 `pyproject.toml` 的那个）（命令见根目录 [README](../README.md)）。
 3. 所有给求解器的路径只用 ASCII。
 4. 库、会话目录和建造目录都放在仓库外或 `runs/` 下；Ziva 的导出是实验室的数据，放在仓库外（[12](12-lab-export-checklist.md)）。
 
@@ -115,8 +115,8 @@ uv run asrp results export-playback RESULTS --object OBJECT --surface SURFACE --
 
 Blender 里的步骤（不开面板，插件只剩两个操作）：
 
-1. `Check backend`：运行 `asrp doctor`，显示后端是否可用。
-2. `Load result manifest`：填 `Results`（结果清单 `results.json`）、`Object`、`Surface`、`Layer`（`Physics` 或 `Final`），可选 `Expected manifest SHA-256` 和 `With ancestors`。插件调用上面的 `export-playback` 核验后在自己的网格上预览，空格播放。
+1. `Check backend`：在 Edit > Preferences > Add-ons > ASRP 里，`ASRP project folder` 下面的按钮。运行 `asrp doctor`，在状态栏显示后端是否可用。
+2. `Load result manifest`：File > Import > `ASRP result manifest (results.json)`。在文件浏览器里选结果清单 `results.json`，在右侧填`Object`、`Surface`、`Layer`（`Physics` 或 `Final`），可选 `Expected manifest SHA-256` 和 `With ancestors`。插件调用上面的 `export-playback` 核验后在自己的网格上预览，空格播放。
 
 宿主约定见 [06](06-ui.md)。
 

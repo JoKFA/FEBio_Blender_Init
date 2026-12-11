@@ -13,7 +13,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import uuid
@@ -21,7 +20,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-S1 = REPO / "tests" / "fixtures" / "s1"
 
 # --- constants pinned by the spec (section 8); each is also recomputed from the fixture in a guard test --------
 S1_SCENE_BYTES = 4807
@@ -125,41 +123,6 @@ def expected_blobs(folder: Path, inventory: dict, scene_name: str = "scene.json"
 # --- building inputs -------------------------------------------------------------------------------------------
 
 
-def copy_s1(dest: Path) -> Path:
-    """A copy of the S1 fixture folder (all of it, including build.py and trajectory.json, which are not in the
-    closure and so must not be collected)."""
-    shutil.copytree(S1, dest)
-    return dest
-
-
-def replace_once(path: Path, old: bytes, new: bytes, count: int = 1) -> None:
-    data = path.read_bytes()
-    assert data.count(old) == count, f"{old!r} occurs {data.count(old)} times in {path}, expected {count}"
-    path.write_bytes(data.replace(old, new))
-
-
-def change_obj(folder: Path, name: str, note: str) -> str:
-    """Append a comment line to one OBJ (geometry unchanged) and put its new sha256 into scene.json (mesh and
-    source_obj both name it). Returns the new sha256."""
-    path = folder / name
-    old = sha(path.read_bytes())
-    path.write_bytes(path.read_bytes() + f"# {note}\n".encode("ascii"))
-    new = sha(path.read_bytes())
-    replace_once(folder / "scene.json", old.encode("ascii"), new.encode("ascii"), count=2)
-    return new
-
-
-def variant(dest: Path, obj: str = "jaw.obj", note: str = "variant") -> Path:
-    """S1 with one OBJ changed: a scene that shares three blobs with S1 and has two new ones (its OBJ, its
-    scene.json)."""
-    copy_s1(dest)
-    change_obj(dest, obj, note)
-    return dest
-
-
-# --- the command -------------------------------------------------------------------------------------------------
-
-
 def env(extra: dict | None = None) -> dict:
     """The environment for a child: no ASRP_* variable from outside, plus `extra`."""
     out = {k: v for k, v in os.environ.items() if not k.startswith("ASRP_")}
@@ -204,10 +167,6 @@ def cli_in_process(*args, cwd: Path = REPO, stdin: bytes = b"") -> subprocess.Co
         stderr.flush()
         return subprocess.CompletedProcess(command, code or 0, stdout.buffer.getvalue().decode("utf-8"),
                                            stderr.buffer.getvalue().decode("utf-8"))
-
-
-def import_v1(source: Path, store: Path, *more, cwd: Path = REPO, timeout: float = 600) -> subprocess.CompletedProcess:
-    return cli("scene", "import-v1", source, "--store", store, *more, cwd=cwd, timeout=timeout)
 
 
 def check_store_in_new_process(store: Path) -> dict:

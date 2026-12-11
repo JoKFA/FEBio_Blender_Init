@@ -111,11 +111,8 @@ def test_build_usage_errors_exit_two_with_the_same_error_object(world):
     assert err["code"] == "usage" and err["at"] is None
 
 
-def test_build_accepts_only_a_v2_revision(world, tmp_path):
-    imported = c.imported(c.import_v1(c.copy_s1(tmp_path / "s1"), tmp_path / "v1store"))
-    err = c.error(c.cli("build", imported["revision"], "--store", tmp_path / "v1store", "--profile", "legacy-v1",
-                        "--out", tmp_path / "b_v1"))
-    assert err["code"] == "unsupported_format" and err["at"] == "scene.json#/format_version"
+# T-55 (ADR-63): test_build_accepts_only_a_v2_revision made its v1 revision with import-v1, which is gone; no v1-format
+# revision can be made any more. The guard (build.py, `unsupported_format` at scene.json#/format_version) stays.
 
 
 def find_blob(store: Path, sha: str) -> Path:

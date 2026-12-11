@@ -171,6 +171,18 @@ def main() -> dict:
     def timeout(*args):
         raise subprocess.TimeoutExpired("asrp", 7)
 
+    # the operator's success: the user's selection gives way to the new preview alone, which is active
+    PLAN["how"] = {}
+    for obj in bpy.data.objects:
+        if obj.name in bpy.context.view_layer.objects:
+            obj.select_set(True)
+    result = operator("load_result_manifest", filepath="results.json", object_id="o", surface_id="s",
+                      layer="final")
+    shown = [o for o in bpy.data.objects if o.get(loading.PREVIEW_MARK) and o.name not in before["objects"]]
+    out["operator_load"] = {"result": result, "new": [o.name for o in shown],
+                            "selected": sorted(o.name for o in bpy.context.view_layer.objects.selected),
+                            "active": getattr(bpy.context.view_layer.objects.active, "name", None)}
+    before = state()
     loading.core_json = timeout
     out["timeout"] = {"result": operator("load_result_manifest", filepath="results.json", object_id="o", surface_id="s",
                                          layer="final"), "unchanged": state() == before}
