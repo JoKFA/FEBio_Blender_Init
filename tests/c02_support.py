@@ -139,8 +139,10 @@ def cli(*args, extra_env: dict | None = None, cwd: Path = REPO, timeout: float =
                           encoding="utf-8", timeout=timeout)
 
 
-def cli_in_process(*args, cwd: Path = REPO, stdin: bytes = b"") -> subprocess.CompletedProcess:
-    """Run a CLI contract without a child process, keeping the CLI's binary stream interface."""
+def cli_in_process(*args, cwd: Path = REPO, stdin: bytes = b"", extra_env: dict | None = None
+                   ) -> subprocess.CompletedProcess:
+    """Run a CLI contract without a child process, keeping the CLI's binary stream interface. The environment is
+    `env(extra_env)`, as for a child: no ASRP_* variable from outside."""
     from asrp_core import cli as core_cli
 
     command = argv(*args)
@@ -151,7 +153,7 @@ def cli_in_process(*args, cwd: Path = REPO, stdin: bytes = b"") -> subprocess.Co
         io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n") as stdout,
         io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n") as stderr,
         patch.multiple(sys, argv=[core_cli.__file__, *arguments], stdin=input_stream, stdout=stdout, stderr=stderr),
-        patch.dict(os.environ, env(), clear=True),
+        patch.dict(os.environ, env(extra_env), clear=True),
     ):
         try:
             os.chdir(cwd)
