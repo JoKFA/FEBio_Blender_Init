@@ -18,7 +18,7 @@ import hashlib
 import json
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import local_paths  # noqa: E402
@@ -51,11 +51,13 @@ def violations(files: dict[str, str], lab_hashes: set[str]) -> list[str]:
     return found
 
 
-def machine_markers(repo: Path = REPO, home: Path | None = None) -> list[str]:
+def machine_markers(repo: PurePath = REPO, home: PurePath | None = None) -> list[str]:
     """Lower-case, forward-slash prefixes that mean "a path on this machine": the folder the checkout sits
-    in and the user's home. A drive root alone is not a marker (it would match every path on that drive)."""
+    in and the user's home. A drive root alone is not a marker (it would match every path on that drive).
+    A concrete Path is resolved first; a pure path (a test's made-up Windows path on any system) is taken as given."""
     out = []
-    for folder in (repo.resolve().parent, (home or Path.home()).resolve()):
+    repo, home = (p.resolve() if isinstance(p, Path) else p for p in (repo, home or Path.home()))
+    for folder in (repo.parent, home):
         if len(folder.parts) >= 2:
             out.append(folder.as_posix().lower().rstrip("/") + "/")
     return out

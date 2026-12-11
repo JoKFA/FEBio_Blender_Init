@@ -259,7 +259,12 @@ def _advance(session, meta, args):
     locked = meta["solver_settings"]
     _check_env(locked["environment"], exe)
     parent, prior = _parent(session, args.parent, snapshot)
-    raw = results.read_member(args.segment.resolve().parent, args.segment.name)
+    target = args.segment.resolve()  # a link is read where it points; errors keep the name the caller gave
+    try:
+        raw = results.read_member(target.parent, target.name)
+    except RevisionError as exc:
+        exc.details["at"] = args.segment.name
+        raise
     effective, ignored = segment.resolve(raw, args.segment.name, snapshot, prior)
     root = parent is None
     mode = meta["output_plan"]

@@ -1,7 +1,7 @@
 """The guard that keeps the lab's files, vendors' files and this machine's own paths out of git must be able to fail."""
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_no_lab_files as guard  # noqa: E402
@@ -24,7 +24,7 @@ def test_this_machines_settings_are_never_tracked():
 
 
 def test_a_tracked_file_that_names_a_path_of_this_machine_is_reported():
-    markers = guard.machine_markers(Path("Q:/people/someone/asrp"), home=Path("C:/Users/someone"))
+    markers = guard.machine_markers(PureWindowsPath("Q:/people/someone/asrp"), home=PureWindowsPath("C:/Users/someone"))
     assert markers == ["q:/people/someone/", "c:/users/someone/"]
     texts = {
         "tools/a.py": 'DEFAULT = "Q:/people/someone/_lab/data"\n',                       # forward slashes
@@ -58,7 +58,14 @@ def test_only_the_three_derived_data_folders_are_tracked():
 
 
 def test_a_drive_root_is_not_a_marker():
-    assert guard.machine_markers(Path("Q:/asrp"), home=Path("C:/Users/someone")) == ["c:/users/someone/"]
+    assert guard.machine_markers(PureWindowsPath("Q:/asrp"), home=PureWindowsPath("C:/Users/someone")) == ["c:/users/someone/"]
+
+
+def test_a_real_path_is_resolved_before_it_becomes_a_marker(tmp_path):
+    """A concrete path is resolved first, so a checkout reached through `..` gives the folder it really is in."""
+    work, home = tmp_path / "work", tmp_path / "home"
+    markers = guard.machine_markers(work / ".." / "work" / "asrp", home=home)
+    assert markers == [work.resolve().as_posix().lower() + "/", home.resolve().as_posix().lower() + "/"]
 
 
 def test_locations_come_from_the_environment_or_the_local_folder_and_have_no_default(tmp_path, monkeypatch):

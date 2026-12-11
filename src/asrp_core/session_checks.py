@@ -129,10 +129,13 @@ def evaluate(snapshot, effective, frames, columns, positions, node_frames, track
         if binding := snapshot.skins.get(oid, {}).get(sid):
             # every bound surface, whichever base: controls that should move it must have moved its `final` off the
             # base the binding declares. A missing `final` passes only when nothing drives it (object_not_solved).
+            # Driven means base + W @ T changes a float64 coordinate, computed here, not by the producer of `final`:
+            # a control too small to change any coordinate drives nothing (sessions-and-results.md 3).
             start = 0 if root else 1
             controls = np.stack([effective["landmarks"][k][start:] for k in binding.names], axis=1)
             base = streams.get("physics") if snapshot.bases[sid] == "physics" else np.asarray(rest["vertices_mm"])
-            driven = np.any(binding.weights @ controls)
+            moved = binding.weights @ controls
+            driven = np.any(moved) if base is None else np.any(base + moved != base)
             final = streams.get("final")
             scene_v2.require(not driven or (final is not None and base is not None and np.any(final != base)),
                              f"checks.json#/surfaces/{sid}/layers/final", "Landmark controls had no display effect")

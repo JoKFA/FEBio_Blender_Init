@@ -90,7 +90,7 @@
 
 `asrp-scene/2` 支持对物体、粘连和驱动批量执行 `rename`。ID、`source_to_id` 和 blob 保持原值。重复提交相同名称得到同一版本及新事件。v2 可在同一批补丁中混合改名和下面两种数值编辑。场景发布占锁时，编辑返回 `store_busy`。
 
-v2 `set_material` 的 `id` 取组织对象 UUID。组织须引用一个独享的 neo-Hookean 材料。可改 `E_mpa`（大于 0）、`nu`（含 0、小于 0.5）、`density_t_per_mm3`（大于 0）。`set_mass_damping` 更新已有的 `solver.damping`，单位 s⁻¹，值须大于或等于 0。两种操作均接受有限 JSON 数字。整批通过创建期校验后才写版本和历史事件。相同的规范数值产生新事件，粘连沿用迁入的 N/mm。
+v2 `set_material` 的 `id` 取组织对象 UUID。组织须引用一个独享的 neo-Hookean 材料。可改 `E_mpa`（大于 0）、`nu`（含 0、小于 0.5）、`density_t_per_mm3`（大于 0）。`[地基]` [T-50](../tasks/T-50.md) 起，组织引用独享的 `neo-Hookean` 或 `StVK` 材料都能改上面三项，`field` 还可以是 `model`（值为这两种之一，切换不改三项数值，[ADR-65](../decisions/ADR-65.md)）；新拒绝在 T-50 开工时补进本节。`set_mass_damping` 更新已有的 `solver.damping`，单位 s⁻¹，值须大于或等于 0。两种操作均接受有限 JSON 数字。整批通过创建期校验后才写版本和历史事件。相同的规范数值产生新事件，粘连沿用迁入的 N/mm。
 
 ~~~json
 {"format":"asrp-scene-patch/1","ops":[{"op":"set_material","id":"<tissue-object-uuid>","field":"E_mpa","value":0.018},{"op":"set_mass_damping","value":0.5}]}
@@ -280,6 +280,8 @@ asrp scene inspect R --store STORE [--expect-store-id U] [--edge ID --bundle DIR
 
 `BUNDLE` 是含 `seal.json` 的静态导出目录。`SOURCE` 是含 `scene.json` 及其依赖的 v1 目录，例如 `import-asset` 生成的两种嘴唇场景。导入返回 `revision`、`store_id`、`event_id`、`warnings`，历史事件的 `source_hint` 记下来源目录的绝对路径。每次导入分配新 ID，可共享字节相同的 blob。
 
+**导入时生成组织网格 `[地基]`**：现在 `import-bundle` 不写 `preferred_tet`，导入的组织只能在建造配置里选规则格子。[T-57](../tasks/T-57.md) 起，导入给每块软组织生成一次按表面判材料的格子写进 `preferred_tet`，在库内按输入摘要缓存，再导入同一表面不再生成。分不分开开口是按组织的开关，默认焊接；用 `scene edit` 改开关会发布新场景版本，并重新生成那块组织的网格（[ADR-64](../decisions/ADR-64.md)）。新选项、进度输出、取消和拒绝在 T-57 开工时补进本节。
+
 v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。每个驱动带 `channel`，即运动文件里这个驱动用的键；运动按它对到驱动 ID，`rename` 不改它，v1 迁移取 v1 驱动名（[ADR-63](../decisions/ADR-63.md)）。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
 
 权重表未列的行取表的 `default`。一行都没列的空表 `status` 为 `empty_sparse`，同样按 `default` 整面填充入库并给出 blob，`handling` 为 `["filled_default","empty_sparse"]`（v1 迁移前面另有 `legacy_exact`）。静态包的 `default` 是导出器读到的属性默认值（`tools/ziva_machine_export.py` 的 `weight_maps`），演示包的 23 张空表都是 `1.0`，即整面参与；v1 只列非零行，迁移用 `0.0`，空表即无参与行。`not_exported`、`unreadable` 没有 blob。
@@ -300,7 +302,7 @@ v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)�
 v2 已知限制（调用方可见）：
 
 - **重导入换身份**：同一导出包再导入一次得到新 ID 和新 `R`，绑在旧版本上的结果和 `.blend` 引用不跟过去。想保留身份就在原版本上 `scene edit`，不要重导。重导还会多记一条历史事件，并从来源补回库里被删掉的同摘要 blob。
-- **v2 编辑范围**：可改名、编辑独享 neo-Hookean 材料的数值，以及场景已声明的质量阻尼。
+- **v2 编辑范围**：可改名、编辑独享 neo-Hookean 材料的数值，以及场景已声明的质量阻尼。`[地基]` [T-50](../tasks/T-50.md) 起还可在 `neo-Hookean` 与 `StVK` 之间切换组织本构（[ADR-65](../decisions/ADR-65.md)）。
 - **v2 运行范围**：建造、候选冷启动、会话（`session create`、`advance`、`clear-archive`）、结果核验、回放导出和单状态导出（`results export-state`）支持迁入的单组织场景及多张显示绑定表面。普通库运行和作业登记仍走 v1，统一入口由 [T-55](../tasks/T-55.md) 承接。
 - **插件还不能挂 v2**：Blender 插件只认 `asrp-scene-view/1`，读 v2 随 [T-55](../tasks/T-55.md)。
 - **写锁只管场景发布**：`.writer.lock` 只由导入、迁移、编辑占用；`run --job` 的作业登记不占锁，也不报 `store_busy`。
@@ -389,7 +391,7 @@ asrp session advance session_01 --parent 5069c649ad12f744bdb64cebe9cc268236ed7fa
 | `environment_mismatch` | `1` | 本机 FEBio 程序名或 SHA-256、实际线程数、线程环境变量与创建会话时锁定的不符（`session.json#/solver_settings/environment/<key>`） |
 | `recompute_required` | `1` | 需要续算缓存而存档或 plot 文件缺失（`state.json#/cache/archive` 或 `state.json#/cache/plot`）；需从仍有缓存的祖先或根重新计算 |
 | `solver_failed` | `1` | 求解超时（`--timeout`）；FEBio 无法载入父档；异常退出、日志出现错误终止（消息是日志里 FEBio 报的原因）或 `No contact pairs found`（消息写明这一原因）；日志的收敛时刻不是有限数（`nan`、`inf`）或往回走（后一个小于前一个）；最后收敛时刻未达计划末时（按 6 位有效数字的打印精度判，容差为末位半个单位）；最后收敛步之后缺少最终写档记录；或写出的存档文件不是 FEBio 存档（结构核对不过，不发布，位置 `model.log`） |
-| `invalid` | `1` | `--parent`、`--timeout` 非法；`SESSION` 的全路径含非 ASCII 字符或超过 100 个字符（`SESSION`，求解之前拒绝）；会话或父状态身份结构矛盾；段输入未过校验（见 3.1 的表，接头不符填 `actual` 和 `expected`）；启动前读回的求解输入与计划不符（`model.feb`，消息指出元素）；原始记录未过硬门（数量、时间不严格递增、时刻不等于计划的绝对帧时间（按打印精度判：记录里的时间文本必须等于计划时刻按 9 位有效数字写出的文本，或与之相差不超过该文本末位的半个单位）、末时不对、节点 ID 缺重错、行截断或有多余尾行、非有限值，位置 `<文件>#/records/<i>/time` 或 `<文件>#/records/<i>/rows`（`<文件>` 是出错的那份文本：`positions.txt`，对照谱系还有 `velocities.txt`、`stresses.txt`））；物理必做检查失败（硬粘连 `b` 或有效弹簧锚 `b2` 误差 `>= 0.001 mm`，`gravity` 根段的重力下垂不超过估计的 `1e-6` 倍的检查 `c`（偏离估计但不为零只是警告，见 3.1），四面体倒置、零体积或非有限 `d`，位置 `checks.json#/objects/<object_id>/checks/<b,b2,c,d>`）；受驱的绑定表面无流、空流或控制未生效（`checks.json#/surfaces/<surface_id>/layers/final`） |
+| `invalid` | `1` | `--parent`、`--timeout` 非法；`SESSION` 的全路径含非 ASCII 字符或超过 100 个字符（`SESSION`，求解之前拒绝）；会话或父状态身份结构矛盾；段输入未过校验（见 3.1 的表，接头不符填 `actual` 和 `expected`）；启动前读回的求解输入与计划不符（`model.feb`，消息指出元素）；原始记录未过硬门（数量、时间不严格递增、时刻不等于计划的绝对帧时间（按打印精度判：记录里的时间文本必须等于计划时刻按 9 位有效数字写出的文本，或与之相差不超过该文本末位的半个单位）、末时不对、节点 ID 缺重错、行截断或有多余尾行、非有限值，位置 `<文件>#/records/<i>/time` 或 `<文件>#/records/<i>/rows`（`<文件>` 是出错的那份文本：`positions.txt`，对照谱系还有 `velocities.txt`、`stresses.txt`））；物理必做检查失败（硬粘连 `b` 或有效弹簧锚 `b2` 误差 `>= 0.001 mm`，`gravity` 根段的重力下垂不超过估计的 `1e-6` 倍的检查 `c`（偏离估计但不为零只是警告，见 3.1），四面体倒置、零体积或非有限 `d`（会话里 `[0.5, 2]` 只是警告带；原型 `asrp run` 按 [07](../07-validation.md) 检查 (d) 的范围判），位置 `checks.json#/objects/<object_id>/checks/<b,b2,c,d>`）；受驱的绑定表面无流、空流或控制未生效（`checks.json#/surfaces/<surface_id>/layers/final`；受驱指控制值加到基底后至少改变一个 float64 坐标，加上去任何坐标都不变的残差不算，见 [会话与结果](sessions-and-results.md) 第 3 节“分层边界”） |
 | `io` | `1` | 文件系统错误（指向出错路径）。状态目录已发布而更新 `current.json` 失败时，`at` 为 `current.json`，`actual` 为已发布的 `state_id`；重发同一请求即复用该状态并推进指针 |
 
 #### `asrp session clear-archive`

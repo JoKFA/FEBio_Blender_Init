@@ -503,11 +503,12 @@ def test_a_driven_channel_whose_skin_column_is_all_zero_is_refused_before_solvin
     assert np.abs(array(d, streams(d)[eye["surface"], "final"]) - eye["rest"][None]).max() <= TOL
 
 
-def test_a_driven_reference_surface_whose_final_stays_at_rest_fails_the_state_and_its_neighbour_publishes(
+def test_a_landmark_control_too_small_to_move_any_coordinate_publishes_with_final_at_the_base_bit_for_bit(
         world, scene4, bound, tmp_path):
-    """Mutation survivor 16. sessions-and-results.md "分层边界", 2.9 `invalid` at checks.json#/surfaces/<id>/layers/final:
-    eye_lid ramped to (1e-16, 0, 0) mm drives eye_l (W[0, 0] = 1) but rest + W @ T rounds back to rest bit for bit
-    (x = 30 or 31 mm, double spacing 3.6e-15): no effect, the state fails. Ending at 1e-3 mm publishes rest + W @ T."""
+    """sessions-and-results.md "分层边界" (绑定基底显式声明, last two sentences), 2.9 `invalid` row: a bound surface is
+    "driven" only if adding W @ T to its base changes a float64 coordinate. eye_lid ramped to (1e-16, 0, 0) mm adds
+    nothing to eye_l (x = 30 or 31 mm, double spacing 3.6e-15): the state publishes and final equals the rest shape
+    bit for bit. Ending at 1e-3 mm publishes rest + W @ T."""
     w = world
     eye = scene4["eye_l"]
     assert np.all(eye["rest"][:, 0] >= 30.0) and np.spacing(30.0) > 2 * 1e-16
@@ -517,11 +518,52 @@ def test_a_driven_reference_surface_whose_final_stays_at_rest_fails_the_state_an
     before = ts.published_states(session)
     path = ts.write_segment(tmp_path, "faint.json", ts.segment(ROOT_END, A_END, landmarks={
         "eye_lid": ts.lm_rows([0, 0, 0], [1e-16, 0.0, 0.0], n)}))
-    err = c.error(ts.advance(session, parent, path, spec(w, "faint")))
-    assert (err["code"], err["at"]) == ("invalid", f"checks.json#/surfaces/{eye['surface']}/layers/final"), err
-    assert ts.published_states(session) == before
+    faint = c.ok(ts.advance(session, parent, path, spec(w, "faint")))
+    d = ts.state_dir(session, faint["state_id"])
+    assert d.is_dir() and ts.published_states(session) == sorted({*before, faint["state_id"]})
+    got = array(d, streams(d)[eye["surface"], "final"])
+    assert got.shape == (n, len(EYE_V), 3) and np.array_equal(got, np.broadcast_to(eye["rest"], got.shape))
     rows = ts.lm_rows([0, 0, 0], [1e-3, 0.0, 0.0], n)
     path = ts.write_segment(tmp_path, "visible.json", ts.segment(ROOT_END, A_END, landmarks={"eye_lid": rows}))
     d = ts.state_dir(session, c.ok(ts.advance(session, parent, path, spec(w, "visible")))["state_id"])
     got = array(d, streams(d)[eye["surface"], "final"])
     assert np.abs(got - moved(eye, {0: rows[1:]})).max() <= TOL
+
+
+def test_a_really_driven_bound_surface_whose_produced_final_stays_at_its_base_still_fails_the_state(
+        world, scene4, bound, tmp_path):
+    """sessions-and-results.md "分层边界" (old rule, still in force for real controls), 2.9 `invalid`: eye_lid driven to
+    2e-3 mm moves eye_l (2e-3 is far above the 3.6e-15 spacing), so a `final` equal to its base fails the state at
+    checks.json#/surfaces/<eye surface>/layers/final and publishes nothing. Correct code cannot produce that, so the
+    fault is injected in the real CLI process, in the producer of final only (the `skinning` name inside
+    asrp_core.session_results; asrp_core.skinning itself is untouched, the check does not trust its producer)."""
+    from test_t47_review import hooked
+
+    w = world
+    eye = scene4["eye_l"]
+    session, parent = bound["session"], bound["root"]["state_id"]
+    n = A_END - ROOT_END
+    # 2e-3, not the 1e-3 of the test above: the same rows on the same session and parent would be a reuse of its state
+    rows = ts.lm_rows([0, 0, 0], [2e-3, 0.0, 0.0], n)
+    assert np.any(eye["rest"] + np.outer(eye["W"][:, 0], [2e-3, 0, 0]) != eye["rest"])  # the premise: really driven
+    path = ts.write_segment(tmp_path, "driven.json", ts.segment(ROOT_END, A_END, landmarks={"eye_lid": rows}))
+    fault = "\n".join([
+        "import types",
+        "import numpy as np",
+        "from asrp_core import session_results, skinning",
+        "real = skinning.deform",
+        "def deform(base, weights, translations):",
+        "    if np.shape(weights)[1] != 2:  # only the eye and brow skins (two channels) are faulty; the tissue's is real",
+        "        return real(base, weights, translations)",
+        "    base = np.asarray(base, dtype=np.float64)",
+        "    t = np.asarray(translations, dtype=np.float64)",
+        "    if base.ndim == 2 and t.ndim == 3:",
+        "        base = np.broadcast_to(base, (len(t), *base.shape))",
+        "    return base.copy()",
+        "session_results.skinning = types.SimpleNamespace(deform=deform)",
+    ])
+    before = ts.published_states(session)
+    proc = hooked(fault, "session", "advance", session, "--parent", parent, "--segment", path, env=spec(w, "fault"))
+    err = c.error(proc)
+    assert (err["code"], err["at"]) == ("invalid", f"checks.json#/surfaces/{eye['surface']}/layers/final"), err
+    assert ts.published_states(session) == before
