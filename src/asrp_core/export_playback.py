@@ -136,7 +136,54 @@ def _pc2(root: Path, stream: dict, points: int, frames: int) -> bytes:
     return playback.pack_pc2(rounded)
 
 
-def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256: str | None) -> tuple[bytes, bytes]:
+def _lineage(root: Path, manifest: dict, digest: str, selection: tuple, surface: dict, stream: dict, fps: float,
+             timeline: tuple, cache: bytes, points: int) -> tuple:
+    """(frames, seconds, cache, lineage) of a live state joined with its parents, root first (2.6 --with-ancestors).
+    Each state keeps only the frames it publishes, so a seam frame is the parent's, once. Every parent is read through
+    `results.inspect` like the leaf; a parent that is gone is named, never skipped."""
+    from asrp_core import session_results, session_store  # session_results imports this module
+
+    if manifest["subject"]["kind"] != "session_state" or root.parent.name != "states":
+        raise RevisionError("unsupported", "--with-ancestors joins a live session state with its parents",
+                            "--with-ancestors", "session_state", manifest["subject"]["kind"])
+    session = root.parent.parent
+
+    def entry(state_id, sha, array_stream, frames):
+        return dict(state_id=state_id, results_sha256=sha, source_array_sha256=array_stream["array"]["sha256"],
+                    start_frame=frames[0], end_frame=frames[-1])
+
+    chain = [(entry(root.name, digest, stream, timeline[0]), *timeline, cache)]
+    identity = session_results.read_identity(root)
+    seen = {root.name}
+    while (parent := identity["parent_state_id"]) is not None:
+        if parent in seen:
+            raise _invalid("The states' parents form a cycle", f"states/{parent}")
+        seen.add(parent)
+        folder = session_store.state_folder(session, parent)
+        if not os.path.lexists(folder / results.RESULTS_NAME):
+            raise RevisionError("missing", f"Parent state {parent} is not in the session", f"states/{parent}")
+        read = results.inspect(folder / results.RESULTS_NAME)
+        parent_surface, parent_stream = _select(read.manifest, *selection)
+        parent_fps, frames, seconds = _timeline(read.manifest)
+        if parent_surface["reference_sha256"] != surface["reference_sha256"] or abs(parent_fps - fps) > 1e-9:
+            raise _invalid("A parent state's surface or frame rate differs from the child's", f"states/{parent}")
+        chain.append((entry(parent, read.sha256, parent_stream, frames), frames, seconds,
+                      _pc2(folder, parent_stream, points, len(frames))))
+        parent_identity = session_results.read_identity(folder)
+        if parent_identity["session_id"] != identity["session_id"]:
+            raise _invalid("A parent state belongs to another session", f"states/{parent}")
+        identity = parent_identity
+    chain.reverse()
+    frames = [f for _, fr, _, _ in chain for f in fr]
+    if any(frame != frames[0] + i for i, frame in enumerate(frames)):
+        raise _invalid("The lineage's frames are not consecutive", "lineage")
+    values = np.concatenate([np.frombuffer(data[playback.PC2_HEAD.size:], "<f4") for *_, data in chain])
+    return (frames, [s for _, _, sec, _ in chain for s in sec],
+            playback.pack_pc2(values.reshape(len(frames), points, 3)), [e for e, *_ in chain])
+
+
+def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256: str | None,
+           with_ancestors: bool = False) -> tuple[bytes, bytes]:
     """(receipt bytes, cache bytes) of the request, or the error that refuses it."""
     read = results.inspect(src)
     if expect_sha256 is not None and read.sha256 != expect_sha256:
@@ -148,6 +195,11 @@ def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256
     fps, frames, seconds = _timeline(manifest)
     vertices, faces = _rest(results.rest_root(root, surface), surface)
     cache = _pc2(root, stream, len(vertices), len(frames))
+    shape, extra = stream["shape"], {}
+    if with_ancestors:
+        frames, seconds, cache, lineage = _lineage(root, manifest, read.sha256, (object_id, surface_id, layer), surface,
+                                                   stream, fps, (frames, seconds), cache, len(vertices))
+        shape, extra = [len(frames), len(vertices), 3], {"lineage": lineage}
     receipt = {
         "format": RECEIPT_FORMAT, "results_sha256": read.sha256, "subject_kind": manifest["subject"]["kind"],
         "subject_id": manifest["subject"]["id"], "store_id": manifest["scene"]["store_id"],
@@ -155,8 +207,8 @@ def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256
         "producer": stream["producer"], "order_scope": surface["order_scope"],
         "reference_sha256": surface["reference_sha256"], "vertices_mm": vertices, "faces": faces,
         "coordinates": manifest["coordinates"], "fps": fps, "absolute_frames": frames, "seconds": seconds,
-        "source_array_sha256": stream["array"]["sha256"], "shape": stream["shape"],
-        "cache": {"path": CACHE_NAME, "format": "pc2/1", "bytes": len(cache), "sha256": sha256(cache)},
+        "source_array_sha256": stream["array"]["sha256"], "shape": shape,
+        "cache": {"path": CACHE_NAME, "format": "pc2/1", "bytes": len(cache), "sha256": sha256(cache)}, **extra,
     }
     return canonical(receipt), cache
 
@@ -199,10 +251,10 @@ def _existing(out: Path, receipt: bytes, cache: bytes) -> dict:
 
 
 def export(src: Path, object_id: str, surface_id: str, layer: str, out: Path,
-           expect_sha256: str | None = None) -> dict:
+           expect_sha256: str | None = None, with_ancestors: bool = False) -> dict:
     """Export one stream; returns {manifest, receipt_sha256, results_sha256}. D is created by one rename, or an
     identical one is reused."""
-    receipt, cache = _build(src, object_id, surface_id, layer, expect_sha256)
+    receipt, cache = _build(src, object_id, surface_id, layer, expect_sha256, with_ancestors)
     if os.path.lexists(out):
         return _existing(out, receipt, cache)
     revision_store.logical_path(out.name)  # D itself must be a plain name (no stream or device name)

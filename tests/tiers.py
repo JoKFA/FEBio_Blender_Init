@@ -40,7 +40,8 @@ REAL_FINAL_SHAPE = (*ASSET, "src/asrp_core/final_shape.py", "src/asrp_core/skinn
                     "src/asrp_core/tetmesh.py", "tools/local_paths.py")
 REAL_LIP_ATTACHMENTS = ("data/lab_export/", "data/asset_inventory.json", "src/asrp_core/asset/coords.py",
                         "tools/lip_attachments.py", "tools/asset_report.py")
-LAB_MOTIONS = ("src/asrp_core/motions.py", "src/asrp_core/trajectory.py", "data/lab_export/trajectories/")
+LAB_MOTIONS = ("src/asrp_core/motions.py", "src/asrp_core/trajectory.py", "src/asrp_core/lab_motion.py",
+               "data/lab_export/trajectories/")
 
 T47_SLOW = (*T46, *SOLVE, "src/asrp_core/session", "src/asrp_core/results", "tests/t47_session.py",
             "tests/t47_standin.py")
@@ -65,11 +66,14 @@ HEAVY = {
     "tests/test_asset.py": (*ASSET, "src/asrp_core/scene.py", "src/asrp_core/tetmesh.py", "src/asrp_core/generate.py",
                             "src/asrp_core/skinning.py", "src/asrp_core/cli.py"),  # 20 s
     "tests/test_lab_facts.py": (*ASSET, "docs/", "src/asrp_core/final_shape.py", "src/asrp_core/trajectory.py",
+                                "src/asrp_core/lab_motion.py",
                                 "src/asrp_core/febio.py", "src/asrp_core/plausibility.py", "src/asrp_core/cli.py",
                                 "tools/local_paths.py"),                      # 76 s
-    "tests/test_lab_motion.py": (*SOLVE, "src/asrp_core/asset/"),             # 6 s
+    "tests/test_lab_motion.py": (*SOLVE, "src/asrp_core/asset/", "src/asrp_core/lab_motion.py", "src/asrp_core/segment.py", "src/asrp_core/revision_store.py", "tests/cube_scene.py",
+                                "tests/t47_session.py", "tools/local_paths.py"),  # 6 s
     "tests/test_t42_convert_motion.py": ("src/asrp_core/trajectory.py", "src/asrp_core/cli.py",
-                                         "src/asrp_core/asset/"),             # 8 s
+                                         "src/asrp_core/asset/", "src/asrp_core/lab_motion.py", "src/asrp_core/segment.py", "src/asrp_core/revision_store.py", "tests/cube_scene.py",
+                                         "tests/t47_session.py", "tools/local_paths.py"),             # 8 s
     "tests/test_compare_command.py": (*COMPARE, *SOLVE, "src/asrp_core/asset/"),  # 30 s
     "tests/test_t42_compare.py": (*COMPARE, *SOLVE),                          # 16 s
     "tests/test_skinning.py::test_the_converted_matrices_put_the_rest_lips_back_within_a_thousandth_of_a_millimetre":
@@ -88,11 +92,10 @@ HEAVY = {
     "tests/test_lip_attachments.py::test_upper_lip_is_on_the_skull_and_lower_lip_on_the_jaw": REAL_LIP_ATTACHMENTS,
     "tests/test_lip_attachments.py::test_upper_and_lower_groups_are_apart_in_height": REAL_LIP_ATTACHMENTS,
     "tests/test_lip_attachments.py::test_export_matches_the_inventory_it_was_made_from": REAL_LIP_ATTACHMENTS,
-    "tests/test_motions.py::test_the_committed_head_shake_is_listed_as_ours_without_landmarks": LAB_MOTIONS,
-    "tests/test_motions.py::test_the_three_committed_motions_have_their_titles_in_the_prototype_order": LAB_MOTIONS,
-    "tests/test_motions.py::test_the_committed_test_motions_are_what_their_tools_write_for_a_freshly_imported_scene":
-        (*ASSET, "src/asrp_core/scene.py", "src/asrp_core/trajectory.py", "tools/head_shake_motion.py",
-         "tools/placeholder_jaw_motion.py"),
+    # the frozen lips-ours revision and the committed trajectory files as the tools' fixed baseline
+    "tests/test_motions.py::test_the_test_motion_tools_write_segments_that_move_as_the_committed_motions":
+        (*LAB_MOTIONS, "src/asrp_core/segment.py", "tools/head_shake_motion.py", "tools/placeholder_jaw_motion.py",
+         "tools/local_paths.py"),
     "tests/test_compare.py::test_ziva_against_itself_is_zero_and_shifted_by_one_millimetre_is_one":
         ("src/asrp_core/compare.py", "src/asrp_core/asset/coords.py", "data/lab_export/", "tools/local_paths.py"),
     "tests/test_ziva_comparison_report.py::test_the_report_in_the_repository_is_what_the_tool_writes_today":
@@ -206,4 +209,6 @@ PANEL_SCRIPTS = ("tools/check_panel.py",)
 
 # A change under one of these brings the Blender smoke (manifest, add-on round trip, playback) into the merge level.
 BRIDGE = ("blender_addon/", "src/asrp_core/playback.py", "src/asrp_core/export_playback.py",
-          "tools/check_blender_addon.py", "tools/check_playback.py")
+          "tools/check_blender_addon.py", "tools/check_playback.py",
+          # the playback smoke builds a real session and loads its manifests through the core
+          "src/asrp_core/session", "src/asrp_core/results", "tests/t47_session.py")

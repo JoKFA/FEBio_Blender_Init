@@ -20,6 +20,7 @@ from asrp_core import (
     session_checks,
     session_records,
     session_store,
+    session_tree,
     solver_settings,
 )
 from asrp_core import revision_store as store
@@ -409,3 +410,6 @@ def add_commands(sub):
     clear.add_argument("session", type=Path)
     clear.add_argument("--state", required=True)
     clear.set_defaults(operation=clear_archive, func=command)
+    listing = ops.add_parser("list-states", allow_abbrev=False)
+    listing.add_argument("session", type=Path)
+    listing.set_defaults(operation=session_tree.list_states, func=command)

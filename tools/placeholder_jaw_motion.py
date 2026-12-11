@@ -1,29 +1,25 @@
-"""Write the placeholder jaw motion of T-06a as a normal trajectory.json (our test motion, not a lab motion).
+"""Write the placeholder jaw motion of T-06a as a formal segment (asrp-segment/1; our test motion, not a lab motion).
 
-    uv run python tools/placeholder_jaw_motion.py <scene.json> <out trajectory.json>
+    uv run python tools/placeholder_jaw_motion.py STORE REVISION OUT [--driver CHANNEL]
 
-The committed data/lab_export/trajectories/jaw_open_12deg.json is this tool's output for a freshly imported scene
-(`asrp import-asset data/lab_export <folder> --tissue-settings lab`); the panel lists it as "Prototype 1: jaw opens 12 deg".
+Frames 0-14 the jaw stays still (gravity only, as in the lab's pipeline); frames 14-32 it opens to OPEN_DEG about the
+hinge of the driver (the one given, else the scene's one hinge driver), frames 32-50 it closes again; 51 frames at the
+scene's fps. The angle follows a half cosine in each half, so the jaw starts and stops without a jump in speed. 12
+degrees is a value we chose (docs/09 T-06a card).
 
-Frames 0-14 the jaw stays still (gravity only, as in the lab's pipeline); frames 14-32 it opens to
-OPEN_DEG about the jaw driver's hinge (the scene's jaw01 pivot and axis), frames 32-50 it closes
-again; 51 frames at the scene's fps (30). The angle follows a half cosine in each half, so the jaw
-starts and stops without a jump in speed. 12 degrees is a value we chose (docs/09 T-06a card).
-
-Which way is "open" is read off the geometry, not assumed: the sign is the one that moves the
-centre of the bones that follow the driver down (-Z). The motion goes through
-asrp_core.trajectory.hinge_transforms (ADR-21), so the solver sees per-frame rigid transforms
-like any other trajectory.
+Which way is "open" is read off the geometry, not assumed: the sign is the one that moves the centre of the bones that
+follow the driver down (-Z). The turn goes through asrp_core.trajectory.hinge_transforms (ADR-21), as for a lab motion.
 """
 
+import argparse
+import json
 import math
-import sys
 from pathlib import Path
 
 import numpy as np
 
-from asrp_core import scene, trajectory
-from asrp_core.asset import coords
+from asrp_core import revision_store as store
+from asrp_core import trajectory
 
 OPEN_DEG = 12.0
 STILL_UNTIL = 14  # last frame of the gravity-only settle (frames 0..14)
@@ -45,38 +41,47 @@ def angles_deg(open_deg: float = OPEN_DEG) -> list[float]:
     return out
 
 
-def opening_sign(s: scene.Scene, base: Path, driver: str) -> float:
+def hinge_driver(manifest: dict, name: str | None) -> dict:
+    hinges = [d for d in manifest["drivers"] if d.get("hinge") is not None and (name is None or d["channel"] == name)]
+    if len(hinges) != 1:
+        raise SystemExit(f"{len(hinges)} hinge drivers match {name or 'the scene'}; give --driver CHANNEL")
+    return hinges[0]
+
+
+def opening_sign(root: Path, manifest: dict, driver: dict) -> float:
     """+1 or -1: the turn about the hinge that moves the followers' centre down."""
-    hinge = next(d.hinge for d in s.drivers if d.name == driver)
-    points = np.concatenate([coords.read_obj(base / b.mesh.path)[0] for b in s.bones if b.driver == driver])
+    surfaces = {s["id"]: s for s in manifest["surfaces"]}
+    points = np.concatenate([json.loads(store._read_blob(root, surfaces[o["surface_id"]]["mesh"]))["vertices_mm"]
+                             for o in manifest["objects"] if o.get("driver_id") == driver["id"]])
     centre = points.mean(axis=0)
-    [turned] = trajectory.hinge_transforms(hinge.pivot_mm, hinge.axis, [math.radians(1.0)])
+    hinge = driver["hinge"]
+    [turned] = trajectory.hinge_transforms(hinge["pivot_mm"]["value"], hinge["axis"]["value"], [math.radians(1.0)])
     return 1.0 if trajectory.apply(turned, centre)[2] < centre[2] else -1.0
 
 
-def build(scene_path: Path, driver: str = "jaw01", open_deg: float = OPEN_DEG) -> trajectory.Trajectory:
-    s = scene.load(scene_path)
-    hinge = next((d.hinge for d in s.drivers if d.name == driver), None)
-    if hinge is None:
-        raise SystemExit(f"{scene_path} has no driver {driver!r} with a hinge")
-    sign = opening_sign(s, scene_path.parent, driver)
+def build(root: Path, revision: str, driver: str | None = None, open_deg: float = OPEN_DEG) -> dict:
+    manifest = store.read_manifest(root, revision)
+    row = hinge_driver(manifest, driver)
+    sign = opening_sign(root, manifest, row)
     angles = [sign * math.radians(a) for a in angles_deg(open_deg)]
-    return trajectory.Trajectory(
-        fps=s.solver.fps.value, frames=FRAMES,
-        drivers={driver: trajectory.hinge_transforms(hinge.pivot_mm, hinge.axis, angles)},
-        source_tag="ours", settle_until_frame=STILL_UNTIL, title=f"Prototype 1: jaw opens {open_deg:g} deg",
-        source=(f"our test motion, not a lab motion (T-06a, ours): {driver} still for frames 0-{STILL_UNTIL}, opens to {open_deg:g} degrees "
-                f"at frame {OPEN_AT}, closed again at frame {FRAMES - 1}; tools/placeholder_jaw_motion.py"),
-    )
+    hinge = row["hinge"]
+    return {"format": "asrp-segment/1", "fps": manifest["solver"]["fps"]["value"], "start_frame": 0,
+            "end_frame": FRAMES - 1, "initialization": {"kind": "gravity", "settle_until_frame": STILL_UNTIL},
+            "drivers": {row["channel"]: trajectory.hinge_transforms(hinge["pivot_mm"]["value"], hinge["axis"]["value"],
+                                                                    angles)},
+            "landmarks": {}, "title": f"Prototype 1: jaw opens {open_deg:g} deg"}
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        raise SystemExit(__doc__)
-    motion = build(Path(sys.argv[1]))
-    trajectory.write(Path(sys.argv[2]), motion)
-    peak = max(abs(a) for a in angles_deg())
-    print(f"wrote {sys.argv[2]}: {motion.frames} frames at {motion.fps} fps, jaw01 opens to {peak:g} degrees at frame {OPEN_AT}")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("store", type=Path)
+    parser.add_argument("revision")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--driver")
+    args = parser.parse_args()
+    doc = build(args.store, args.revision, args.driver)
+    args.out.write_text(json.dumps(doc), encoding="utf-8")
+    print(f"wrote {args.out}: {FRAMES} frames, {next(iter(doc['drivers']))} opens to {OPEN_DEG:g} degrees at frame {OPEN_AT}")
 
 
 if __name__ == "__main__":

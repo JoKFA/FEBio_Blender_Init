@@ -172,3 +172,56 @@ def test_a_title_is_not_part_of_the_state_identity(w):
     first, _ = ts.advance_ok(w, s, "root", ts.seg(w, "plain", ts.root_doc()), "plain")
     second, _ = ts.advance_ok(w, s, "root", ts.seg(w, "titled", {**ts.root_doc(), "title": "Named motion"}), "titled")
     assert second["state_id"] == first["state_id"] and second["reused"] is True
+
+
+# --- every landmark group the scene binds is converted; the others are declared, never dropped silently -----------
+# (T-55 acceptance 4 "按场景全部 landmark 绑定"; page 2.1 and 3.1 `unused_columns`). Added by the main session
+# 2026-12-11: until the lab's eye and forehead weights are exported no real scene binds them, so the multi-group path
+# is checked on the converter's own segment builder. Expected values come from the lab layout alone (docs/03: 300 lip
+# landmarks x 3 from column 0, 3 jaw angles from 900, then ooc_l, ooc_r, frontalis, 900 numbers each): the forehead
+# columns hold twice the lip numbers, so landmark k of the forehead must move exactly twice landmark k of the lips.
+
+def _groups(*prefixes):
+    return {p: [f"{p}_{k}" for k in range(300)] for p in prefixes}
+
+
+def _build(steps, groups):
+    from asrp_core import lab_motion
+    from asrp_core.asset import coords
+    return lab_motion.segment_of(steps, fps=30, channel="jaw", pivot_mm=[0.0, 0.0, 0.0], groups=groups,
+                                 unit=dict(mm_per_scene_unit=10.0, axes_from_source=coords.AXES))
+
+
+def _lips_and_forehead_motion():
+    rng = np.random.default_rng(55)
+    steps = np.zeros((STEPS, NUMBERS))
+    steps[1:, 0:900] = rng.uniform(-1.0, 1.0, (STEPS - 1, 900))
+    steps[1:, 2703:3603] = 2.0 * steps[1:, 0:900]
+    return steps
+
+
+def test_a_bound_forehead_group_is_converted_column_for_column_beside_the_lips():
+    doc, bound, unused = _build(_lips_and_forehead_motion(), _groups("oor", "frontalis"))
+    lips = np.array([doc["landmarks"][f"oor_{k}"] for k in range(300)])
+    forehead = np.array([doc["landmarks"][f"frontalis_{k}"] for k in range(300)])
+    assert np.abs(lips).max() > 1.0  # the lips do move (mm), so the comparison below can fail
+    assert np.array_equal(forehead, 2.0 * lips)
+    assert {u["group"]: u["columns"] for u in unused} == {"ooc_l": [903, 1802], "ooc_r": [1803, 2702]}
+    columns = {b["channel"]: b["columns"] for b in bound}
+    assert columns["frontalis_0"] == [2703, 2704, 2705] and columns["frontalis_299"] == [3600, 3601, 3602]
+
+
+def test_an_unbound_group_is_declared_with_its_columns_and_not_written():
+    doc, _, unused = _build(_lips_and_forehead_motion(), _groups("oor"))
+    assert not any(name.startswith("frontalis_") for name in doc["landmarks"]) and len(doc["landmarks"]) == 300
+    assert {"group": "frontalis", "columns": [2703, 3602]} in unused
+
+
+def test_a_motion_of_only_unbound_groups_is_refused_and_names_them():
+    from asrp_core.revision_store import RevisionError
+    steps = _lips_and_forehead_motion()
+    steps[:, 0:900] = 0.0
+    with pytest.raises(RevisionError) as e:
+        _build(steps, _groups("oor"))
+    assert e.value.details["code"] == "invalid" and e.value.details["actual"] == ["frontalis"]
+    assert "no landmark binding for them" in str(e.value) and "frontalis" in str(e.value)  # a missing binding, not a bad file

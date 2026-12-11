@@ -23,14 +23,14 @@ import numpy as np
 import pytest
 
 from asrp_core.final_shape import final_shape, rest_model
-from asrp_core.trajectory import lab_data_from_bytes, read_lab_data
+from asrp_core.lab_motion import lab_data_from_bytes, read_lab_data, transitions_of
 
 REPO = Path(__file__).resolve().parents[1]
 MM = 0.962  # mm per scene unit (ADR-31)
 AA_JOB = "lab_motions/results/job_251205-190350/251205-190358"
 
 def _unpickle(path: Path):
-    """The lab's files are data, never code: read with the product's data-only reader (asrp_core.trajectory)."""
+    """The lab's files are data, never code: read with the product's data-only reader (asrp_core.lab_motion)."""
     return read_lab_data(path)
 
 
@@ -496,3 +496,28 @@ def test_the_names_of_one_motion_file_agree_on_where_it_starts_and_every_fetched
     # The only folders whose names disagree are the two the table lists as not existing: they have no motion file.
     folders = {tuple(str(e["path"]).replace("\\", "/").rstrip("/").split("/")[-2:]) for e in table.values()}
     assert len(_start_problems(table, folders)[0]) == 2
+
+
+def test_the_labs_transition_table_is_the_shape_convert_motion_reads(tmp_path):
+    """R-3: the lab's own table (the controller's automation/deformation_path_db.json) maps transition names and nicks to
+    strings, 167 transitions and 48 nicks; `convert-motion --transitions` reads that shape and refuses our probe's
+    wrapped copy (probes/inventory.json). The table is looked for under the trip and the lab data folder."""
+    from asrp_core.revision_store import RevisionError
+
+    wrapped = tmp_path / "inventory.json"  # control: the probe's shape is refused
+    wrapped.write_text(json.dumps({"transitions": {"deformation_paths": {"a to b": "//x/job/run"}, "state_map": {}}}),
+                       encoding="utf-8")
+    with pytest.raises(RevisionError, match="Not the lab's transition table"):
+        transitions_of(wrapped.read_bytes(), wrapped, tmp_path / "job" / "run" / "m.pkl")
+    roots = [r for r in (local_paths.ziva_trip(), local_paths.lab_data()) if r is not None and r.is_dir()]
+    found = [p for r in roots for p in r.rglob("deformation_path_db.json")]
+    if not found:
+        pytest.skip("NOT VERIFIED: the lab's deformation_path_db.json is not under the trip or the lab data; "
+                    + local_paths.HOW_TO_SET)
+    table = json.loads(found[0].read_bytes())
+    assert set(table) == {"deformation_paths", "state_map"}
+    assert all(isinstance(k, str) and isinstance(v, str) for part in table.values() for k, v in part.items())
+    assert (len(table["deformation_paths"]), len(table["state_map"])) == (167, 48)
+    name, path = next(iter(table["deformation_paths"].items()))
+    motion = tmp_path.joinpath(*path.replace("\\", "/").rstrip("/").split("/")[-2:], "combined_checkpoints.pkl")
+    assert name in transitions_of(found[0].read_bytes(), found[0], motion)  # the reader takes the real table

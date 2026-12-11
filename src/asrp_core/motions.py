@@ -1,69 +1,57 @@
-"""The motions an export folder offers: the trajectory files in <export folder>/trajectories/*.json (docs/06 section 3.3).
+"""`asrp list-motions` and `asrp set-motion-title` on formal segments (store-and-results-interface.md 2.1; G-4).
 
-`list_motions` reads each file with the normal trajectory reader (so a file the solver would refuse is refused
-here too) and reports what the Blender panel shows in its list: file name, title, frames, fps, source tag, whether
-the file has a landmark section. The title is the file's own "title" (docs/04 section 5.2), or its file name when it
-has none. The order is the panel's, a rule that needs no knowledge of any title: by the part of the title before the
-first colon (the group, for example "Prototype 1"), inside a group the motions of the lab (source tag lab_setting)
-before the others, then by title; a file that cannot be read comes last. A file that cannot be read is listed with its error, not skipped: the researcher then
-sees that the file exists and why it cannot be used.
+A folder's `*.json` files are each checked as an `asrp-segment/1` without a build (`segment.outline`); the first file
+that is not one refuses the whole listing at that file. A title is metadata of the user's own segment file: it never
+enters a state's identity, and a segment that is a published state's evidence is never edited.
 """
 
 import json
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from asrp_core import trajectory
+from asrp_core import scene_v2 as v2
+from asrp_core import segment
+from asrp_core.revision_store import RevisionError
 
-FOLDER = "trajectories"
-
-
-class MotionsError(ValueError):
-    """The folder has no motions to list; the message says what to do."""
-
-
-def motions_folder(path) -> Path:
-    """<export folder>/trajectories, or the folder itself when it holds the trajectory files directly."""
-    path = Path(path)
-    if (path / FOLDER).is_dir():
-        return path / FOLDER
-    if path.is_dir() and any(path.glob("*.json")):
-        return path
-    raise MotionsError(f"{path} has no '{FOLDER}' folder; give the export folder (for example data/lab_export)")
+EVIDENCE = ("state.json", "results.json")  # a folder holding one of these is a published state's (or an export's)
 
 
-def list_motions(path) -> list[dict]:
-    """One entry per trajectory file, in the order described above. An unreadable file has "error" instead of the numbers."""
-    folder = motions_folder(path)
+def _read(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        raise RevisionError("missing", "The file does not exist", str(path)) from None
+    except OSError as exc:
+        raise RevisionError("invalid", f"The file cannot be read ({exc.strerror})", str(path)) from None
+
+
+def list_motions(folder) -> dict:
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise RevisionError("missing", "The motion folder does not exist", str(folder))
     out = []
-    for file in sorted(folder.glob("*.json"), key=lambda p: p.name.lower()):
-        try:
-            t = trajectory.read(file)
-        except trajectory.TrajectoryError as e:
-            out.append({"file": file.name, "error": str(e)})
-            continue
-        except (OSError, ValueError) as e:  # not readable, or not text at all (a UnicodeDecodeError is a ValueError)
-            out.append({"file": file.name, "error": f"the file cannot be read as text ({type(e).__name__}: {e})"})
-            continue
-        out.append({"file": file.name, "title": t.title or file.name, "frames": t.frames, "fps": t.fps,
-                    "source_tag": t.source_tag or "unstated", "landmarks": t.landmarks is not None})
-    return sorted(out, key=order_key)
+    for path in sorted(folder.glob("*.json"), key=lambda p: p.name):
+        doc = segment.outline(_read(path), str(path))
+        out.append(dict(file=path.name, title=doc.get("title"), start_frame=doc["start_frame"],
+                        end_frame=doc["end_frame"]))
+    return dict(folder=str(folder.absolute()), motions=out)
 
 
-def order_key(m: dict) -> tuple:
-    title = m.get("title") or m["file"]
-    group = title.split(":", 1)[0].lower() if ":" in title else ""
-    return ("error" in m, group, m.get("source_tag") != "lab_setting", title.lower(), m["file"].lower())
-
-
-def set_title(path, title: str) -> None:
-    """Put `title` into a trajectory file (the file is read and written back with the normal reader and writer, so it
-    is checked like any other and nothing else in it changes). Raises trajectory.TrajectoryError."""
-    t = trajectory.read(path)
-    t.title = title
-    trajectory.from_json(t.to_json())  # the title is checked like one read from a file
-    trajectory.write(path, t)
-
-
-def lines(motions: list[dict]) -> list[str]:
-    """The machine-readable output: one JSON object per line (the add-on reads it back with json.loads)."""
-    return [json.dumps(m, ensure_ascii=True) for m in motions]
+def set_title(path, title) -> dict:
+    path = Path(path)
+    raw = _read(path)
+    if any((path.parent / name).exists() for name in EVIDENCE):
+        raise RevisionError("invalid", "This segment is a published state's evidence and is never edited", str(path))
+    doc = segment.outline(raw, str(path))
+    v2.require(segment.valid_title(title), "TITLE", "A title is one line of at most 34 characters", actual=title)
+    doc["title"] = title
+    data = json.dumps(doc, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    with NamedTemporaryFile(dir=path.parent, prefix=".asrp-title-", delete=False) as staged:
+        staged.write(data)
+    try:
+        os.replace(staged.name, path)  # atomic: the old file or the new one, never half of either
+    finally:
+        if os.path.exists(staged.name):
+            os.unlink(staged.name)
+    return dict(file=str(path.absolute()), title=title)

@@ -45,7 +45,7 @@ def _export_playback(args: argparse.Namespace) -> int:
 
     try:
         done = export_playback.export(Path(args.target), args.object, args.surface, args.layer, Path(args.out),
-                                      args.expect_sha256)
+                                      args.expect_sha256, args.with_ancestors)
     except RevisionError as exc:
         return error_exit(exc)
     except OSError as exc:
@@ -82,6 +82,8 @@ def add_results_commands(sub) -> None:
     export.add_argument("--layer", required=True, choices=["physics", "final"])
     export.add_argument("--out", required=True, metavar="D")
     export.add_argument("--expect-sha256", type=_sha256_text, metavar="H")
+    export.add_argument("--with-ancestors", action="store_true",
+                        help="join a live session state's parents, root first, into one cache")
     export.set_defaults(func=_export_playback)
     carry = commands.add_parser("export-state", allow_abbrev=False,
                                 help="copy one session state into a folder that reads without its session")

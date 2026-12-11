@@ -26,6 +26,14 @@ asrp set-motion-title SEGMENT TITLE
 
 `list-motions` 在给定目录核验并列出正式段的文件名、标题和帧范围。格式、目录或文件损坏按相应位置拒绝。标题是一行，至多 34 字符，`set-motion-title` 仅修改用户的段输入文件并原子替换。标题不进入会话状态身份，已发布证据文件不可编辑。
 
+三条命令的输出键名：
+
+- `convert-motion` 回执：`segment`（输出的绝对路径）、`store_id`、`revision`、`motion_sha256`、`table_sha256`、`transitions`、`start_frame`、`end_frame`、`drivers`（用到的驱动通道）、`landmarks`（写入的 landmark 通道数）、`unused_columns`（同 3.1）。
+- `list-motions`：`folder` 与 `motions`，每项 `file`、`title`（无标题为 `null`）、`start_frame`、`end_frame`，按文件名排序；第一份不是正式段的文件就拒绝整个列表。
+- `set-motion-title`：`file`（绝对路径）与 `title`。
+
+拒绝码：缺 `--starts-at-rest` 或 `--transitions`、表不是实验室形状、表里没有该原件、起点不是中性、场景缺源坐标换算、绑定与原件列组对不上、只动未绑定列都是 `invalid`；给定驱动不存在或不是铰链为 `invalid`；铰链轴不是世界 X 或下颌有非 pitch 转动为 `unsupported`；输出已存在为 `conflict`；库、修订、原件或表缺失为 `missing`，库身份不符为 `store_mismatch`。`set-motion-title` 的标题不合规为 `invalid`（`at` 为 `TITLE`），目录里有 `state.json` 或 `results.json` 的段文件是已发布证据，报 `invalid`；不是 `asrp-segment/1` 的文件报 `unsupported_format`。
+
 ### 2.2 `asrp scene inspect`
 
 校验场景库标识、版本清单与全部引用 blob，按需在内存中生成只读运行前场景视图（不写库）。输出见 [v2 场景视图](examples/t45/scene-view-2.json)。
@@ -148,6 +156,7 @@ asrp results export-playback RESULTS --object OBJECT --surface SURFACE --layer f
 按对象 ID、表面 ID 和层从核验的清单导出。允许 `--expect-sha256` 固定源清单。按需把原序 float64 数组转为 PC2 的 float32，输出 `playback.json`（`asrp-playback/2`）与 `playback.pc2`。回执记录选择、参考静止面、实际 FPS、绝对帧、源清单和缓存摘要。输出 JSON 给 `manifest`、`receipt_sha256` 与 `results_sha256`。PC2 从本地第 0 帧起，步距 1.0；子段真实绝对帧在回执中。
 
 `--with-ancestors` 要求输入为活状态。沿父 ID 校验会话、建造、引用表面、各层、帧范围和采样，根到叶连续拼接。父末帧只归父，回执增加 `lineage`（从根到叶的状态 ID、清单摘要和子范围），顶点行保持原序。缺父时报 `missing`，包或分属其他会话、接头不连续以及身份冲突均拒绝。普通单状态导出无需父状态、缓存或库。
+`lineage` 每项 `state_id`、`results_sha256`、`source_array_sha256`、`start_frame`、`end_frame`；带此项时回执的 `absolute_frames`、`seconds`、`shape` 是拼接后的，`results_sha256`、`subject_id`、`source_array_sha256` 仍是叶状态的。拒绝码：输入不是活状态（如导出的状态包）为 `unsupported`；父链成环、父属其他会话、父的参考表面或 FPS 不同、帧不连续为 `invalid`。
 
 选错对象或表面报 `selection_mismatch`，选不可用层报 `layer_unavailable` 并给原因。点序、帧和形状并联校验，损坏报摘要或结构错误，float32 溢出拒绝。
 输出用同卷暂存，已存在的有效同请求包幂等；损坏、另一请求或不安全目录拒绝。
@@ -322,6 +331,7 @@ asrp session list-states SESSION
 按状态 ID 排序的 `states`，每项有 `state_id`、`parent_state_id`、实际发布的 `start_frame` 与 `end_frame`。
 缺父时列出原父 ID 与 `missing_parent_ids`，允许多根和空树。
 状态身份、指针、会话归属或树结构矛盾报错；发布竞态无法读取一致快照时提示重试。
+拒绝码：会话或其 `session.json` 不存在为 `missing`；`session.json` 不是 `asrp-session/1` 为 `unsupported_format`；目录名不是其状态身份的摘要、状态属于别的会话、父链成环、当前指针不指向本会话的状态都是 `invalid`；缺 `SESSION` 为 `usage`（退出码 2）。
 尝试目录不算状态，无缓存也可列出。推进和清档都在会话锁内收拾上一次失败或中断的私有尝试，见 [会话与结果](sessions-and-results.md) 第 1 节。
 
 ### 2.10 `asrp results export-state`
@@ -374,6 +384,7 @@ asrp results export-state session_01/states/5069c649ad12f744bdb64cebe9cc268236ed
 可省元数据有 `title` 和 `source`。标题为单行且最多 34 字符。
 转换器的来源对象含 `motion_sha256`、`table_sha256`、`motion_hint`（原件末三级相对路径）、`transitions`（匹配的过渡名）、`source_unit`、`bound_columns` 和 `unused_columns`。
 列号从 0 开始，绑定项记通道和实际列，未用项记原组和列区间。未声明的来源键、坏摘要或坏列结构报 `invalid`。
+键名：`source_unit` 为 `{"mm_per_scene_unit": 正数, "axes_from_source": 字符串}`；`bound_columns` 每项 `{"channel": 通道, "columns": [列, ...]}`；`unused_columns` 每项 `{"group": 组前缀, "columns": [首列, 末列]}`（闭区间）；同一列在两项里出现即坏列结构。实验室原件的组前缀是 `oor`、`ooc_l`、`ooc_r`、`frontalis`。
 它们留在原始段证据中，不进入有效输入、曲线或状态 ID。
 格式标识声明本段采用上述固定单位，源单位不明的输入应在转换时拒绝。
 

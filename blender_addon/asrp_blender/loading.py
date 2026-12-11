@@ -10,7 +10,13 @@ attach recorded, that the cache the modifier reads and the mesh under it are sti
 import array
 import json
 import os
+import shutil
+import struct
+import subprocess
+import tempfile
 from pathlib import Path
+
+import bpy
 
 from . import asset, attach_panel, cache_binding, scene_view
 from .cache_binding import AttachRefused
@@ -201,3 +207,120 @@ def verified_playing(scene, object_id: str, fast: bool = False):
     except (ValueError, TypeError, KeyError, OSError, RuntimeError, ReferenceError, AttributeError):
         return None  # fail closed: whatever could not be proven is not followed
     return obj, mod, sel
+
+
+# --- the thin bridge to session results (T-55 slice 3; DESIGN 4.6) -----------------------------------------------------
+# Standard library and bpy only. The core verifies the manifest and writes a strict playback export into a private
+# temporary folder; the preview is a mesh of its own built from the receipt's rest rows and faces, never an existing
+# object. The scene is changed only after every check passed; a refusal leaves the scene and no temporary folder.
+
+PREVIEW_MARK = "asrp_preview"
+PC2_HEAD = struct.Struct("<12siiffi")
+
+
+def core_json(*args: str) -> dict:
+    """One core command through the project's venv; its JSON answer, or AttachRefused with the core's own refusal."""
+    project = os.environ.get("ASRP_PROJECT") or str(Path(__file__).resolve().parents[2])
+    uv = shutil.which("uv")
+    if uv is None:
+        raise AttachRefused("Cannot find uv on PATH")
+    proc = subprocess.run([uv, "run", "--no-sync", "--project", project, "asrp", *args], capture_output=True,
+                          text=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=3600)
+    if proc.returncode != 0:
+        lines = [line for line in proc.stderr.splitlines() if line.strip()]
+        try:
+            err = json.loads(lines[-1])
+            why = f"{err['code']}: {err['message']}" + (f" ({err['at']})" if err.get("at") else "")
+        except (IndexError, ValueError, KeyError, TypeError):
+            why = lines[-1] if lines else f"exit code {proc.returncode}"
+        raise AttachRefused(f"The core refused `{' '.join(args[:2])}`: {why}")
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        raise AttachRefused(f"`{' '.join(args[:2])}` did not answer with JSON") from None
+
+
+def checked_export(folder: Path, done: dict, want: dict) -> tuple[dict, Path]:
+    """The receipt and cache the core wrote, checked against its answer and the request before anything is built."""
+    raw = (folder / "playback.json").read_bytes()
+    receipt = cache_binding.strict_loads(raw, "playback.json")
+    if cache_binding.sha256(raw) != done.get("receipt_sha256") or receipt.get("results_sha256") != done.get("results_sha256"):
+        raise AttachRefused("The playback receipt is not the one the core reported")
+    for key, value in want.items():
+        if receipt.get(key) != value:
+            raise AttachRefused(f"The playback receipt is for another {key}: {receipt.get(key)!r}")
+    path = folder / receipt["cache"]["path"]
+    data = path.read_bytes()
+    magic, _, points, _, _, samples = PC2_HEAD.unpack_from(data)
+    if (cache_binding.sha256(data) != receipt["cache"]["sha256"] or magic != b"POINTCACHE2\0"
+            or points != len(receipt["vertices_mm"]) or samples != len(receipt["absolute_frames"])):
+        raise AttachRefused("The playback cache does not match its receipt")
+    return receipt, path
+
+
+def preview(context, receipt: dict, cache: Path):
+    """An independent mesh of the receipt's rest rows (row order kept), playing the cache from local frame 0, mm -> m."""
+    rows = cache_binding.rows_of(receipt["vertices_mm"], "the receipt")
+    faces = cache_binding.faces_of(receipt["faces"], len(rows), "the receipt")
+    fps, base = cache_binding.display_rate(receipt["fps"])
+    mesh = bpy.data.meshes.new(f"ASRP {receipt['layer']} preview")
+    mesh.from_pydata(rows, [], faces)
+    obj = bpy.data.objects.new(mesh.name, mesh)
+    obj.scale = (0.001, 0.001, 0.001)
+    for key in ("results_sha256", "object_id", "surface_id", "layer"):
+        obj[f"asrp_{key}"] = receipt[key]
+    obj["asrp_first_frame"] = receipt["absolute_frames"][0]
+    obj[PREVIEW_MARK] = str(cache.parent)
+    mod = obj.modifiers.new("ASRP result", "MESH_CACHE")
+    mod.cache_format, mod.filepath, mod.deform_mode = "PC2", str(cache), "OVERWRITE"
+    mod.time_mode, mod.play_mode, mod.frame_start, mod.frame_scale = "FRAME", "SCENE", 0.0, 1.0
+    mod.forward_axis, mod.up_axis = "POS_Y", "POS_Z"
+    scene = context.scene
+    scene.collection.objects.link(obj)
+    scene.frame_start, scene.frame_end = 0, len(receipt["absolute_frames"]) - 1
+    scene.render.fps, scene.render.fps_base = fps, base
+    context.view_layer.objects.active = obj
+    return obj
+
+
+def load_manifest(context, results: str, object_id: str, surface_id: str, layer: str, expect: str = "",
+                  with_ancestors: bool = False):
+    """`results inspect` and a strict `results export-playback` into a private temporary folder, then the preview."""
+    pin = ["--expect-sha256", expect] if expect else []
+    core_json("results", "inspect", results, *pin)
+    folder = Path(tempfile.mkdtemp(prefix="asrp_preview_"))
+    try:
+        done = core_json("results", "export-playback", results, "--object", object_id, "--surface", surface_id,
+                         "--layer", layer, "--out", str(folder / "export"), *pin,
+                         *(["--with-ancestors"] if with_ancestors else []))
+        receipt, cache = checked_export(folder / "export", done,
+                                        {"object_id": object_id, "surface_id": surface_id, "layer": layer})
+        return preview(context, receipt, cache)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+class ASRP_OT_load_result_manifest(bpy.types.Operator):
+    """Verify a results manifest through the core and preview one layer of one surface on a mesh of its own"""
+
+    bl_idname = "asrp.load_result_manifest"
+    bl_label = "Load result manifest"
+    bl_options = {"REGISTER"}
+
+    filepath: bpy.props.StringProperty(name="Results", subtype="FILE_PATH")
+    object_id: bpy.props.StringProperty(name="Object")
+    surface_id: bpy.props.StringProperty(name="Surface")
+    layer: bpy.props.EnumProperty(name="Layer", items=[("physics", "Physics", ""), ("final", "Final", "")])
+    expect_sha256: bpy.props.StringProperty(name="Expected manifest SHA-256")
+    with_ancestors: bpy.props.BoolProperty(name="With ancestors", default=False)
+
+    def execute(self, context):
+        try:
+            obj = load_manifest(context, self.filepath, self.object_id, self.surface_id, self.layer,
+                                self.expect_sha256, self.with_ancestors)
+        except (AttachRefused, OSError, KeyError, TypeError, struct.error) as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Loaded {obj.name}")
+        return {"FINISHED"}

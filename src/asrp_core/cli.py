@@ -103,93 +103,31 @@ def cmd_import_asset(args: argparse.Namespace) -> int:
     return 0 if result.check.ok else 1
 
 
-def cmd_convert_motion(args: argparse.Namespace) -> int:
-    """A lab motion file (combined_checkpoints.pkl) of a segment that starts at rest -> trajectory.json."""
-    import hashlib
+def cmd_motion(args: argparse.Namespace) -> int:
+    """convert-motion, list-motions and set-motion-title (2.1): one JSON object, or a JSON refusal."""
     from pathlib import Path
 
-    from asrp_core import scene, trajectory
-
-    def fail(message: str) -> int:
-        print(f"ERROR  {message}")
-        print("convert FAILED")
-        return 1
-
-    if not args.starts_at_rest:
-        return fail(
-            "a lab motion file holds offsets from the start of its segment and does not say where that start is. "
-            "If this segment starts at the rest pose (a transition FROM neutral), say so with --starts-at-rest. "
-            "A segment that starts from another pose (AA back to neutral, say) cannot be converted on its own: "
-            "it has to follow the segment that leads to its start, in one trajectory that begins at rest "
-            "(docs/09 T-10)")
-    if not args.transitions:
-        return fail(
-            "--transitions <the lab's transition table> is required: a lab motion file does not say where its segment "
-            "starts, only the table does (each transition is named '<from> to <to>' and points to the file). Give the "
-            "table; the command never looks for it itself (docs/16)")
-    try:
-        names = trajectory.lab_transitions_of(args.transitions, args.motion)
-    except trajectory.TrajectoryError as e:
-        return fail(str(e))
-    elsewhere = [n for n in names if not trajectory.starts_at_neutral(n)]
-    if elsewhere:
-        return fail(f"the table lists this motion file as the transition '{elsewhere[0]}', which does not start at "
-                    "the neutral pose. A segment from another pose cannot be converted on its own: it has to follow "
-                    "the segment that leads to its start, in one trajectory that begins at rest (docs/09 T-10)")
-    try:
-        s = scene.load(args.scene)
-    except ValueError as e:
-        return fail(f"{args.scene} cannot be read as a scene: {e}")
-    jaw = next((d for d in s.drivers if d.name == args.driver), None)
-    if jaw is None or jaw.hinge is None:
-        return fail(f"{args.scene} has no driver {args.driver!r} with a hinge; the jaw's pivot comes from it. "
-                    "Import the lab asset again (asrp import-asset)")
-    if max(abs(a - b) for a, b in zip(jaw.hinge.axis, trajectory.LAB_WORLD_AXIS)) > 1e-6:
-        return fail(f"driver {args.driver!r} has hinge axis {list(jaw.hinge.axis)}, but the lab's interface turns the "
-                    "jaw about world X; this scene is not the lab asset the motion was made for")
-    if s.landmarks is None:
-        return fail(f"{args.scene} has no landmarks; import the lab asset (asrp import-asset), which carries them")
-    motion_path = Path(args.motion)
-    try:
-        steps = trajectory.read_lab_motion(motion_path)
-        digest = hashlib.sha256(motion_path.read_bytes()).hexdigest()
-        # the file's own name and its two folders (job and run), never the path on this machine
-        origin = "/".join(motion_path.resolve().parts[-3:])
-        motion = trajectory.from_lab_motion(
-            steps, driver=args.driver, pivot_mm=jaw.hinge.pivot_mm, landmark_names=s.landmarks.names,
-            mm_per_scene_unit=s.units.mm_per_scene_unit.value, fps=s.solver.fps.value,
-            hold_frames=args.hold_frames,
-            source=f"{origin} (sha256 {digest}; the lab's transition table lists it as: {'; '.join(names)})")
-    except trajectory.TrajectoryError as e:
-        return fail(str(e))
-    if args.title is not None:
-        motion.title = args.title
-        try:
-            trajectory.from_json(motion.to_json())
-        except trajectory.TrajectoryError as e:
-            return fail(str(e))
-    trajectory.write(args.out, motion)
-    report = scene.check(args.scene, args.out)
-    moved = max(max(sum(c * c for c in t) ** 0.5 for t in row) for row in motion.landmarks["translations_mm"])
-    print(f"motion     {origin}: {len(steps)} steps, sha256 {digest}")
-    print(f"trajectory {args.out}: {motion.frames} frames at {motion.fps} fps, settle until frame "
-          f"{motion.settle_until_frame}, {args.driver} turns to {steps[-1, 900]:.5f} degrees about world X, "
-          f"{len(motion.landmarks['names'])} landmarks move at most {moved:.3f} mm")
-    print_check(report)
-    verdict = "PASSED" if report.ok else "FAILED"
-    print(f"convert {verdict}: scene and trajectory check {len(report.errors)} errors, {len(report.warnings)} warnings")
-    return 0 if report.ok else 1
-
-
-def cmd_set_motion_title(args: argparse.Namespace) -> int:
-    from asrp_core import motions, trajectory
+    from asrp_core import lab_motion, motions
+    from asrp_core.cli_common import error_exit, write_json
+    from asrp_core.revision_store import RevisionError
 
     try:
-        motions.set_title(args.file, args.title)
-    except trajectory.TrajectoryError as e:
-        print(f"ERROR  {e}")
-        return 1
-    print(f"title      {args.file}: {args.title}")
+        if args.command == "convert-motion":
+            done = lab_motion.convert(Path(args.motion), args.revision, Path(args.out), store_root=Path(args.store),
+                                      transitions=args.transitions, starts_at_rest=args.starts_at_rest,
+                                      expect_store_id=args.expect_store_id, driver=args.driver,
+                                      hold_frames=args.hold_frames, title=args.title)
+        elif args.command == "list-motions":
+            done = motions.list_motions(args.directory)
+        else:
+            done = motions.set_title(args.segment, args.title)
+    except RevisionError as exc:
+        return error_exit(exc)
+    except OSError as exc:
+        return error_exit(RevisionError("io", str(exc), exc.filename))
+    except (ValueError, ArithmeticError, TypeError, LookupError) as exc:  # never a traceback
+        return error_exit(RevisionError("invalid", str(exc)))
+    write_json(sys.stdout, done)
     return 0
 
 
@@ -465,19 +403,6 @@ def cmd_list_jobs(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_list_motions(args: argparse.Namespace) -> int:
-    from asrp_core import motions
-
-    try:
-        found = motions.list_motions(args.folder)
-    except motions.MotionsError as e:
-        print(f"ERROR  {e}")
-        return 1
-    for line in motions.lines(found):
-        print(line)
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     from asrp_core.cli_common import JsonArgumentParser
 
@@ -487,7 +412,8 @@ def main(argv: list[str] | None = None) -> int:
     store_run = group == ["run"] and any(
         arg.split("=", 1)[0] in ("--store", "--expect-store-id", "--job", "--candidate-build") for arg in argv[1:option_end]
     )
-    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"], ["build"], ["session"]) or store_run
+    parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"], ["build"], ["session"],
+                                                  ["convert-motion"], ["list-motions"], ["set-motion-title"]) or store_run
                     else argparse.ArgumentParser)
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
@@ -518,32 +444,32 @@ def main(argv: list[str] | None = None) -> int:
                           "(docs/05 section 3); for tet meshes so coarse that the lips share tet nodes")
     imp.set_defaults(func=cmd_import_asset)
 
-    conv = sub.add_parser("convert-motion",
-                          help="turn a lab motion file (combined_checkpoints.pkl) that the lab's transition table says starts at "
-                               "rest into a trajectory.json")
+    conv = sub.add_parser("convert-motion", allow_abbrev=False,
+                          help="turn a lab motion file that the lab's transition table says starts at rest into a "
+                               "formal segment (asrp-segment/1)")
     conv.add_argument("motion", help="the lab's motion file, as fetched (read as data; nothing in it is run)")
-    conv.add_argument("scene", help="path of scene.json (the jaw's pivot, the landmark names and the units come from it)")
-    conv.add_argument("out", help="where to write trajectory.json")
+    conv.add_argument("revision", help="the scene revision (SHA-256) whose drivers, bindings and units the segment uses")
+    conv.add_argument("out", help="where to write the segment (never over an existing file)")
+    conv.add_argument("--store", required=True, help="the scene store")
+    conv.add_argument("--expect-store-id")
     conv.add_argument("--starts-at-rest", action="store_true",
-                      help="required: confirms that this segment starts at the rest pose (the file does not say)")
+                      help="confirms that this segment starts at the rest pose (the file does not say); refused without it")
     conv.add_argument("--transitions", metavar="TABLE",
-                      help="required: the lab's transition table (the trip's probes/inventory.json). The file is found "
-                           "in it by its job and run folder, and is converted only when the table says its segment "
-                           "starts at neutral; the table is never looked for by itself")
-    conv.add_argument("--driver", default="jaw01", help="the scene's jaw driver (default jaw01)")
-    conv.add_argument("--hold-frames", type=int, default=10,
-                      help="frames the last pose is held (default 10, as in the Ziva reference runs)")
-    conv.add_argument("--title", help="the name the Blender panel shows for this motion (one line, at most 34 characters)")
-    conv.set_defaults(func=cmd_convert_motion)
+                      help="the lab's transition table (deformation_paths, state_map); refused without it, never looked for")
+    conv.add_argument("--driver", metavar="CHANNEL",
+                      help="the hinge driver the jaw column turns; without it the scene's one hinge driver")
+    conv.add_argument("--hold-frames", type=int, default=10, help="frames the last pose is held (default 10)")
+    conv.add_argument("--title", help="one line, at most 34 characters")
+    conv.set_defaults(func=cmd_motion)
 
-    st = sub.add_parser("set-motion-title", help="put a title (the name the Blender panel shows) into a trajectory.json")
-    st.add_argument("file", help="the trajectory file")
+    st = sub.add_parser("set-motion-title", allow_abbrev=False, help="put a title into a segment file")
+    st.add_argument("segment", help="the user's segment file (a published state's evidence is refused)")
     st.add_argument("title", help="one line, at most 34 characters")
-    st.set_defaults(func=cmd_set_motion_title)
+    st.set_defaults(func=cmd_motion)
 
-    lm = sub.add_parser("list-motions", help="list the trajectory files of an export folder, one JSON line each")
-    lm.add_argument("folder", help="the export folder (it has a trajectories/ folder), or a folder of trajectory files")
-    lm.set_defaults(func=cmd_list_motions)
+    lm = sub.add_parser("list-motions", allow_abbrev=False, help="list the segment files of a folder")
+    lm.add_argument("directory", help="a folder of asrp-segment/1 files")
+    lm.set_defaults(func=cmd_motion)
 
     r = sub.add_parser("run", allow_abbrev=False,
                        help="run a scene with a motion (or a ready .feb) once, everything in a run folder")
