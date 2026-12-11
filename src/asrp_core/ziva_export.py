@@ -174,15 +174,31 @@ def body_transforms(folder, key_ends_with: str, mm_per_scene_unit: float, frames
     as the points: R' = L R L^-1, t' = L t."""
     folder = Path(folder)
     motion = _json(folder, "motion.json")
-    ids = [int(i) for i in motion["frame_ids"]]
     names = [k for k in motion["frames"][0] if k.split("|")[-1] == key_ends_with]
     if len(names) != 1:
         raise ZivaExportError(f"{folder.name}/motion.json has {len(names)} bodies called {key_ends_with!r}, expected 1")
+    return _relative(folder, motion, names[0], mm_per_scene_unit, frames)
+
+
+def all_motions(folder, mm_per_scene_unit: float, frames: list[int]) -> dict[str, np.ndarray]:
+    """Every entry of motion.json (joints, bones and landmark locators alike), by its full name, as `body_transforms`
+    gives one: (len(frames), 4, 4) in mm, Z up, relative to its own pose at the first of `frames`. Empty when the
+    file lists no entry."""
+    folder = Path(folder)
+    motion = _json(folder, "motion.json")
+    return {name: _relative(folder, motion, name, mm_per_scene_unit, frames) for name in motion["frames"][0]}
+
+
+def _relative(folder: Path, motion: dict, name: str, mm_per_scene_unit: float, frames: list[int]) -> np.ndarray:
+    ids = [int(i) for i in motion["frame_ids"]]
     where = {frame: i for i, frame in enumerate(ids)}
     missing = [f for f in frames if f not in where]
     if missing:
         raise ZivaExportError(f"{folder.name}/motion.json has no frame {missing[0]} (it covers {ids[0]} to {ids[-1]})")
-    world = [np.asarray(motion["frames"][where[f]][names[0]], dtype=np.float64).reshape(4, 4).T for f in frames]
+    try:
+        world = [np.asarray(motion["frames"][where[f]][name], dtype=np.float64).reshape(4, 4).T for f in frames]
+    except KeyError:
+        raise ZivaExportError(f"{folder.name}/motion.json does not list {name!r} on every frame") from None
     to_mm = mm_per_scene_unit * np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
     back = np.linalg.inv(to_mm)
     out = np.empty((len(frames), 4, 4))

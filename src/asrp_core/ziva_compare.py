@@ -62,7 +62,10 @@ PACKAGE_TOLERANCE_MM = 1e-4
 SAME_JAW_TOLERANCE = 1e-9  # largest difference of one element of the jaw's 4x4 transform (rotation unitless, translation mm)
 UNITS = {"cm": coords.DEFAULT_MM_PER_SCENE_UNIT, "mm": 1.0}  # mm per scene unit by the export's linear_unit (ADR-31)
 LAYERS = ("physics", "final")
-REPO = Path(__file__).resolve().parents[2]
+# the `role` an export writes for a stream, by the layer whose option may take it (2.7): the two layers agree at frame
+# 0 in count, frames and driver, so no pairing gate tells them apart, and a stream of the other layer is refused
+ROLES = {"physics": ("physics", "body_physics"), "final": ("final",)}
+REPO =Path(__file__).resolve().parents[2]
 
 TOPOLOGY_NOTE = (
     "Ziva re-triangulates the lips every frame (polyTriangulate); the vertex numbering and count do not change. "
@@ -260,6 +263,11 @@ def pair(folder: Path, streams: dict, ours: Ours, source: str | None) -> dict:
         rest_worst, notes, triangles = 0.0, {}, {}  # each stream keeps its own face note and triangles
         for layer, sid in streams.items():
             ident = ziva_export.identity(folder, sid)
+            if ident["role"] not in ROLES[layer]:
+                raise _invalid(f"Ziva's {sid} is written as role {ident['role']!r}; --ziva-{layer} takes "
+                               f"{' or '.join(ROLES[layer])} only: the layers agree at frame 0, so a stream of the "
+                               "other layer would pass every gate and be compared as the wrong one",
+                               f"--ziva-{layer}", list(ROLES[layer]), ident["role"])
             if not ident["complete"]:
                 raise _invalid(f"Ziva's {sid} cannot be used as a complete run: {'; '.join(ident['why_not_complete'])}",
                                sid)
@@ -290,9 +298,11 @@ def pair(folder: Path, streams: dict, ours: Ours, source: str | None) -> dict:
         reals = {tuple(v[2]) for v in out["layers"].values()}
         if len(reals) > 1:
             raise _invalid("The two Ziva streams hold different frames", "--ziva-final")
-        jaw = None
+        jaw, real = None, next(iter(out["layers"].values()))[2]
         if source is not None:
-            jaw = ziva_export.body_transforms(folder, source, mm, next(iter(out["layers"].values()))[2])
+            jaw = ziva_export.body_transforms(folder, source, mm, real)
+        else:
+            out["jaw"], out["still"] = _ziva_still(folder, mm, real)
     except ziva_export.ZivaExportError as exc:
         raise _invalid(str(exc), str(folder)) from None
     if source is not None:
@@ -302,6 +312,26 @@ def pair(folder: Path, streams: dict, ours: Ours, source: str | None) -> dict:
              else "; ".join(f"{layer}: {note}" for layer, note in notes.items()))
     out.update(rest_max_mm=rest_worst, faces=faces, triangles=triangles, jaw_rows=jaw)
     return out
+
+
+def _ziva_still(folder: Path, mm: float, frames: list) -> tuple[float, str]:
+    """(largest element difference, how it was checked) when no entry of Ziva's motion.json moves over `frames`;
+    refused otherwise (2.7). Our side is already known to be still (`_driver`), so with no --ziva-driver the pairing
+    holds only when Ziva's run is still too: every entry, the landmark locators included, within SAME_JAW_TOLERANCE
+    of its own frame-0 pose."""
+    motions = ziva_export.all_motions(folder, mm, frames)
+    if not motions:
+        raise _invalid("Ziva's motion.json lists no entry, so whether its run moved cannot be told: give "
+                       "--ziva-driver SOURCE_NAME", "--ziva-driver")
+    worst = {name: float(np.abs(rows - np.eye(4)).max()) for name, rows in motions.items()}
+    moving = sorted(name for name, d in worst.items() if not d <= SAME_JAW_TOLERANCE)
+    if moving:
+        raise RevisionError("usage", f"Give --ziva-driver SOURCE_NAME: no rigid body of ours moves, but "
+                            f"{len(moving)} entries of Ziva's motion.json do ({', '.join(moving[:5])}"
+                            f"{', ...' if len(moving) > 5 else ''}): which joint is paired with ours must be named",
+                            "--ziva-driver")
+    return max(worst.values()), (f"no rigid body of ours moves and none of the {len(motions)} entries of Ziva's "
+                                 f"motion.json moves (each within {SAME_JAW_TOLERANCE:g} of its frame-0 pose)")
 
 
 def _turn(face) -> tuple:
@@ -439,7 +469,7 @@ def _target_distance(shape: np.ndarray, target: dict, end_frame: int) -> dict:
     return out
 
 
-def build_report(ours: Side, theirs: Side, groups: dict, *, settle_frame: int | None = None,
+def build_report(ours: Side, theirs: Side, groups: dict | None, *, settle_frame: int | None = None,
                  training: np.ndarray | None = None, training_missing: str = "", target: dict | None = None,
                  target_missing: str = "no target pose file was given (--target)") -> tuple[dict, dict]:
     """The numbers. Returns (report parts, heat maps): {"layers", "indicators", "rest_agreement", "frames"} and
@@ -497,7 +527,7 @@ def build_report(ours: Side, theirs: Side, groups: dict, *, settle_frame: int | 
                   "frame, r = where they would go if glued to the body (its rigid motion between the same two "
                   "frames); 1 follows the body, 0 does not, negative goes the other way (docs/07 section 4.2)")
     follow = {}
-    for name, value in groups.items():
+    for name, value in (groups or {}).items():
         index, r_ours, r_ziva, *about = value if isinstance(value, tuple) else (value, ours.jaw, theirs.jaw)
         if ours.physics is None or r_ours is None:
             follow[name] = _not_available("the physics layer or our body's motion is missing")
@@ -522,8 +552,11 @@ def build_report(ours: Side, theirs: Side, groups: dict, *, settle_frame: int | 
                         "vertices": int(len(index)),
                         "measured_at_frame": at, "measured_at_is": "the last frame the body moves",
                         "by_reference_frame": by_ref}
-    indicators["follow"] = follow
-    rest = float(np.linalg.norm(a[0] - b[0], axis=1).max())
+    # groups None: no attachment table is known (an exported state carries no build), which is not "none attached"
+    indicators["follow"] = follow if groups is not None else _not_available(
+        "an exported state carries no build, so there is no attachment table: compare the live state for the follow "
+        "ratios")
+    rest =float(np.linalg.norm(a[0] - b[0], axis=1).max())
     return ({"frames": frames, "vertices": vertices, "layers": layers, "indicators": indicators,
              "rest_agreement_max_mm": rest}, heat)
 
@@ -599,8 +632,9 @@ def compare_results(results_path, ziva_folder, out_folder, object_id: str, surfa
     zl = {layer: v[0] for layer, v in theirs["layers"].items()}
     ziva = Side("ziva", zl.get("physics"), zl.get("final"), jaw=theirs["jaw_rows"])
     # Ziva's motion is known for the paired driver's body only; any other body's is not available, never ours copied
-    groups = {name: (index, track, theirs["jaw_rows"] if target_id == ours.driver_object else None, about)
-              for name, (index, track, target_id, about) in (ours.groups or {}).items()}
+    groups = None if ours.groups is None else {
+        name: (index, track, theirs["jaw_rows"] if target_id == ours.driver_object else None, about)
+        for name, (index, track, target_id, about) in ours.groups.items()}
     training, training_missing = (training_shape(ours, results_path.parent if results_path.is_file() else results_path,
                                                  object_id, surface_id) if pose is not None else (None, ""))
     try:
@@ -632,13 +666,16 @@ def compare_results(results_path, ziva_folder, out_folder, object_id: str, surfa
             "pairing": {"vertices": len(ours.rest_mm), "faces": theirs["faces"],
                         "rest_max_mm": theirs["rest_max_mm"], "rest_gate_mm": PACKAGE_TOLERANCE_MM,
                         "frames": len(ours.frames),
-                        "driver": None if driver is None else {"ziva_source": driver, "channel": ours.channel,
-                                                               "largest_element_difference": theirs["jaw"],
-                                                               "tolerance": SAME_JAW_TOLERANCE}},
+                        "driver": {"ziva_source": driver,
+                                   "channel": ours.channel if driver is not None else theirs["still"],
+                                   "largest_element_difference": theirs["jaw"],
+                                   "tolerance": SAME_JAW_TOLERANCE}},
             "layers": parts["layers"], "indicators": parts["indicators"],
             "rest_agreement_max_mm": parts["rest_agreement_max_mm"],
             "heatmap": {"header": HEATMAP, "layers": heat_layers}, "ziva_playback": package}
-        (stage / REPORT).write_text(json.dumps(_round(report), indent=1, ensure_ascii=False) + "\n", encoding="utf-8",
+        written = _round(report)
+        written["pairing"]["driver"] = report["pairing"]["driver"]  # 1e-9 rounded to 6 places would read 0
+        (stage / REPORT).write_text(json.dumps(written, indent=1, ensure_ascii=False) + "\n", encoding="utf-8",
                                     newline="\n")
         if not store.install_new(stage, out):  # no-clobber: a folder made meanwhile by another call is a conflict
             raise RevisionError("conflict", "The output folder already exists", "--out")
