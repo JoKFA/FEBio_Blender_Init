@@ -65,7 +65,7 @@ def _check_rotation(jaw_rotation) -> bool:
 def final_shape(model: LipModel, jaw_rotation, landmark_positions, *, jaw_changes_base: str = "no") -> np.ndarray:
     """The lip vertices for one step. Inputs and output are in the lab's convention.
 
-    model: from `load` or `rest_model`.
+    model: a LipModel (see final_shape).
     jaw_rotation: 3x3 rotation matrix (world axes), the jaw's rotation relative to rest; None is identity.
         It is validated and does not change the result (see jaw_changes_base).
     landmark_positions: (K, 3) ABSOLUTE world positions, scene units, Y up, in the model's order

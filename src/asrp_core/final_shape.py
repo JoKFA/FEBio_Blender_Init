@@ -10,7 +10,7 @@ The conversion to mm, Z up happens inside, once, through asrp_core.asset.coords.
 
     from asrp_core import final_shape
 
-    model = final_shape.rest_model("scene/scene.json")           # once; no FEBio run needed
+    model = ...                                                   # a LipModel; see "Where the model comes from"
     jaw = np.eye(3)
     for step in range(n_steps):
         jaw = relative_rotation(step) @ jaw      # the caller composes the per-step rotations; a turn about
@@ -19,7 +19,11 @@ The conversion to mm, Z up happens inside, once, through asrp_core.asset.coords.
         lips = final_shape.final_shape(model, jaw, positions)     # (10240, 3), the mesh's vertex order
         objective = ...
 
-Two bases. `rest_model` takes the rest (bind) lips from the scene's mesh (base "rest"). This is the
+Where the model comes from. The v1 builders `rest_model(scene.json)` and `load(run_dir)` were retired with T-55
+(ADR-61); the lab's entry `rest_model(static_path)` over `asrp query export` comes with T-52 (ADR-62). Until then a
+LipModel is built from a build's skin binding, as `ziva_compare.training_shape` and `tests/lab_v2.py` do.
+
+Two bases. The v1 `rest_model` took the rest (bind) lips from the scene's mesh (base "rest"). This is the
 entry for the lab's existing training: the 145 training results the lab saved (`deltaB_temp.pkl`,
 `s_next`) all sit on the rest shape, with no gravity settle, and this function reproduces them to
 0.000007 mm (measured 2026-11-13, docs/13 E-13). `load` takes the shape after the gravity-only settle

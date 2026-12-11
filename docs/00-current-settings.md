@@ -85,7 +85,7 @@
 
 | 属性 | 粗格子 `data/tetmesh/lips_lattice.json` | 细网格 `data/tetmesh/lips.json` |
 |---|---|---|
-| 定位与默认入口 | **Blender 面板默认**（配 `--attachments ziva-soft`），模拟 Ziva 粗四面体行为 | **CLI `import-asset` 默认**（`导出目录/../tetmesh/lips.json`，配 `--attachments ours`） |
+| 定位与默认入口 | 原型 **Blender 面板的默认**（配 `--attachments ziva-soft`），模拟 Ziva 粗四面体行为；面板随 T-55 退役 | 原型 **CLI `import-asset` 的默认**（`导出目录/../tetmesh/lips.json`，配 `--attachments ours`）；命令随 T-55 退役 |
 | 生成方式与关键参数 | 确定性规则格子，步长 **`25.368 mm`**（对应 Ziva `tetSz = 26.37` × `0.962`），`kind = lattice` | fTetWild（`ATTEMPTS = 6`），包络 **`0.12 mm`**、目标边长 **`25.4 mm`** |
 | 规模与质量 | **`224` 节点 / `126` 四面体**；不沿唇缝切开（上下唇共用节点） | **`6,747` 节点 / `26,721` 四面体**；最小二面角 `10.4°`、最小体积 `0.0043 mm³`、总体积 `64,752.8 mm³`；单连通流形、亏格 `3`、上下唇分离 `99%`、左右对称差 `0` |
 | 显示点嵌入情况 | 规则格子包裹显示网格 | `10,240` 顶点中 `65%`（`6,674`）在四面体外，`95%` 距 `< 0.07 mm`，最远 `0.93 mm`；静止重建误差 `7×10⁻¹⁴ mm` |

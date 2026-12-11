@@ -177,4 +177,4 @@ def test_the_check_can_fail():
     assert problems({("build", "generate")}, {("build", "generate"): "later"}, always)    # no card
     assert problems({("build", "generate")}, {("build", "generate"): "T-46: x"}, lambda card: False)  # done card
     assert problems({("build", "generate")}, {("build", "generate"): "T-55: x"}, always) == []
-    assert not card_is_active("T-45") and card_is_active("T-55")
+    assert not card_is_active("T-45") and card_is_active("T-40")  # T-40 closes last (the whole product)
