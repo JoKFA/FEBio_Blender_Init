@@ -11,8 +11,8 @@
 #           repository: tests that need them skip and say why, and the Blender steps of the merge level are not run
 #           here, so this does not replace the merge level or the release level on the development machine.
 #
-# Both test jobs use the runner's short temp folder: a session path may be at most 100 characters
-# (asrp_core.sessions.MAX_OUT_PATH), and the default temp folder of this machine takes 30 characters more.
+# The heavy job gives pytest a short temporary folder: a session's full path may be at most 100 characters
+# (asrp_core.sessions.MAX_OUT_PATH), and this machine's default temporary folder is 70 characters long already.
 #
 # No secrets, a read-only token, every action pinned to a commit. Not a required check, but red means a real failure.
 
@@ -95,9 +95,6 @@ jobs:
       - name: Run the level this change needs
         id: verify
         shell: uv run --locked python {0}
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
         run: |
           import os
           import subprocess
@@ -202,9 +199,6 @@ jobs:
         run: uv sync --locked
       - name: Run the heavy tests that guard this change (every heavy test on a pull request, on main, by hand)
         shell: uv run --locked python {0}
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
         run: |
           import os
           import subprocess
