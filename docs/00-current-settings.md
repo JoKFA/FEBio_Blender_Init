@@ -48,7 +48,7 @@
 
 | 参数 | 我们当前默认（`--tissue-settings lab`） | 实验室 Ziva 实测（2026-11-12，43 个 zMaterial 全部相同） | 出处与限定语  |
 |---|---|---|---|
-| 本构模型 | **`neo-Hookean`** | **`StVK`**，抗压参数 `compressionResistance = 20000` | 已知差异，受压反应不同（[03](03-asset.md) §1.3 · [05](05-ziva-to-febio.md) §4）  |
+| 本构模型 | **`neo-Hookean`**（默认）；`[地基]` 可按组织切到 `StVK`，写 FEBio `isotropic elastic`，不施加抗压参数（[T-50](tasks/T-50.md)） | **`StVK`**，抗压参数 `compressionResistance = 20000` | 已知差异，受压反应不同；导入 Ziva 包时组织写 `neo-Hookean` 并标来源 `StVK`（[ADR-65](decisions/ADR-65.md) · [03](03-asset.md) §1.3 · [05](05-ziva-to-febio.md) §4）  |
 | 杨氏模量 `E` | **`12 kPa`**（`0.012 MPa`） | **`12 kPa`**（`youngsModulus = 12`，`Exp = 3`） | 来源标 `lab_setting`（[05](05-ziva-to-febio.md) §1）  |
 | 泊松比 `ν` | **`0.4`** | **`0.4`** | 来源标 `lab_setting`  |
 | 密度 `ρ` | **`1060 kg/m³`**（`1.06×10⁻⁹ t/mm³`） | **`1060`**（体积保持项 `0`） | 来源标 `lab_setting`  |
@@ -73,6 +73,8 @@
 ## 5. 嘴唇两套四面体网格
 
 两套网格均由 `tools/build_tetmesh.py` 离线生成一次并提交（格式 `asrp-tetmesh/1`），运行时由 `tetmesh.load` 校验 SHA-256 只读加载，**严禁运行时启动 fTetWild 或在缺失时悄悄回退**（[ADR-20](decisions/ADR-20.md)、[ADR-44](decisions/ADR-44.md)、[ADR-47](decisions/ADR-47.md)）。
+
+`[地基]` 新场景的细网格不走离线工具：`asrp import-bundle` 导入时给每块软组织生成一次，存进场景版本，在场景库里按输入摘要缓存（[ADR-64](decisions/ADR-64.md)，[T-57](tasks/T-57.md)）。参数：包络 **`0.12 mm`**，目标边长取该组织 Ziva 的 `tetSz` 换成毫米（场景字段 `tet_size_mm`，缺省 `25.4 mm`），最多 **`6`** 次尝试，写入前必过 `tetmesh.check` 通用检查。建造、会话和求解时仍严禁启动 fTetWild，缺网格不回退。
 
 | 属性 | 粗格子 `data/tetmesh/lips_lattice.json` | 细网格 `data/tetmesh/lips.json` |
 |---|---|---|
