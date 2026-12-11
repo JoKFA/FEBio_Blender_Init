@@ -74,7 +74,14 @@
 
 两套网格均由 `tools/build_tetmesh.py` 离线生成一次并提交（格式 `asrp-tetmesh/1`），运行时由 `tetmesh.load` 校验 SHA-256 只读加载，**严禁运行时启动 fTetWild 或在缺失时悄悄回退**（[ADR-20](decisions/ADR-20.md)、[ADR-44](decisions/ADR-44.md)、[ADR-47](decisions/ADR-47.md)）。
 
-`[地基]` 新场景的细网格不走离线工具：`asrp import-bundle` 导入时给每块软组织生成一次，存进场景版本，在场景库里按输入摘要缓存（[ADR-64](decisions/ADR-64.md)，[T-57](tasks/T-57.md)）。参数：包络 **`0.12 mm`**，目标边长取该组织 Ziva 的 `tetSz` 换成毫米（场景字段 `tet_size_mm`，缺省 `25.4 mm`），最多 **`6`** 次尝试，写入前必过 `tetmesh.check` 通用检查。建造、会话和求解时仍严禁启动 fTetWild，缺网格不回退。
+`[地基]` 新场景的组织网格不走离线工具，也不用 fTetWild：`asrp import-bundle` 导入时给每块软组织生成一次按表面复制节点的格子，存进场景版本，在场景库里按输入摘要缓存（[ADR-64](decisions/ADR-64.md)，[T-57](tasks/T-57.md)）。参数：
+
+- 粗格边取该组织 Ziva 的 `tetSize` 乘 `0.962` 换成毫米（场景字段 `tet_size_mm`，缺省 `25.4 mm`）；每个立方切 6 个四面体，中线两侧镜像。
+- 细层格距不超过 **`0.53 mm`**；同一片表面相邻顶点被分开时，这块组织的细层减半。
+- 找缝：两个表面顶点相距 **`< 3 mm`**、法向相对、沿表面绕行至少 **3 倍且多 `6 mm`**；只认亏格 ≥ 1 的表面上的缝，或沿表面深过一格的缝。
+- 尖端尺寸：格边 ÷ 2 的幂中不超过 **`3.2 mm`** 的最大一档（嘴唇 `3.17 mm`，眼 `1.68 mm`）。
+- 分不分开开口是按组织的开关，**默认关（焊接）**，等 [11](11-risks-and-questions.md) 的 Q11。
+- 写入前必过 ADR-64 第 4 条的检查。建造、会话和求解时不生成网格，严禁启动 fTetWild，缺网格不回退。
 
 | 属性 | 粗格子 `data/tetmesh/lips_lattice.json` | 细网格 `data/tetmesh/lips.json` |
 |---|---|---|

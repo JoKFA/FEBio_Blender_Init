@@ -15,7 +15,7 @@
 | Ziva 节点 / 概念 | 新系统表达（FEBio 4.13） | 状态与要点 |
 |---|---|---|
 | **zTissue**（软组织） | 四面体网格 + 弹性材料 | ✅ 嘴唇已跑通；拉伸/悬挂方块与理论差 `≤ 0.5%`（`tests/test_generate.py`） |
-| **zTet**（四面体设置） | 细网格 fTetWild 生成：旧嘴唇离线生成提交（`lips.json`），新场景导入时每块组织生成一次存进场景版本（`[地基]` [ADR-64](decisions/ADR-64.md)）；规则格子确定性生成（`lips_lattice.json` 或建造封存） | ✅ [ADR-20](decisions/ADR-20.md)、[ADR-44](decisions/ADR-44.md)、[ADR-47](decisions/ADR-47.md) |
+| **zTet**（四面体设置） | `tetSize` 定格边：新场景导入时每块组织生成一次按表面复制节点的格子，存进场景版本（`[地基]` [ADR-64](decisions/ADR-64.md)）；旧嘴唇的 fTetWild 细网格（`lips.json`）和焊接格子（`lips_lattice.json` 或建造封存）留作基线和对照 | ✅ [ADR-20](decisions/ADR-20.md)、[ADR-44](decisions/ADR-44.md)、[ADR-47](decisions/ADR-47.md) |
 | **zMaterial**（材料） | `neo-Hookean`（默认 Ziva 实测 `12 kPa / 0.4 / 1060 kg/m³`，`--tissue-settings ours` 为 `15 kPa / 0.45`）；`[地基]` 可按组织切到 `StVK`（FEBio `isotropic elastic`，不含抗压项，[ADR-65](decisions/ADR-65.md)） | 🔶 数值一致，本构不同（Ziva 为 `StVK` + `compressionResistance 20000`） |
 | **zBone**（骨头） | FEBio 刚体：固定（`rigid_fixed`）或每帧完整刚体变换（平移 + 旋转向量） | ✅ S1 误差 `4×10⁻⁹ mm`，斜轴加平移跟住 `< 10⁻⁶ mm`（`test_a_plate_turning_about_a_tilted_axis_and_moving_is_followed`）；地基预分配全通道（[ADR-48](decisions/ADR-48.md)） |
 | **zAttachment**（粘连） | 原型 `legacy-v1` 用硬绑或三向偏移弹簧；地基多物体可变形目标用仿射外推纯罚 `linear constraint` | ✅ 原型已跑通；🔶 地基合成 9 项已过，正式入口在 [T-49](tasks/T-49.md)–[T-51](tasks/T-51.md) |

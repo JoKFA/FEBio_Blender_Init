@@ -17,9 +17,9 @@
 | 坑 9 | 嘴唇表面 266 个三角形自相交，TetGen 直接拒切 | 改用 fTetWild（[ADR-20](decisions/ADR-20.md)），把自相交段当实心处理 |
 | 坑 10 | fTetWild 分离与流形看包络而非边长，宽松包络会焊住 | 包络固定 0.12 mm（[ADR-20](decisions/ADR-20.md)） |
 | 坑 11 | fTetWild 四面体全反向且在当前目录遗留追踪 STL | 逐个翻正四面体方向，并在临时目录中调用 |
-| 坑 12 | fTetWild 单线程同输入每次结果与哈希都变 | 只生成一次：旧嘴唇离线提交 `data/tetmesh/lips.json`，新场景在导入时存进场景版本并缓存（[ADR-64](decisions/ADR-64.md)）；之后校验哈希只读 |
+| 坑 12 | fTetWild 单线程同输入每次结果与哈希都变 | 只生成一次：旧嘴唇离线提交 `data/tetmesh/lips.json`，之后校验哈希只读；新场景不用 fTetWild，导入时生成确定的格子（[ADR-64](decisions/ADR-64.md)） |
 | 坑 13 | 自相交表面围出的实体亏格（3）不等于表面亏格（1） | `tetmesh.check` 期望亏格 = 表面亏格 + 穿过后再分开段数 |
-| 坑 14 | fTetWild 偶尔直接崩（退出码 139，无报错） | 只在离线工具或导入时的子进程里生成，崩了算一次失败尝试重跑；建造和运行时不调 |
+| 坑 14 | fTetWild 偶尔直接崩（退出码 139，无报错） | 只在离线工具的子进程里生成，崩了算一次失败尝试重跑；导入、建造和运行时不调（[ADR-64](decisions/ADR-64.md)） |
 | 坑 15 | `load_controller` 跳号报错；must points 位置记录缺第 0 帧 | 控制器编号从 1 连续生成；位置帧数按 1..N 核对 |
 | 坑 16 | FEBio 把 `np.float64(0.1)` 等静默读成 0 且正常结束 | 生成器全部数值经 `generate._num` 转为纯 float 写出 |
 | 坑 17 | 多线程求解末尾精度波动（约 10⁻¹¹ mm），回放不逐位同 | 默认 4 线程（[ADR-38](decisions/ADR-38.md)）；需逐位相同用 `--threads 1` |
@@ -125,7 +125,7 @@
 ### 坑 14：fTetWild 偶尔无报错崩溃（退出码 139）
 
 - **症状与原因**：fTetWild 偶尔直接崩溃：进程退出码 139，没有任何报错。包络 1.5 mm 时遇到过，大批量重复运行时也遇到过一次。
-- **规避做法**：只在 `tools/build_tetmesh.py` 或导入时的子进程里生成（[ADR-64](decisions/ADR-64.md)），崩了算一次失败尝试、重跑；建造、会话和求解时不调用 fTetWild（坑 12）。
+- **规避做法**：只在 `tools/build_tetmesh.py` 的子进程里生成，崩了算一次失败尝试、重跑；导入、建造、会话和求解时不调用 fTetWild（坑 12，[ADR-64](decisions/ADR-64.md)）。
 - **涉及版本与证据**：[T-04](archive/tasks/T-04.md) 比较时两次（退出码 139）。
 
 ### 坑 15：`load_controller` 编号连续要求与位置记录缺第 0 帧

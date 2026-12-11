@@ -280,7 +280,7 @@ asrp scene inspect R --store STORE [--expect-store-id U] [--edge ID --bundle DIR
 
 `BUNDLE` 是含 `seal.json` 的静态导出目录。`SOURCE` 是含 `scene.json` 及其依赖的 v1 目录，例如 `import-asset` 生成的两种嘴唇场景。导入返回 `revision`、`store_id`、`event_id`、`warnings`，历史事件的 `source_hint` 记下来源目录的绝对路径。每次导入分配新 ID，可共享字节相同的 blob。
 
-**导入时四面体化 `[地基]`**：现在 `import-bundle` 不写 `preferred_tet`，导入的组织只能在建造配置里选规则格子。[T-57](../tasks/T-57.md) 起，导入给每块软组织生成一次细四面体网格写进 `preferred_tet`，在库内按输入摘要缓存，再导入同一表面不再生成（[ADR-64](../decisions/ADR-64.md)）。新选项、进度输出和拒绝在 T-57 开工时补进本节。
+**导入时生成组织网格 `[地基]`**：现在 `import-bundle` 不写 `preferred_tet`，导入的组织只能在建造配置里选规则格子。[T-57](../tasks/T-57.md) 起，导入给每块软组织生成一次按表面复制节点的格子写进 `preferred_tet`，在库内按输入摘要缓存，再导入同一表面不再生成。分不分开开口是按组织的开关，默认焊接；用 `scene edit` 改开关会发布新场景版本，并重新生成那块组织的网格（[ADR-64](../decisions/ADR-64.md)）。新选项、进度输出和拒绝在 T-57 开工时补进本节。
 
 v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。每个驱动带 `channel`，即运动文件里这个驱动用的键；运动按它对到驱动 ID，`rename` 不改它，v1 迁移取 v1 驱动名（[ADR-63](../decisions/ADR-63.md)）。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边时同时提供 `--edge` 和 `--bundle`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。v1 迁移保留原始权重对的顺序。
 
