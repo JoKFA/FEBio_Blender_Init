@@ -255,11 +255,10 @@ def test_ctrl_c_after_advance_gives_cancelled_naming_the_state_and_the_export_co
         raise KeyboardInterrupt
 
     monkeypatch.setattr(session_results, "export_state", interrupt)
-    for key, value in w.env.items():
-        monkeypatch.setenv(key, value)
     runs = sup.short(w, "fxint")
+    # the stand-in FEBio goes in through extra_env: cli_in_process drops every ASRP_* variable it finds outside
     proc = c.cli_in_process("run", w.revision, w.seg["root"], "--store", w.store, "--profile", w.profile, "--runs-dir",
-                            runs, "--threads", "1")
+                            runs, "--threads", "1", extra_env=w.env)
     err = sup.refusal(proc, "cancelled", 2)
     (state,) = [p.name for p in runs.glob("s*/states/*")]
     assert state in err["message"] and "export-state" in err["message"], err

@@ -162,15 +162,19 @@ def report_added_lines() -> None:
 
 def changed_files() -> list[str] | None:
     """What this branch changed: the files that differ from the merge base with main, plus the uncommitted and
-    untracked ones, as sorted repo-relative paths. None when there is no main to compare with."""
+    untracked ones, as sorted repo-relative paths. None when there is no main to compare with, or when a git query
+    fails: an empty answer from a failed query would read as "nothing changed" and select no heavy test."""
     def lines(done):
         return [x for x in done.stdout.splitlines() if x.strip()]
 
     base = main_merge_base()
     if base is None:
         return None
-    status = [line[3:].split(" -> ")[-1].strip('"') for line in lines(git("status", "--porcelain"))]
-    return sorted(set(status + lines(git("diff", "--name-only", base, "HEAD"))))
+    # -uall: a file in a new folder is listed by its own path, not as the folder, so the guards' prefixes see it
+    status, branch = git("status", "--porcelain", "-uall"), git("diff", "--name-only", base, "HEAD")
+    if status.returncode or branch.returncode:
+        return None
+    return sorted({line[3:].split(" -> ")[-1].strip('"') for line in lines(status)} | set(lines(branch)))
 
 
 def pick_level(files: list[str] | None) -> str:

@@ -81,9 +81,10 @@ With no argument this is the merge level, the check before a small merge request
 | `--level fast` | the everyday tests: no solver, no Blender | after every change |
 | `merge` (no argument) | `fast`, then the heavy tests that guard what the branch changed, then the Blender smoke if the add-on or the playback bridge changed | before a small merge request between cards |
 | `--level release` | `fast` with every heavy test (real lip runs, the sealed baselines, the lab facts), `asrp doctor`, and the Blender smoke: Blender's own validation of the add-on manifest, the add-on round trip (`tools/check_blender_addon.py`) and the playback check (`tools/check_playback.py`: S1 through real FEBio, loaded with the add-on, Blender's evaluated mesh compared with the FEBio log frame by frame) | when a task card is closed (its merge check); before anything goes to the lab |
-| `--level panel` | the checks of the prototype panel (`tools/check_panel.py` and the tests bound to it) | by hand, when the prototype panel itself is changed |
 
 `--level auto` picks `docs` or `fast` from what the branch changed against `main` (`uv run python tools/verify.py --level auto`; each machine's own settings, not part of the repo, can call it after every change). Which tests are heavy and which paths each guards is listed in `tests/tiers.py`. Blender is located like `asrp doctor` does (`ASRP_BLENDER`, PATH, default install).
+
+GitHub runs the same checks on its Windows machine (`.github/workflows/verify.yml`) for every push, every pull request to `main` and every merge into `main`: the level `tools/verify.py` picks, then the heavy tests (on a task branch's push only those that guard the change, otherwise all of them). That machine has no FEBio, no Blender and none of the lab's data from outside the repository, so the tests that need them skip and say why, and it does not replace the merge level or the release level on the development machine.
 
 ## Install the Blender add-on
 

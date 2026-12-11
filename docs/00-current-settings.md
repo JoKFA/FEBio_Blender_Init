@@ -173,7 +173,7 @@
 | Python / 依赖管理 | 核心 **Python `3.13`**（匹配 Blender 5.2），用 **`uv`** 管理；`asrp_query` 独立包守 **Python `3.9`** 兼容线（仅标准库 + 兼容 NumPy，禁导 `asrp_core`） | `pyproject.toml` · [ADR-53](decisions/ADR-53.md) |
 | Blender / FEBio | **Blender `5.2.x LTS`**（插件 manifest 最低写 `4.2.0`，未在 4.2 实测）；**FEBio `4.13.0`** | [08](08-engineering-standards.md) §2 · `blender_manifest.toml` |
 | 版本号同步位置 | `pyproject.toml`、`blender_manifest.toml`、`src/asrp_core/__init__.py` 三处保持一致（现 `0.0.1`） | [08](08-engineering-standards.md) §8 |
-| 验证门分级 | `docs`、`fast`、`merge`（默认）、`release`、`panel`；`auto` 在 `docs` 与 `fast` 中选 | `tools/verify.py` · [08](08-engineering-standards.md) §5 |
+| 验证门分级 | `docs`、`fast`、`merge`（默认）、`release`；`auto` 在 `docs` 与 `fast` 中选（原型面板的 `panel` 级随 T-55 退役） | `tools/verify.py` · [08](08-engineering-standards.md) §5 |
 | GitHub 检查 | 推送分支、指向 `main` 的合并请求、合进 `main` 和手动触发时，在 GitHub 的 Windows 机器上（`core.autocrlf=true` 签出、按 `uv.lock` 装依赖）跑 `verify`（`verify.py` 选的 `docs` 或 `fast`）和 `heavy`（推送只跑守着改动的重测试，其余跑全部）；那台机器没有 FEBio、Blender 和仓库外实验室数据，相关测试跳过并写明原因，Blender 冒烟不跑，所以**不替代本机的 `merge` 和收卡的 `release`**；不是必过检查 | `.github/workflows/verify.yml` |
 
 ---
