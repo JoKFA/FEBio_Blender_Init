@@ -168,14 +168,16 @@ asrp compare RESULTS ZIVA --object OBJECT --surface SURFACE --ziva-physics STREA
 ```
 
 读同一结果清单的原序参考、所选层、实际绝对帧及刚体轨道。至少指定 `--ziva-physics STREAM` 或 `--ziva-final STREAM` 的一个，所选流来自同一表面。
+每个流按导出器写在 `session_report.json` 里的 `role` 认层：`--ziva-physics` 只收 `physics` 或 `body_physics`，`--ziva-final` 只收 `final`。物理层和最终层在第 0 帧重合，点数、帧数、驱动也都一样，配对门分不出来，选反了会把 landmark 位移算成物理差，所以角色不符或流没写 `role` 一律拒绝。同一个流也就不能同时给两个选项。
 可传 `--ziva-driver SOURCE_NAME` 和 `--target FILE`。只提供最终层的参考显示面，可选最终流单独比较。
 按封存身份、参考坐标与有序行、真实采样时刻和实际驱动配对，单位从参考来源核对后换一次。驱动或拓扑模型的差别在报告中说明。
 配对的门：顶点数相同（Ziva 包带面表时面表也相同），第 0 帧原序静止坐标逐点差不超过 `1e-4 mm`（Ziva 包 float32 读回的容差；真实嘴唇对实测 `8e-6 mm`），帧数相同，驱动逐帧一致；不符就拒绝并指出第一处。
-可比才写每层逐帧距离及热图。报告另给两项不依赖 Ziva 的参考指标（ADR-25）：一是每个附着的跟随比例，附着把所选表面的顶点绑到一个有刚体轨道的物体时，取附着权重大于 0 的顶点，`Σ(u·r) ÷ Σ(r·r)`（`u` 为物理层实际位移，`r` 为该物体刚体运动带来的位移），以第 0 帧和沉降末帧各作参照，我方与 Ziva 各报一个数，按附着 id 列出（显示名可改，不作键）；二是给了 `--target` 时训练态（静止形状加 landmark 蒙皮位移、不含物理）、我方最终层、Ziva 最终层到目标的距离及最终 ÷ 初始。没有同一表面的最终流就报告不可用。点数相同不能证明对应；身份或原序错配、缺单位、坏封存、截断、错帧或错运动时拒绝。结果报告无物理通过线。
+驱动逐帧一致两边都要核。给了 `--ziva-driver` 就拿该关节对我方的驱动。没给时我方必须没有刚体在动，Ziva 一侧也要证明没动：`motion.json` 里每一项相对第 0 帧的 4×4 变换（毫米）逐元素差都不超过 `1e-9` 才算两边同为静止；有任何一项在动（包括 landmark 定位器）就要求用 `--ziva-driver` 指明哪一个关节对我方，`motion.json` 一项都没有就无从证明。
+可比才写每层逐帧距离及热图。报告另给两项不依赖 Ziva 的参考指标（ADR-25）：一是每个附着的跟随比例，附着把所选表面的顶点绑到一个有刚体轨道的物体时，取附着权重大于 0 的顶点，`Σ(u·r) ÷ Σ(r·r)`（`u` 为物理层实际位移，`r` 为该物体刚体运动带来的位移），以第 0 帧和沉降末帧各作参照，我方与 Ziva 各报一个数，按附着 id 列出（显示名可改，不作键）。导出状态不带建造，也就没有附着表：这一项整体报 `available: false` 和原因（要跟随比例就比活状态），不写成空表；活状态里所选表面没有接到刚体的附着时才是空表。二是给了 `--target` 时训练态（静止形状加 landmark 蒙皮位移、不含物理）、我方最终层、Ziva 最终层到目标的距离及最终 ÷ 初始。没有同一表面的最终流就报告不可用。点数相同不能证明对应；身份或原序错配、缺单位、坏封存、截断、错帧或错运动时拒绝。结果报告无物理通过线。
 
-`compare` 的输出键名：`out`（输出文件夹的绝对路径）、`report`（`compare_report.json`）、`pairing`（`vertices`、`faces`、`rest_max_mm`、`rest_gate_mm`、`frames`、`driver`）、`layers`（每层 `max_mm`、`mean_mm` 取逐帧最大，或 `available: false` 与 `reason`）。输出文件夹含 `compare_report.json`、`heatmap.json`、`heatmap_<layer>.f32` 和 `ziva_playback/`。
+`compare` 的输出键名：`out`（输出文件夹的绝对路径）、`report`（`compare_report.json`）、`pairing`（`vertices`、`faces`、`rest_max_mm`、`rest_gate_mm`、`frames`、`driver`；`driver` 含 `ziva_source`（没给时为 `null`）、`channel`、`largest_element_difference`、`tolerance`，没给关节时 `channel` 写两边同为静止是怎么核的）、`layers`（每层 `max_mm`、`mean_mm` 取逐帧最大，或 `available: false` 与 `reason`）。输出文件夹含 `compare_report.json`、`heatmap.json`、`heatmap_<layer>.f32` 和 `ziva_playback/`。
 
-拒绝码：两个 Ziva 流都没给、结果移动刚体却没给 `--ziva-driver` 为 `usage`；输出已存在为 `conflict`；对象或表面不在清单中为 `selection_mismatch`，所选层不可用为 `layer_unavailable`；Ziva 导出声明的长度单位没有已知换算、所选状态是续算状态（不含第 0 帧，第 0 帧静止门无从配对）为 `unsupported`；配对门任一条不符（顶点数、面表、第 0 帧原序静止、帧数与 fps、驱动逐帧）、导出不完整或封存不符、驱动对不上或有歧义都是 `invalid`，`at` 指出第一处；清单所列文件被改为 `digest_mismatch`。
+拒绝码：两个 Ziva 流都没给、结果移动刚体或 Ziva 的 `motion.json` 有项在动却没给 `--ziva-driver` 为 `usage`；流的 `role` 不符或缺失、没给关节时 `motion.json` 一项都没有为 `invalid`，`at` 指向该选项；输出已存在为 `conflict`；对象或表面不在清单中为 `selection_mismatch`，所选层不可用为 `layer_unavailable`；Ziva 导出声明的长度单位没有已知换算、所选状态是续算状态（不含第 0 帧，第 0 帧静止门无从配对）为 `unsupported`；配对门任一条不符（顶点数、面表、第 0 帧原序静止、帧数与 fps、驱动逐帧）、导出不完整或封存不符、驱动对不上或有歧义都是 `invalid`，`at` 指出第一处；清单所列文件被改为 `digest_mismatch`。
 
 ### 2.8 v2 导入、迁移、查询
 
