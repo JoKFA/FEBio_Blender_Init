@@ -43,6 +43,7 @@
 | [07-validation.md](07-validation.md) | 地基四项研究员签收与裁判分工、管线与合理性检查、下颌直线廉价对照、Ziva 对比口径与排查 |
 | [08-engineering-standards.md](08-engineering-standards.md) | 仓库边界、环境、分支/提交、代码与测试规矩、验证门分级、文档维护规矩 |
 | [09-roadmap-and-tasks.md](09-roadmap-and-tasks.md) + `tasks/` | 地基主线及停点、地基之上的演进方向，以及活跃任务卡索引 |
+| [deliverables-roadmap.md](deliverables-roadmap.md) | 面向实验室的四阶段交付路线图一页纸（英文，原型交付后至最终产品验收） |
 | [10-decisions.md](10-decisions.md) + `decisions/` | 现行决策索引，含 54 份现行 ADR；另有 11 份旧 ADR 在 `archive/decisions/` |
 | [11-risks-and-questions.md](11-risks-and-questions.md) | 负责人待拍板项、地基 13 项不定项总表、实验室待答/待取清单、活跃风险与假设台账 |
 | [12-lab-export-checklist.md](12-lab-export-checklist.md) | 下次上 Ziva 机器要取的清单（`D12–D23`）与发给实验室的 2 个问题 |
