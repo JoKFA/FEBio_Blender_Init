@@ -1,5 +1,5 @@
 """T-47 judge tests for the cross-family outside review (E:/audit/asrp_t47/tmp_sol/OUTSIDE_REVIEW.md) and the main
-session's rulings on it (GAP_RULINGS G-22 to G-30), and for the owner's two later reviews of 9747820 (agy, Sol; G-31 to
+session's rulings on it (GAP_RULINGS G-22 to G-30), and for the owner's two later reviews of 9747820 (two added reviews; G-31 to
 G-34 and G-36 to G-38; E:/audit/asrp_t47/in/AGY_REVIEW.md). Heavy tier as a whole file (stand-in sessions, a few seconds
 each).
 
@@ -420,8 +420,8 @@ def _last_frame_is_first(m):
     t[-1] = t[0]
 
 
-def _sol_case(m):
-    """Sol's edit: a rigid track's last frame replaced by its first, and the state said not to have completed."""
+def _second_review_case(m):
+    """The second review's edit: a rigid track's last frame replaced by its first, and the state said not to have completed."""
     _last_frame_is_first(m)
     _execution_failed(m)
 
@@ -459,7 +459,7 @@ EDITS = {"every stream removed": _drop_streams, "the final streams removed": _dr
          "a final stream's base said rest": _base_rest, "two same-size rest descriptors swapped": _swap_rest,
          "a warning checks.json does not have": _add_warning, "execution says failed": _execution_failed,
          "a rigid track off the sealed input": _rigid_track_moved, "a rigid track's last frame is its first":
-         _last_frame_is_first, "Sol's case: last frame replaced and execution failed": _sol_case,
+         _last_frame_is_first, "Second review's case: last frame replaced and execution failed": _second_review_case,
          "subject.build_id": _at(("subject", "build_id"), "0" * 64),
          "subject.session_id": _at(("subject", "session_id"), "00000000-0000-4000-8000-000000000000"),
          "subject.continuable": _at(("subject", "continuable"), lambda v: not v),
@@ -640,7 +640,7 @@ def test_g25_advance_refuses_a_session_pinned_to_a_policy_it_does_not_know(world
 
 
 def test_g49_clear_archive_refuses_a_policy_it_does_not_know_like_advance_and_removes_nothing(world):
-    """Final agy pass, G-49 (2.9 `clear-archive`, 3.2 "会话封存"): the policy is checked like `advance` does, before the
+    """Final added review, G-49 (2.9 `clear-archive`, 3.2 "会话封存"): the policy is checked like `advance` does, before the
     seal: another value is `unsupported` at session.json#/policy (not the seal's digest_mismatch), the cache stays."""
     s = rooted(world, "g49")
     state = ts.sd(s, "root")
@@ -879,7 +879,7 @@ def test_g33_a_failed_solve_carries_the_reason_febio_wrote_in_its_log(world):
 
 
 def test_g43_a_log_that_says_no_contact_pairs_found_keeps_that_reason_in_the_failure(world):
-    """Astra re-check, G-43: FEBio ends normally (exit 0, NORMAL TERMINATION) but its log says `No contact pairs found`,
+    """External re-check, G-43: FEBio ends normally (exit 0, NORMAL TERMINATION) but its log says `No contact pairs found`,
     which the session already refuses as `solver_failed`; the message is that plain reason, not the generic
     "did not finish normally or reported a solver error"."""
     s = fresh(world, "g43")
@@ -925,7 +925,7 @@ def _policy_missing(m):
     ids=["advance-settings", "clear-settings", "advance-plan-missing", "clear-plan-missing",
          "advance-policy-missing", "clear-policy-missing"])
 def test_g37_a_session_edited_after_create_is_refused_by_digest_before_it_runs_or_removes_anything(world, command, edit):
-    """Sol review, agy note, G-37 (3.2 "会话封存"): editing a locked member of session.json (the substeps)
+    """Second review, added-review note, G-37 (3.2 "会话封存"): editing a locked member of session.json (the substeps)
     changes what the next state is computed with while its identity records the old values. `advance` and `clear-archive`
     check the seal first: `digest_mismatch` at session.json#/solver_settings, no solver, nothing published or removed.
     G-41: a session.json missing a sealed member (here `output_plan`) is refused the same way, not as `invalid` with no
@@ -948,9 +948,9 @@ def test_g37_a_session_edited_after_create_is_refused_by_digest_before_it_runs_o
 
 @pytest.mark.parametrize("order, ok", [("swap", False), ("repeat", True), ("ties", True), ("nan", False)])
 def test_g40_converged_times_may_tie_but_never_go_back(world, order, ok):
-    """Sol review G-38, narrowed by G-40: FEBio prints converged times with 6 significant digits, so healthy steps at a
-    large absolute time print equal tokens (Astra measured `10000, 10000, 10000`). The stand-in swaps the first two
-    times (a time goes back, like Sol's 0.2 -> 0.1 -> 0.3: refused), repeats the first (a tie: accepted), or prints
+    """Second review G-38, narrowed by G-40: FEBio prints converged times with 6 significant digits, so healthy steps at a
+    large absolute time print equal tokens (the external re-check measured `10000, 10000, 10000`). The stand-in swaps the first two
+    times (a time goes back, like the second review's 0.2 -> 0.1 -> 0.3: refused), repeats the first (a tie: accepted), or prints
     the last three times as the planned end's text (a tie at the end: accepted). The last time is the planned end in
     all three. G-50: a non-final time printed as `nan` is refused like an unreadable one (every comparison with nan
     is false, so an order check alone lets it through)."""
@@ -968,7 +968,7 @@ def test_g40_converged_times_may_tie_but_never_go_back(world, order, ok):
 def test_g40_two_frames_that_print_distinct_nine_digit_times_are_distinct():
     """G-40 second half: at 1 fps frames 100,000,000 and 100,000,001 are at 100000000 s and 100000001 s, which 9
     significant digits write as `100000000` and `100000001` (hand fact below), so a segment across them is not
-    refused for coinciding times. Astra's `observe.py` saw the preflight refuse the pair. (If the implementer finds it
+    refused for coinciding times. The external re-check's `observe.py` saw the preflight refuse the pair. (If the implementer finds it
     is no formatting fault and records it instead, this test goes.)"""
     assert format(100000000 / 1, ".9g") == "100000000" and format(100000001 / 1, ".9g") == "100000001"
     assert segment.frame_times_are_distinct(100000000, 100000001, 1) is True
@@ -977,7 +977,7 @@ def test_g40_two_frames_that_print_distinct_nine_digit_times_are_distinct():
 
 @pytest.mark.parametrize("kind, says", [("random64", "short"), ("bad_head", "start"), ("start_time", "end time")])
 def test_g38_a_non_empty_file_that_is_not_a_febio_dump_is_refused_before_publishing(world, kind, says):
-    """Sol review, G-38 (3.2 "续算缓存"): any non-empty file was sealed as the restart archive. The run leaves 64
+    """Second review, G-38 (3.2 "续算缓存"): any non-empty file was sealed as the restart archive. The run leaves 64
     pseudo-random bytes, a full archive whose FEBio head (int32 6, int32 5, "solid", measured on real 4.13 dumps) is
     broken, or a full archive stamped with the segment's start time; the advance refuses each for its own reason,
     publishes nothing and leaves the pointer alone."""
@@ -1033,4 +1033,18 @@ def test_advance_given_a_link_to_a_segment_with_a_bad_row_names_the_link_not_the
     before = ts.names(s)
     err = refused(ts.advance(s.path, parent, link, env), "invalid", "latest.json#/landmarks/lm_a/1")
     assert "shared" not in json.dumps(err) and str(tmp_path) not in json.dumps(err), err
+    assert ts.calls(journal) == [] and ts.names(s) == before
+
+
+def test_advance_given_a_link_whose_target_is_gone_names_the_link_and_runs_no_solver(world, tmp_path):
+    """store-and-results-interface.md 2.9 `session advance --segment`: a link that points nowhere is refused under the
+    name the user gave (the link's), not the target's; nothing runs, nothing is published."""
+    s = rooted(world, "lnkgone")
+    parent = s.states["root"]
+    target, link = linked_segment(tmp_path, ts.child_a_doc())
+    target.unlink()
+    env, journal = ts.journal_env(world, "lnkgone")
+    before = ts.names(s)
+    err = c.error(ts.advance(s.path, parent, link, env))
+    assert err["at"] == "latest.json" and "seg_03" not in json.dumps(err), err
     assert ts.calls(journal) == [] and ts.names(s) == before
