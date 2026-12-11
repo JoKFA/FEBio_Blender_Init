@@ -1,7 +1,7 @@
 """T-47 slice 5, heavy tier: the session on the REAL lips (lips-ours, the fine mesh), real FEBio 4.13.
 
-Card docs/tasks/T-47.md acceptance 1 and 3 on the lab asset. Everything is read where it lives (local_paths.baselines(),
-as tests/test_t47_baseline_root.py does); nothing is copied into the repo. Without the sealed baseline or FEBio each
+Card docs/tasks/T-47.md acceptance 1 and 3 on the lab asset. The chain takes its scene and segment from the frozen
+v2 store. The sealed baseline supplies the historical reference inputs. Without the baselines or FEBio each
 test prints `NOT VERIFIED: <what>` and skips; the main session runs them.
 
 1. Acceptance 1: a session on lips-ours that settles under gravity (the sealed trajectory's own settle window as the
@@ -37,7 +37,6 @@ import t47_session as ts
 import test_t47_baseline_root as br
 
 from asrp_core import doctor
-from asrp_core import scene as sc
 
 CASE = "lips-ours"
 STILL, MOVE, OMIT = 3, 4, 3  # frames per child: a few, so the run finishes in minutes
@@ -60,32 +59,21 @@ def lab():
     except FileNotFoundError:
         not_verified("FEBio 4.13 (febio4.exe)")
     inputs = root / CASE / "inputs"
-    trajectory = json.loads((inputs / "trajectory.json").read_text(encoding="utf-8"))
-    scene = sc.load(inputs / "scene.json")
-    derived = {d.name for d in scene.drivers if d.blend is not None}
-    return {"inputs": inputs, "trajectory": trajectory, "derived": derived}
+    store, segment, pair = br.frozen_case(CASE, root / CASE)
+    return dict(inputs=inputs, segment=json.loads(segment.read_bytes()), store=store, pair=pair)
 
 
-def rows_of(trajectory: dict, derived: set[str], first: int, last: int) -> tuple[dict, dict]:
-    """The direct driver rows and the landmark rows of absolute frames first..last of the sealed trajectory."""
-    drivers = {k: v[first:last + 1] for k, v in trajectory["drivers"].items() if k not in derived}
-    landmarks = {}
-    if trajectory.get("landmarks"):
-        per_frame = trajectory["landmarks"]["translations_mm"]
-        landmarks = {name: [per_frame[f][i] for f in range(first, last + 1)]
-                     for i, name in enumerate(trajectory["landmarks"]["names"])}
-    return drivers, landmarks
+def rows_of(segment: dict, first: int, last: int) -> tuple[dict, dict]:
+    """The frozen root segment's direct driver and landmark rows for frames first..last."""
+    return tuple({k: v[first:last + 1] for k, v in segment[key].items()} for key in ("drivers", "landmarks"))
 
 
-def settle_root(trajectory: dict, derived: set[str]) -> tuple[dict, int]:
-    settle = int(trajectory.get("settle_until_frame") or 0)
+def settle_root(segment: dict) -> tuple[dict, int]:
+    settle = segment["initialization"].get("settle_until_frame", 0)
     if settle < 1:
         not_verified("a lips trajectory with a settle window (the root is a gravity settle)")
-    cut = dict(trajectory, frames=settle + 1, drivers={k: v[:settle + 1] for k, v in trajectory["drivers"].items()})
-    if trajectory.get("landmarks"):
-        cut["landmarks"] = dict(trajectory["landmarks"],
-                                translations_mm=trajectory["landmarks"]["translations_mm"][:settle + 1])
-    doc = br.segment_from_trajectory(cut, derived)
+    drivers, landmarks = rows_of(segment, 0, settle)
+    doc = dict(segment, end_frame=settle, drivers=drivers, landmarks=landmarks)
     assert doc["initialization"] == {"kind": "gravity", "settle_until_frame": settle}
     return doc, settle
 
@@ -93,21 +81,21 @@ def settle_root(trajectory: dict, derived: set[str]) -> tuple[dict, int]:
 @pytest.fixture(scope="module")
 def chain(lab, tmp_path_factory):
     tmp = tmp_path_factory.mktemp("t47lips")
-    traj, derived = lab["trajectory"], lab["derived"]
-    fps = traj["fps"]
-    root, s = settle_root(traj, derived)
-    if traj["frames"] < max(s + MOVE + 1, E25_FRAME + 1):
+    segment = lab["segment"]
+    fps = segment["fps"]
+    root, s = settle_root(segment)
+    if segment["end_frame"] < max(s + MOVE, E25_FRAME):
         not_verified(f"a lips trajectory of at least {max(s + MOVE + 1, E25_FRAME + 1)} frames")
-    drivers, landmarks = rows_of(traj, derived, s, s + MOVE)
+    drivers, landmarks = rows_of(segment, s, s + MOVE)
     a, b = s + STILL, s + STILL + MOVE
-    docs = [("root", root), ("still", ts.segment(s, a, fps=fps)),
-            ("move", ts.segment(a, b, fps=fps, drivers=drivers, landmarks=landmarks)),
-            ("omit", ts.segment(b, b + OMIT, fps=fps))]
-    store = tmp / "store"
-    revision = c.imported(c.cli("scene", "migrate-v1", lab["inputs"], "--store", store, timeout=3600))["revision"]
+    timing = dict(fps=fps, interpolation=segment["interpolation"])
+    docs = [("root", root), ("still", ts.segment(s, a, **timing)),
+            ("move", ts.segment(a, b, drivers=drivers, landmarks=landmarks, **timing)),
+            ("omit", ts.segment(b, b + OMIT, **timing))]
+    store, revision = lab["store"], lab["pair"]["revision"]
     session = tmp / "session"
     c.ok(c.cli("session", "create", revision, "--store", store, "--profile", "legacy-v1", "--out", session,
-               "--threads", "1", timeout=3600))
+               "--expect-store-id", lab["pair"]["store_id"], "--threads", "1", timeout=3600))
     states, parent = {}, "root"
     for name, doc in docs:
         out = c.ok(ts.advance(session, parent, ts.write_segment(tmp / "segments", f"{name}.json", doc), {},
@@ -187,8 +175,9 @@ def test_lips_chain_accepts_the_same_step_times_as_one_go(chain):
 def e25(lab, chain):
     """E-25's case: a child of the settled root running the sealed motion to frame 37."""
     s = chain["settle"]
-    drivers, landmarks = rows_of(lab["trajectory"], lab["derived"], s, E25_FRAME)
-    doc = ts.segment(s, E25_FRAME, fps=chain["fps"], drivers=drivers, landmarks=landmarks)
+    drivers, landmarks = rows_of(lab["segment"], s, E25_FRAME)
+    doc = ts.segment(s, E25_FRAME, fps=chain["fps"], drivers=drivers, landmarks=landmarks,
+                     interpolation=lab["segment"]["interpolation"])
     root_id = chain["states"]["root"].name
     out = c.ok(ts.advance(chain["session"], root_id, ts.write_segment(chain["tmp"], "e25.json", doc), {},
                           timeout=7200))
@@ -246,13 +235,14 @@ def test_lips_e25_out_of_band_counts_recounted_from_the_raw_positions(lab, chain
     [0.5, 2.0] of check (d), and they are 7 distinct tets (E-25 "数量与 122 的含义"). The motion is the E-25 child
     (to frame 37) and a grandchild that runs the sealed rows on to the motion's last frame. The recount uses only
     the root's model.feb (rest nodes, tets) and positions.txt; each state's report must agree with it."""
-    traj = lab["trajectory"]
-    end = traj["frames"] - 1
+    segment = lab["segment"]
+    end = segment["end_frame"]
     if end != 46:
-        not_verified(f"the neutral-to-AA trajectory of E-25 (47 frames, 0..46), found {traj['frames']}")
+        not_verified(f"the neutral-to-AA trajectory of E-25 (47 frames, 0..46), found {end + 1}")
     _, child = e25
-    drivers, landmarks = rows_of(traj, lab["derived"], E25_FRAME, end)
-    doc = ts.segment(E25_FRAME, end, fps=chain["fps"], drivers=drivers, landmarks=landmarks)
+    drivers, landmarks = rows_of(segment, E25_FRAME, end)
+    doc = ts.segment(E25_FRAME, end, fps=chain["fps"], drivers=drivers, landmarks=landmarks,
+                     interpolation=segment["interpolation"])
     out = c.ok(ts.advance(chain["session"], child.name, ts.write_segment(chain["tmp"], "e25_end.json", doc), {},
                           timeout=7200))
     grandchild = ts.state_dir(chain["session"], out["state_id"])
@@ -288,7 +278,7 @@ def test_lips_ours_session_root_equals_a_cold_start_for_frames_0_to_14(lab, chai
     every stream both publish, frames 0..14, within 1e-9 mm (tests/t47_session.worst_against_cold)."""
     if chain["settle"] != NEUTRAL_FRAMES - 1:
         not_verified("a lips trajectory whose settle window ends at frame 14 (acceptance 6 compares frames 0..14)")
-    traj = lab["trajectory"]
+    traj = json.loads((lab["inputs"] / "trajectory.json").read_bytes())
     doc = chain["docs"][0][1]
     names = traj["landmarks"]["names"] if traj.get("landmarks") else []
     drivers = {k: v[:NEUTRAL_FRAMES] for k, v in traj["drivers"].items()}  # the derived channels as sealed

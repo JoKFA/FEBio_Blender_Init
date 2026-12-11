@@ -1,8 +1,8 @@
 """Synthetic scene, segment files, hand arithmetic and readers for the T-47 judge tests (nothing here is a lab value).
 
 Expected values come from the segment files written here and arithmetic on them (store-and-results-interface.md 3.1, 3.2;
-RULINGS R-7, R-15; spike.md), never from the code under test. The v1 scene folder is built with the helpers of
-tests/t46_scene.py and migrated with `asrp scene migrate-v1`; it looks nothing like the lips: a 10 mm cube of 4x4x4 hexes
+RULINGS R-7, R-15; spike.md), never from the code under test. The session fixture writes the v2 store directly. It is a
+10 mm cube of 4x4x4 hexes
 (125 nodes), K = 0.5, tissue `orbicularis`, three prescribed rigid bodies (`skull` on `head`, pivot (2, 3, -4); `plate` on
 `plate_drive`, the tissue top held HARD; `corner` on the derived `corner_drive`, half of the plate seen from the head),
 springs to each body, three landmarks with a dense skin, 30 fps, TWO substeps, rhoi 0.25 (neither a project default), FEBio
@@ -159,6 +159,32 @@ def expected_sag_mm(v: dict) -> float:
     length = float(d.max())
     g = float(np.linalg.norm(GRAVITY))
     return DENSITY * g * K * length ** 2 / (2 * (v.get("E") or E_MPA))
+
+
+def make_v2(folder: Path, store: Path, *, solver=None, holds="boxed", E=None, extra_bone=False, corner=True):
+    data = cs.cube_mesh(folder)
+    declared = dict(analysis="dynamic", fps=FPS, damping=0.0, gravity_mm_per_s2=GRAVITY,
+                    substeps_per_frame=SUBSTEPS, numerical_damping_rhoi=RHOI) | (solver or {})
+    fixture = cs.LegacyFixture(store, data, k=K, solver=declared)
+    fixture.tissue(TISSUE, data, E=E or E_MPA, density=DENSITY)
+    head = fixture.driver("head", pivot=HEAD_PIVOT, axis=[0.0, 0.0, 1.0], rest=True)
+    plate = fixture.driver("plate_drive", pivot=PLATE_PIVOT, axis=[1.0, 0.0, 0.0])
+    bones = {"skull": head, "plate": plate}
+    if corner:
+        bones["corner"] = fixture.driver("corner_drive", blend=dict(of=plate, relative_to=head,
+                                                                   factor=cs.fixture_field(CORNER_FACTOR)))
+    if extra_bone:
+        bones["lid"] = fixture.driver("lid_drive", pivot=LID_PIVOT, axis=[1.0, 0.0, 0.0])
+    for i, (name, driver) in enumerate(bones.items()):
+        fixture.object(name, "bone", i, BONE_REST[name], [[0, 1, 2]], driver=driver, motion="prescribed")
+    attached = {}
+    for name, (target, kind, stiffness, select) in HOLDS[holds].items():
+        if target in bones:
+            attached[name] = [i for i, p in enumerate(data["display"]) if select(p)]
+            fixture.attachment(name, TISSUE, target, kind, stiffness, attached[name])
+    W = skin_weights(len(data["display"]))
+    fixture.binding(TISSUE, LM, W)
+    return dict(data, W=W, folder=folder, holds=holds, attached=attached, revision=fixture.publish())
 
 
 PROFILE = {"format": "asrp-build-profile/1", "implementation": "legacy-v1", "start_id": START_ID,
@@ -871,12 +897,12 @@ class Session:
 
 
 def make_world(tmp: Path, **v1) -> World:
-    """The hanging cube (`v1` passes on to make_v1), its store, profile and stand-in, and the chain's segment files."""
+    """The hanging cube, its v2 store, profile, stand-in and the chain's segment files."""
     w = World()
     w.tmp, w.counter = tmp, 0
-    w.v1 = make_v1(tmp / "v1", holds="hanging", **v1)
     w.store = tmp / "store"
-    w.revision = migrate(w.v1["folder"], w.store)
+    w.v1 = make_v2(tmp / "cube", w.store, holds="hanging", **v1)
+    w.revision = w.v1["revision"]
     w.profile = write_profile(tmp)
     w.env = standin(tmp / "standin")
     w.sag_mm = expected_sag_mm(w.v1)
@@ -997,7 +1023,7 @@ _WORLDS: dict = {}
 
 def shared_world(factory, **v1) -> World:
     """One scene per pytest run for the same `make_world` arguments: modules that only add sessions under their own
-    folder names and never change the store share it instead of each paying the migrate and the object listing."""
+    folder names and never change the store share it instead of each writing and inspecting a store."""
     key = tuple(sorted(v1.items()))
     if key not in _WORLDS:
         _WORLDS[key] = make_world(factory.mktemp(f"t47w{len(_WORLDS)}"), **v1)

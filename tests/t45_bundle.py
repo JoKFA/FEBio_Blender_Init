@@ -43,10 +43,13 @@ def load(path):
 
 def reference_sha256(rows, faces) -> str:
     """Draft section 2 / T-44 section 4: ASRP-REST-1 over the mm Z-up points; -0.0 counts as 0.0; nothing is sorted."""
-    points = [(x * SCALE + 0.0, -(z * SCALE) + 0.0, y * SCALE + 0.0) for x, y, z in rows]
+    return rest_sha256([(x * SCALE, -(z * SCALE), y * SCALE) for x, y, z in rows], faces)
+
+
+def rest_sha256(points, faces) -> str:
     digest = hashlib.sha256(b"ASRP-REST-1\0" + struct.pack("<Q", len(points)))
     for p in points:
-        digest.update(struct.pack("<3d", *p))
+        digest.update(struct.pack("<3d", *(x + 0.0 for x in p)))
     digest.update(struct.pack("<Q", len(faces)))
     for face in faces:
         digest.update(struct.pack(f"<{len(face) + 1}Q", len(face), *face))

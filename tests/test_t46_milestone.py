@@ -1,8 +1,7 @@
-"""T-46 milestones M-1 (lips cold start from a build) and M-1b (material change), end to end through the real CLI,
-with a SYNTHETIC solver (tests/t46_standin.py). Everyday level: no FEBio, no Blender, no data/.
+"""M-1 and M-1b through the explicit session CLI, with a synthetic solver and a directly authored v2 box.
 
-Nothing here proves the physics: the stand-in moves every tissue node by the plate's translation read from the .feb's
-own curves. What it does prove, against values known by hand and against the unchanged v1 generator:
+The stand-ins move tissue by the plate's translation read from the .feb curves. The hand expectations are
+physics = rest + d_f and final = physics + W @ T_f. Historical candidate and prototype judges remain until retirement.
 
 - the build record and the candidate run turn a v2 revision into the same model the prototype generator writes (only
   the documented skull change: absent head driver -> six zero curves, load controllers renumbered);
@@ -23,6 +22,7 @@ import c02_support as c
 import numpy as np
 import pytest
 import t46_scene as t
+import t47_session as ts
 
 TOL = 1e-9  # mm; the hand values are exact in binary, the rest is float64 rounding of a barycentric sum
 
@@ -57,8 +57,9 @@ def v1_reference(v1_inputs):
 def world(v1_inputs):
     tmp = v1_inputs["tmp"]
     store = tmp / "store"
-    rev1 = t.migrate(tmp / "v1", store)["revision"]
-    return {**v1_inputs, "store": store, "rev1": rev1, "object_id": t.tissue_id(rev1, store)}
+    box = t.make_v2(tmp / "cube", store)
+    rev1 = box["revision"]
+    return {**v1_inputs, "box": box, "store": store, "rev1": rev1, "object_id": t.tissue_id(rev1, store)}
 
 
 def pipeline(world, revision: str, tag: str) -> dict:
@@ -80,17 +81,43 @@ def m1(world):
 
 
 @pytest.fixture(scope="module")
-def m1b(world):
+def m1b_edit(world):
     tmp, store, object_id = world["tmp"], world["store"], world["object_id"]
     patch = tmp / "edit.json"
     patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [
         {"op": "set_material", "id": object_id, "field": "E_mpa", "value": v1_E_edit()}]}), encoding="utf-8", newline="\n")
-    edited = c.ok(c.cli("scene", "edit", world["rev1"], "--store", store, "--patch", patch))
+    return c.ok(c.cli("scene", "edit", world["rev1"], "--store", store, "--patch", patch))
+
+
+@pytest.fixture(scope="module")
+def m1b(world, m1b_edit):
+    tmp = world["tmp"]
     # the same scene as the prototype would have it, authored with the new E: the independent reference
     ref = t.make_v1(tmp / "v1_edit", E=t.E_EDIT)
     t.make_motion(tmp / "v1_edit")
-    return {**pipeline(world, edited["revision"], "m1b"), "edit": edited, "ref_folder": tmp / "v1_edit",
-            "object_id": object_id, "ref": ref}
+    return {**pipeline(world, m1b_edit["revision"], "m1b"), "edit": m1b_edit, "ref_folder": tmp / "v1_edit",
+            "object_id": world["object_id"], "ref": ref}
+
+
+@pytest.fixture(scope="module")
+def session_roots(world, m1b_edit):
+    tmp = world["tmp"]
+    env = ts.standin(tmp / "session_solver")
+    tracks = dict(zip(t.LM, t.landmark_translations().transpose(1, 0, 2).tolist(), strict=True))
+    segment = ts.write_segment(tmp, "root.json", ts.segment(0, t.FRAMES - 1, fps=t.FPS,
+        initialization={"kind": "non_neutral"}, drivers={"plate_drive": [ts.translation(*d) for d in t.plate_offsets()]},
+        landmarks=tracks))
+    out = {}
+    for tag, revision in (("m1", world["rev1"]), ("m1b", m1b_edit["revision"])):
+        session = tmp / tag
+        created = c.ok(ts.create(revision, world["store"], session, env, profile="legacy-v1"))
+        advanced = c.ok(ts.advance(session, "root", segment, env))
+        path = session / advanced["results"]
+        manifest = c.ok(c.cli("results", "inspect", path))
+        assert manifest["subject"]["state_id"] == advanced["state_id"]
+        assert manifest["subject"]["build_id"] == created["build_id"] and manifest["scene"]["revision"] == revision
+        out[tag] = dict(run=path.parent, manifest=manifest, object_id=world["object_id"])
+    return out
 
 
 def v1_E_edit() -> float:
@@ -156,8 +183,9 @@ def test_the_evidence_holds_the_exact_motion_and_model_bytes(world, m1):
         assert sha(m1["run"] / e["path"]) == e["sha256"] and (m1["run"] / e["path"]).stat().st_size == e["bytes"]
 
 
-def test_the_physics_layer_is_rest_plus_the_plates_translation_and_matches_the_prototype_run(world, m1, v1_reference):
-    display = world["v1"]["display"]
+def test_the_physics_layer_is_rest_plus_the_plates_translation_and_matches_the_prototype_run(world, session_roots, v1_reference):
+    m1 = session_roots["m1"]
+    display = world["box"]["display"]
     mf = m1["manifest"]
     obj = world["object_id"]
     arr = t.load_array(m1["run"], t.stream(mf, obj, "physics")["array"])
@@ -170,8 +198,9 @@ def test_the_physics_layer_is_rest_plus_the_plates_translation_and_matches_the_p
     assert np.abs(arr - ref_arr).max() <= TOL, np.abs(arr - ref_arr).max()
 
 
-def test_the_final_layer_adds_the_landmark_layer_to_the_physics(world, m1):
-    display, w = world["v1"]["display"], world["v1"]["W"]
+def test_the_final_layer_adds_the_landmark_layer_to_the_physics(world, session_roots):
+    m1 = session_roots["m1"]
+    display, w = world["box"]["display"], world["box"]["W"]
     obj = world["object_id"]
     final = t.load_array(m1["run"], t.stream(m1["manifest"], obj, "final")["array"])
     physics = t.load_array(m1["run"], t.stream(m1["manifest"], obj, "physics")["array"])
@@ -254,7 +283,8 @@ def test_the_edit_makes_a_new_revision_and_a_new_build_and_the_old_ones_stay_val
     assert tree_digest(m1["build_dir"]) == m1["before"]
 
 
-def test_the_new_model_differs_from_the_old_in_the_tissue_E_line_alone(m1, m1b):
+def test_the_new_model_differs_from_the_old_in_the_tissue_E_line_alone(session_roots):
+    m1, m1b = session_roots["m1"], session_roots["m1b"]
     old = (m1["run"] / "model.feb").read_text(encoding="iso-8859-1").splitlines()
     new = (m1b["run"] / "model.feb").read_text(encoding="iso-8859-1").splitlines()
     assert len(old) == len(new)

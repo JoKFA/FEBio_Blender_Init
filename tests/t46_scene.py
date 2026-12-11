@@ -33,6 +33,12 @@ OFFSET = (2.0, -1.5, 0.5)
 LM = ["lm_a", "lm_b", "lm_c"]
 E_BASE = 0.012
 E_EDIT = 0.018
+ATTACHMENTS = [
+    ("tissue_on_skull", "skull", "spring", 3.0, lambda d: [i for i, p in enumerate(d) if p[2] < 1e-9]),
+    ("tissue_on_plate", "plate", "hard", None, lambda d: [i for i, p in enumerate(d) if p[2] > 10 - 1e-9]),
+    ("tissue_spring", "plate", "spring", 2.0,
+     lambda d: [i for i, p in enumerate(d) if abs(p[0]) < 1e-9 and 1e-9 < p[2] < 10 - 1e-9]),
+]
 
 
 def weights(vertices: int) -> np.ndarray:
@@ -44,12 +50,7 @@ def weights(vertices: int) -> np.ndarray:
 def make_v1(folder: Path, *, E=E_BASE, landmarks=True, skull_driver=True, solver: dict | None = None) -> dict:
     """`solver`: solver fields the scene declares in place of the box scene's own (fps, substeps_per_frame, damping,
     gravity_mm_per_s2, numerical_damping_rhoi, motion_between_frames), each as its plain value."""
-    out = cs.write(folder, k=K, E=E, attachments=[
-        ("tissue_on_skull", "skull", "spring", 3.0, lambda d: [i for i, p in enumerate(d) if p[2] < 1e-9]),
-        ("tissue_on_plate", "plate", "hard", None, lambda d: [i for i, p in enumerate(d) if p[2] > 10 - 1e-9]),
-        ("tissue_spring", "plate", "spring", 2.0,
-         lambda d: [i for i, p in enumerate(d) if abs(p[0]) < 1e-9 and 1e-9 < p[2] < 10 - 1e-9]),
-    ])
+    out = cs.write(folder, k=K, E=E, attachments=ATTACHMENTS)
     s = sc.load(out["scene"])
     if skull_driver:
         bones = [dataclasses.replace(b, motion="prescribed", driver="head") if b.name == "skull" else b for b in s.bones]
@@ -70,6 +71,23 @@ def make_v1(folder: Path, *, E=E_BASE, landmarks=True, skull_driver=True, solver
         s = dataclasses.replace(s, solver=dataclasses.replace(s.solver, **declared))
     sc.write(out["scene"], s)
     return {**out, "W": w, "folder": folder}
+
+
+def make_v2(folder: Path, store: Path) -> dict:
+    mesh = cs.cube_mesh(folder)
+    fixture = cs.LegacyFixture(store, mesh, k=K, solver=dict(analysis="dynamic", fps=FPS, damping=0.0,
+                               gravity_mm_per_s2=[0.0, 0.0, -9810.0], substeps_per_frame=1))
+    fixture.tissue("tissue", mesh, E=E_BASE, density=1.06e-9)
+    drivers = [fixture.driver("head", rest=True), fixture.driver(cs.DRIVER, pivot=[5.0, -10.0, 10.0],
+                                                                axis=[1.0, 0.0, 0.0])]
+    for i, (name, driver) in enumerate(zip(("skull", "plate"), drivers, strict=True)):
+        fixture.object(name, "bone", i, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [[0, 1, 2]],
+                       driver=driver, motion="prescribed")
+    for name, target, kind, stiffness, select in ATTACHMENTS:
+        fixture.attachment(name, "tissue", target, kind, stiffness, select(mesh["display"]))
+    W = weights(len(mesh["display"]))
+    fixture.binding("tissue", LM, W)
+    return dict(mesh, W=W, revision=fixture.publish())
 
 
 def plate_offsets() -> np.ndarray:
