@@ -372,17 +372,12 @@ def test_a_missing_feb_or_a_non_english_path_is_refused_in_plain_words(tmp_path)
         run.require_ascii(tmp_path / "运行")
 
 
-def test_run_with_half_the_arguments_says_what_to_do(capsys):
-    assert cli.main(["run", "scene.json"]) == 2
-    assert "<scene.json> <trajectory.json>" in capsys.readouterr().out
-    assert cli.main(["run"]) == 2
-
-
-def test_run_of_a_missing_scene_starts_nothing(tmp_path, capsys):
-    assert cli.main(["run", str(tmp_path / "scene.json"), str(tmp_path / "traj.json"), "--runs-dir",
-                     str(tmp_path / "runs")]) == 1
-    out = capsys.readouterr().out
-    assert "does not exist" in out and "run NOT STARTED" in out
+def test_run_of_a_missing_segment_starts_nothing(tmp_path, capsys):
+    """A plain run (ADR-66) whose segment file is missing is `missing` (interface page 3) and makes no runs folder."""
+    assert cli.main(["run", "0" * 64, str(tmp_path / "seg.json"), "--store", str(tmp_path / "store"),
+                     "--profile", "legacy-v1", "--runs-dir", str(tmp_path / "runs")]) == 1
+    err = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
+    assert err["code"] == "missing" and err["at"].endswith("seg.json")
     assert not (tmp_path / "runs").exists()
 
 

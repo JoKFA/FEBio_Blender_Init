@@ -322,8 +322,26 @@ def _bound_groups(root, manifest) -> dict:
         group = prefixes.pop()
         if group in out:
             raise RevisionError("invalid", f"Two bindings claim the lab's {group} columns", at, actual=group)
-        out[group] = list(names)
+        out[group] = _by_number(names, group, at)
     return out
+
+
+def _by_number(names, group, at) -> list:
+    """The names in the order of the number each carries (`oor_7` is the 7th landmark of the lab's group), never in
+    the binding's list order: the numbers must run without a gap or a repeat from 0 or from 1 (the lab's are 01..300)."""
+    numbers = [n[len(group) + 1:] for n in names]
+    bad = next((n for n, digits in zip(names, numbers, strict=True) if not (digits.isascii() and digits.isdigit())),
+               None)
+    if bad is not None:
+        raise RevisionError("invalid", f"Landmark {bad!r} carries no number after {group}_: its column is not known",
+                            at, actual=bad)
+    order = sorted(zip((int(d) for d in numbers), names))
+    first = order[0][0]
+    wrong = next((name for k, (number, name) in enumerate(order) if number != first + k), None)
+    if first not in (0, 1) or wrong is not None:
+        raise RevisionError("invalid", f"The {group} landmarks are not numbered {first}..{first + len(order) - 1} "
+                            "without a gap or a repeat: their columns are not known", at, actual=wrong or order[0][1])
+    return [name for _, name in order]
 
 
 def _steps(data: bytes, path) -> np.ndarray:
@@ -392,6 +410,7 @@ def convert(motion, revision, out, *, store_root, transitions, starts_at_rest, e
     out = Path(out).absolute()
     if os.path.lexists(out):
         raise RevisionError("conflict", "The output already exists", str(out))
+    data = _read(motion, "motion file")  # a motion file that is not there is `missing`, before the table is asked
     table_raw = _read(transitions, "transition table")
     names = transitions_of(table_raw, transitions, motion)
     elsewhere = [n for n in names if not starts_at_neutral(n)]
@@ -408,7 +427,6 @@ def convert(motion, revision, out, *, store_root, transitions, starts_at_rest, e
     v2.validate(manifest, admit=False)
     channel, pivot = _driver(manifest, driver)
     unit = _unit(manifest)
-    data = _read(motion, "motion file")
     doc, bound, unused = segment_of(_steps(data, motion), fps=_value(manifest["solver"]["fps"]), channel=channel,
                                     pivot_mm=pivot, groups=_bound_groups(root, manifest), unit=unit,
                                     hold_frames=hold_frames)

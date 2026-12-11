@@ -14,15 +14,13 @@ import ast
 import hashlib
 import json
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 import local_paths
 import numpy as np
 import pytest
 
-from asrp_core.final_shape import final_shape, rest_model
+from asrp_core.final_shape import final_shape
 from asrp_core.lab_motion import lab_data_from_bytes, read_lab_data, transitions_of
 
 REPO = Path(__file__).resolve().parents[1]
@@ -44,10 +42,10 @@ def trip() -> Path:
 
 @pytest.fixture(scope="module")
 def model(tmp_path_factory):
-    scene = tmp_path_factory.mktemp("lab_facts") / "scene"
-    subprocess.run([sys.executable, "-B", "-m", "asrp_core.cli", "import-asset", str(REPO / "data" / "lab_export"),
-                    str(scene)], check=True, cwd=REPO, stdout=subprocess.DEVNULL)
-    return rest_model(scene / "scene.json")
+    """The lab's rest lip model through the kept v2 path (tests/lab_v2.py)."""
+    import lab_v2
+
+    return lab_v2.rest_model(lab_v2.frozen_lips(tmp_path_factory.mktemp("lab_facts")))
 
 
 def _export(trip: Path, pattern: str) -> dict:

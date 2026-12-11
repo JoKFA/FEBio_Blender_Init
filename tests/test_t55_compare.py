@@ -43,7 +43,7 @@ def sha(b: bytes) -> str:
 
 def ziva_export(folder: Path, points_mm: np.ndarray, *, jaw_shift: float = 0.0) -> Path:
     """points_mm (frames, vertices, 3), mm, Z up -> the export folder: scene units (x, z, -y), float32, a seal over the
-    file and over motion.json, the jaw `|head|jaw01` as Maya row-vector matrices (translation at 12-14)."""
+    file and over motion.json, the jaw `|root|head` (the scene's still `head` channel) as Maya row-vector matrices (translation at 12-14)."""
     folder.mkdir(parents=True)
     scene = np.stack([points_mm[..., 0], points_mm[..., 2], -points_mm[..., 1]], axis=-1).astype("<f4")
     frames, verts = scene.shape[:2]
@@ -56,7 +56,7 @@ def ziva_export(folder: Path, points_mm: np.ndarray, *, jaw_shift: float = 0.0) 
     for f in ids:
         m = np.eye(4)
         m[3, 2] = jaw_shift if f else 0.0  # row-vector convention: the translation is in the last row
-        mats.append({"|head|jaw01": m.ravel().tolist()})
+        mats.append({"|root|head": m.ravel().tolist()})
     (folder / "motion.json").write_text(json.dumps({"frame_ids": ids, "frames": mats}), encoding="utf-8", newline="\n")
     files = {n: {"bytes": (folder / n).stat().st_size, "sha256": sha((folder / n).read_bytes())}
              for n in (f"{STREAM}.points.f32", "motion.json")}
@@ -77,7 +77,7 @@ def shifted(arr, shifts=SHIFTS):
 
 def compare(w, s, surface, zdir, out, *more, obj=None, stream=True):
     args = ["compare", sup.results_path(s, "root"), zdir, "--object", obj or w.ids[ts.TISSUE], "--surface", surface,
-            *(["--ziva-physics", STREAM] if stream else []), "--ziva-driver", "jaw01", "--out", out, *more]
+            *(["--ziva-physics", STREAM] if stream else []), "--ziva-driver", "head", "--out", out, *more]
     return c.cli(*args)
 
 

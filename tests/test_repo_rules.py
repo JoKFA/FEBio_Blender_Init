@@ -52,7 +52,7 @@ def test_the_core_never_imports_blender():
 
 def test_the_addon_imports_only_the_standard_library_blender_and_itself():
     files = sources(ADDON)
-    assert len(files) > 10 and "mathutils" in set().union(*map(imported_roots, files.values()))
+    assert len(files) >= 3 and "bpy" in set().union(*map(imported_roots, files.values()))  # the thin bridge (T-55)
     assert addon_violations(files) == []
 
 

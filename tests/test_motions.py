@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from asrp_core import cli, motions, trajectory
+from asrp_core import cli, motions
 
 EYE = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 REPO = Path(__file__).resolve().parents[1]
@@ -80,10 +80,10 @@ def test_the_test_motion_tools_write_segments_that_move_as_the_committed_motions
     for name, build in (("jaw_open_12deg.json", placeholder_jaw_motion.build), ("head_shake.json", head_shake_motion.build)):
         doc = build(store, revision)
         (tmp_path / name).write_text(json.dumps(doc), encoding="utf-8")
-        committed = trajectory.read(REPO / "data" / "lab_export" / "trajectories" / name)
-        assert sorted(doc["drivers"]) == sorted(committed.drivers), name
-        for channel, rows in committed.drivers.items():
+        committed = json.loads((REPO / "data" / "lab_export" / "trajectories" / name).read_bytes())  # plain JSON
+        assert sorted(doc["drivers"]) == sorted(committed["drivers"]), name
+        for channel, rows in committed["drivers"].items():
             assert np.abs(np.subtract(doc["drivers"][channel], rows)).max() <= 1e-12, (name, channel)
-        assert doc["end_frame"] + 1 == committed.frames and doc["title"] == committed.title
+        assert doc["end_frame"] + 1 == committed["frames"] and doc["title"] == committed["title"]
     got = {m["file"]: m for m in motions.list_motions(tmp_path)["motions"]}
     assert got["head_shake.json"]["title"] == "Prototype 2: head shake" and got["jaw_open_12deg.json"]["end_frame"] == 50

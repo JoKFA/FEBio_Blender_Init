@@ -231,7 +231,30 @@ def prune_attempts(session, session_id):
             _save_cleanup(folder, record)
         else:
             _remove_attempt(folder, record)
+    _settle_active(work, {folder.name for folder, record in attempts if _still_running(record.get("solver_pid"))})
     return attempts[0][1]["order"] + 1 if attempts else 0
+
+
+def _settle_active(work, running):
+    """`work/active.json` of a writer that is gone must not keep saying how far it got (`solving`): it takes the phase
+    its attempt now records, or goes when that attempt is gone. An attempt whose solver may still run is left."""
+    active = work / "active.json"
+    try:
+        line = store.strict_json(store.read_regular(work, active), str(active))
+    except (OSError, RevisionError):
+        return  # absent or unreadable: nothing claims progress that can be trusted
+    attempt = line.get("attempt_id") if isinstance(line, dict) else None
+    if attempt in running:
+        return
+    record = work / str(attempt) / ATTEMPT_RECORD if isinstance(attempt, str) and store.is_uuid4(attempt) else None
+    try:
+        if record is None or not record.is_file():
+            active.unlink(missing_ok=True)
+        else:
+            line["phase"] = store.strict_json(store.read_regular(record.parent, record), str(record))["phase"]
+            replace_json(active, line)
+    except (OSError, RevisionError, KeyError, TypeError):
+        pass  # the next writer retries; nothing here is published
 
 
 def _save_cleanup(folder, record):

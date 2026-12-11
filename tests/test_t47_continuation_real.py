@@ -53,9 +53,9 @@ def need_febio():
 def run(tmp_path_factory):
     need_febio()
     tmp = tmp_path_factory.mktemp("t47real")
-    v1 = ts.make_v1(tmp / "v1", holds="hanging")
     store = tmp / "store"
-    revision = ts.migrate(v1["folder"], store)
+    v1 = ts.make_v2(tmp / "cube", store, holds="hanging")
+    revision = v1["revision"]
     session = tmp / "session"
     c.ok(ts.create(revision, store, session, {}, profile=ts.write_profile(tmp), threads=1))
     states, parent = {}, "root"
@@ -255,27 +255,3 @@ def test_the_comparison_lineage_writes_spring_stress_rows_and_real_tissue_stress
 # --- slice 4: return to neutral against a cold start on real FEBio (card acceptance 6) ---------------------------------
 
 
-def test_a_session_root_equals_a_cold_start_on_real_febio_for_frames_0_to_14(tmp_path):
-    """The synthetic scene, a gravity root of frames 0..14 (settle 3, then the plate and lm_a move), against
-    `asrp run --candidate-build` of the same input and environment (tests/t47_session.trajectory_of_root), every
-    stream both publish, frame by frame within 1e-9 mm."""
-    need_febio()
-    v1 = ts.make_v1(tmp_path / "v1", holds="hanging")
-    store = tmp_path / "store"
-    revision = ts.migrate(v1["folder"], store)
-    profile = ts.write_profile(tmp_path)
-    end, settle = 14, 3
-    plate = [ts.EYE] * (settle + 1) + ts.ramp(ts.EYE, ts.translation(0.5, -0.25, 0.4), end - settle)[1:]
-    lm_a = [[0.0, 0.0, 0.0]] * (settle + 1) + ts.lm_rows([0, 0, 0], [0.0, 0.0, 0.5], end - settle)[1:]
-    doc = ts.segment(0, end, initialization={"kind": "gravity", "settle_until_frame": settle},
-                     drivers={"plate_drive": plate}, landmarks={"lm_a": lm_a}, interpolation="linear")
-    session = tmp_path / "s"
-    c.ok(ts.create(revision, store, session, {}, profile=profile, threads=1))
-    proc = ts.advance(session, "root", ts.write_segment(tmp_path, "root.json", doc), {}, timeout=1800)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    live = ts.state_dir(session, json.loads(proc.stdout)["state_id"]) / "results.json"
-    cold = ts.cold_start(revision, store, profile, ts.trajectory_of_root(doc, ts.LM), tmp_path / "cold", {},
-                         settings={"motion_between_frames": "linear"}, timeout=1800)
-    worst, where = ts.worst_against_cold(live, cold, end + 1)
-    print(f"real FEBio, session root vs cold start, frames 0..{end}: worst {worst:.3e} mm at {where}")
-    assert worst <= 1e-9

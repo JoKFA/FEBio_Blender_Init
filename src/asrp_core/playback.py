@@ -8,7 +8,9 @@ The bundle is a directory with:
   Blender's Mesh Cache modifier;
 - playback_final.pc2, only when the run has a landmark layer (T-09): the same vertices with the landmarks
   moved. playback.json then also has "versions": {"physics": "playback.pc2", "final": "playback_final.pc2"}
-  and the add-on loads either one; "cache" is always the physics version.
+  and the add-on loads either one; "cache" is always the physics version. A reference with a final layer only
+  (`write_reference_bundle` without physics frames) has no playback.pc2: "versions" is {"final": ...} and "cache"
+  names that file.
 Data stays in mm here; the add-on converts to Blender units at the boundary.
 """
 
@@ -168,11 +170,17 @@ def write_reference_bundle(
     "topology": a fixed-topology package cannot carry a connectivity that changes per frame, and it says so."""
     if "feb" not in source:
         raise ValueError("source needs a 'feb' entry: the add-on names the object after it")
+    if frames is None:  # a reference with a final layer only: no physics cache, never the final one named as it
+        if final_frames is None:
+            raise ValueError("a reference bundle needs the physics frames, the final frames or both")
+        frames_for_count = final_frames
+    else:
+        frames_for_count = frames
     manifest = {
         "format": FORMAT,
         "units": "mm",
         "fps": fps,
-        "frame_count": len(frames),
+        "frame_count": len(frames_for_count),
         "node_ids": None,
         "vertices": [[float(c) for c in v] for v in vertices],
         "faces": [[int(i) for i in f] for f in faces],
@@ -182,10 +190,15 @@ def write_reference_bundle(
         "source": source,
         "topology": topology_note,
     }
-    if final_frames is not None:
-        manifest["versions"] = {"physics": "playback.pc2", "final": "playback_final.pc2"}
+    if frames is None:
+        manifest["cache"] = "playback_final.pc2"
+        manifest["versions"] = {"final": "playback_final.pc2"}
         write_pc2(out / "playback_final.pc2", final_frames)
-    write_pc2(out / "playback.pc2", frames)
+    else:
+        if final_frames is not None:
+            manifest["versions"] = {"physics": "playback.pc2", "final": "playback_final.pc2"}
+            write_pc2(out / "playback_final.pc2", final_frames)
+        write_pc2(out / "playback.pc2", frames)
     path = out / "playback.json"
     path.write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
     return path

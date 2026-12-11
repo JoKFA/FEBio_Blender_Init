@@ -1,12 +1,11 @@
 """T-45 against the real full-face capture and the lab's lips (heavy; skipped with NOT VERIFIED when the data is absent).
 
-The capture is the folder `ziva_static` of the Ziva trip (tools/local_paths.py); the lips come from data/lab_export through
-`asrp import-asset` into a temp folder. Counts are the ones tests/test_lab_facts.py reads from the raw files, plus the one
+The capture is the folder `ziva_static` of the Ziva trip (tools/local_paths.py). T-55 (ADR-63) deleted the lips migration case
+(v1 `import-asset`, then `migrate-v1`): the v1 scene and its migration are gone. Counts are the ones tests/test_lab_facts.py reads from the raw files, plus the one
 the card adds (one bodyless reference geo), each also derived below from the raw files read directly. No lab value is
 copied into this file. Expected values never come from the product's output.
 """
 
-import json
 import shutil
 import time
 from pathlib import Path
@@ -120,25 +119,3 @@ def test_the_23_empty_weight_tables_all_weigh_every_source_vertex(real):
     for name in empty:
         got = sw[m["source_to_id"][f"attachment/{name}"]]
         assert (got["status"], got["positive_count"]) == ("empty_sparse", source_vertices(raw, name)), name
-
-
-@pytest.fixture(scope="module", params=["ours", "ziva-soft"])
-def lips(request, tmp_path_factory):
-    if not ORBICULARIS.is_file():
-        missing("data/lab_export")
-    folder = tmp_path_factory.mktemp(request.param.replace("-", "_")) / "scene"
-    more = ["--attachments", request.param] if request.param == "ziva-soft" else []
-    proc = c.cli("import-asset", LAB_EXPORT, folder, *more)
-    assert proc.returncode == 0, proc.stderr
-    return request.param, folder
-
-
-def test_both_lips_migrate_with_their_order_tet_and_four_attachments(lips, tmp_path):
-    name, folder = lips
-    store = tmp_path / "store"
-    out = c.imported(c.cli("scene", "migrate-v1", folder, "--store", store))
-    t.check_migration(folder, store, out["revision"])
-    v1 = json.loads(Path(folder, "scene.json").read_bytes())
-    assert any("tet_mesh" in r for r in v1["soft_tissues"]), "the preferred tet is checked, not skipped"
-    kinds = sorted(a["fields"]["kind"]["value"] for a in t.manifest(store, out["revision"])["attachments"])
-    assert kinds == (["hard", "spring", "spring", "spring"] if name == "ours" else ["spring"] * 4)

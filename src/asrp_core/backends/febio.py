@@ -7,8 +7,6 @@ from xml.sax.saxutils import escape
 import numpy as np
 
 from asrp_core import febio, trajectory
-from asrp_core import scene_v2 as v2
-from asrp_core.revision_store import RevisionError, strict_json
 
 FEBIO_GRAVITY_SIGN = -1.0  # docs/05 pit 1: FEBio's const body load acts opposite to the manual
 REST_TOLERANCE = 1e-9  # frame 0 of every motion must be the rest pose (identity) to this
@@ -17,54 +15,6 @@ IDENTITY = np.eye(4).ravel().tolist()
 RIGID_DOFS = ("Rx", "Ry", "Rz", "Ru", "Rv", "Rw")
 
 
-def decode_motion(raw, path, record, skin):
-    doc = strict_json(raw, path)
-    v2.require(isinstance(doc, dict), path, "Expected a trajectory object")
-    at = str(path) + "#"
-    if doc.get("format_version") != trajectory.FORMAT_VERSION:
-        raise RevisionError("unsupported_format", "Unsupported trajectory format", at + "/format_version",
-                            trajectory.FORMAT_VERSION, doc.get("format_version"))
-    values = record["physical"]["values"]
-    fps, count, channels = doc.get("fps"), doc.get("frames"), doc.get("drivers")
-    v2.require(v2._positive(fps) and fps == values["fps"], at + "/fps", "Motion FPS differs from build")
-    v2.require(v2.count(count) and count >= 2, at + "/frames", "A cold start needs at least two frames")
-    v2.require(isinstance(channels, dict), at + "/drivers")
-    direct = {d["channel"] for d in record["drivers"] if not d["blend"]}
-    for name, matrices in channels.items():
-        loc = at + v2.pointer("drivers", name)
-        v2.require(name in direct, loc, "Unknown or non-independent driver", actual=name)
-        v2.require(isinstance(matrices, list) and len(matrices) == count, loc, "Wrong driver frame count")
-        for frame, matrix in enumerate(matrices):
-            item = loc + v2.pointer(frame)
-            v2.require(isinstance(matrix, list) and all(v2.number(x) for x in matrix), item)
-            problem = trajectory.rigid_problem(matrix)
-            v2.require(problem is None, item, problem)
-            if frame == 0:
-                v2.require(np.max(np.abs(np.asarray(matrix) - IDENTITY)) <= REST_TOLERANCE,
-                           item, f"Driver {name!r} must start at rest")
-        try:
-            rotation_track(matrices)
-        except RotationStep as exc:
-            raise RevisionError("invalid", str(exc), loc + v2.pointer(exc.row)) from exc
-    try:
-        motion = trajectory.from_json(doc)
-    except (trajectory.TrajectoryError, OverflowError, TypeError) as exc:
-        field = "landmarks" if "landmark" in str(exc).lower() else "settle_until_frame"
-        raise RevisionError("invalid", str(exc), at + v2.pointer(field)) from exc
-    found = trajectory.landmark_translations(motion)
-    moves = None
-    if found is not None:
-        names, tracks = found  # trajectory.from_json already refuses duplicate names.
-        v2.require(np.isfinite(tracks).all(), at + "/landmarks/translations_mm",
-                   "Landmark translations must be finite")
-        v2.require(skin is not None, at + "/landmarks", "Build has no landmark binding")
-        columns = {n: i for i, n in enumerate(skin.names)}
-        moves = np.zeros((motion.frames, len(columns), 3))
-        for i, name in enumerate(names):
-            v2.require(name in columns, at + v2.pointer("landmarks", "names", i),
-                       "Landmark is not in the build", actual=name)
-            moves[:, columns[name]] = tracks[:, i]
-    return motion, moves
 
 
 def _body_motion(record, motion):

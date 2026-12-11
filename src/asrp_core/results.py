@@ -18,14 +18,6 @@ from asrp_core.revision_store import RevisionError, canonical, logical_path, sha
 FORMAT = "asrp-results/1"
 RESULTS_NAME = "results.json"
 STATE_NAME = "state.json"
-REQUIRED_NAME = "results-required.json"
-REQUIRED_FORMAT = "asrp-results-required/1"
-BINDING_NAME = "scene-binding.json"
-BINDING_FORMAT = "asrp-run-binding/1"
-JOB_BINDING_NAME = "job-binding.json"
-JOB_BINDING_FORMAT = "asrp-run-job/1"
-PLAYBACK_NAME = "playback.json"
-RUN_RECORDS = ("provenance.json", "run_report.json")
 MANIFEST_FIELDS = {"format", "subject", "scene", "coordinates", "producer", "evidence", "status", "timeline",
                    "surfaces", "streams", "rigid_tracks"}
 COORDINATES = {"length_unit": "mm", "up": "Z", "space": "world", "vertex_order": "source_rows_0_based"}
@@ -81,13 +73,6 @@ def read_json_member(root: Path, name: str) -> object:
     return strict_json(read_member(root, name), name)
 
 
-def check_required_marker(root: Path) -> None:
-    marker = read_json_member(root, REQUIRED_NAME)
-    if marker != {"format": REQUIRED_FORMAT}:
-        raise RevisionError("invalid", "Unreadable results-required marker", REQUIRED_NAME,
-                            REQUIRED_FORMAT, marker.get("format") if isinstance(marker, dict) else None)
-
-
 def rest_root(root: Path, surface: dict) -> Path:
     """The folder a surface's rest file is read from: the results' own folder, or the session's sealed build for a
     live session state (`rest.base` is `session_build`; the state folder is SESSION/states/<id>)."""
@@ -96,8 +81,7 @@ def rest_root(root: Path, surface: dict) -> Path:
 
 def inspect(target: Path) -> ResultsRead:
     """Dispatch on the kind of input. An explicit results.json that is absent is `missing`; a folder with a
-    results.json is read strictly and never falls back; without one the order is: results-required marker, run
-    records, and only then a stand-alone playback package."""
+    results.json is read strictly and never falls back; a folder without one holds no results."""
     if target.name.casefold() == RESULTS_NAME and (target.is_symlink() or target.is_junction() or not target.is_dir()):
         if not os.path.lexists(target):
             raise RevisionError("missing", "Nothing to read at this path", target)
@@ -113,17 +97,7 @@ def inspect(target: Path) -> ResultsRead:
     if (root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name)) or os.path.lexists(root / STATE_NAME):
         # a session state, live or exported: never handed to the readers of older run folders
         raise RevisionError("missing", "A session state requires results.json", RESULTS_NAME)
-    if os.path.lexists(root / REQUIRED_NAME):
-        check_required_marker(root)
-        raise RevisionError("missing", "The run requires results.json, which has not been published (absent)",
-                            REQUIRED_NAME)
-    if any(os.path.lexists(root / record) for record in (*RUN_RECORDS, BINDING_NAME)):
-        return _read_run_folder(root)
-    if os.path.lexists(root / PLAYBACK_NAME):
-        from asrp_core import results_bundle
-
-        return results_bundle.read_bundle(root)
-    raise RevisionError("missing", "No results manifest, run records or playback package in this folder", target)
+    raise RevisionError("missing", "No results manifest in this folder", target)
 
 
 def read_results_manifest(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
@@ -150,9 +124,6 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
     kind = subject.get("kind") if isinstance(subject, dict) else None
     if not isinstance(kind, str):
         raise RevisionError("invalid", "Expected a subject kind", f"{name}#/subject/kind")
-    marked = os.path.lexists(root / REQUIRED_NAME)
-    if marked:
-        check_required_marker(root)
     if root.parent.name == "states" and revision_store.HEX64.fullmatch(root.name) and kind != "session_state":
         raise RevisionError("invalid", "Expected a session state manifest", f"{name}#/subject/kind")
     if kind not in SESSION_KINDS and any(os.path.lexists(root / member) for member in SESSION_EVIDENCE):
@@ -165,66 +136,8 @@ def read_results_file(root: Path, name: str = RESULTS_NAME) -> ResultsRead:
 
         (session_results.verify_live if kind == "session_state" else session_results.verify_package)(root, value)
         return read
-    if kind == "candidate_cold_start":
-        from asrp_core import results_candidate
-
-        files = _check_file_references(root, value, name, legacy=False)
-        formats = {ref["path"]: ref["format"] for ref in value["evidence"]}
-        if len(formats) != len(value["evidence"]):
-            raise RevisionError("invalid", "Duplicate evidence path", f"{name}#/evidence")
-        actual = results_candidate.derive(root, files, formats)
-        status = value["status"]
-        if isinstance(status, dict) and canonical(status.get("warnings")) != canonical(actual["status"]["warnings"]):
-            raise RevisionError("invalid", "The manifest warnings differ from the verified checks",
-                                results_candidate.CHECKS + "#/warnings")
-    elif kind == "legacy_run":
-        from asrp_core import legacy_results
-
-        files = _check_file_references(root, value, name)
-        actual = legacy_results.read_run_folder(root, allow_binding=marked, sealed_files=files).manifest
-    else:
-        raise RevisionError("unsupported_format", "Unknown results subject", f"{name}#/subject/kind", actual=kind)
-    for key, expected in actual.items():
-        if canonical(value[key]) != canonical(expected):
-            raise RevisionError("invalid", "The results field differs from the verified run", f"{name}#/{key}")
-    return read
-
-
-def _check_file_references(root: Path, manifest: dict, name: str, *, legacy=True) -> dict[str, bytes]:
-    """Check each File against disk. Shared references reuse the bytes supplied to the run reader."""
-    if legacy:
-        from asrp_core.legacy_results import check_display_format, display_header_first
-
-    by_path: dict[str, list[dict]] = {}
-    for section, fields in (("evidence", ()), ("surfaces", ("rest",)), ("streams", ("header", "array"))):
-        rows = manifest[section]
-        if not isinstance(rows, list):
-            raise RevisionError("invalid", "Expected an array", f"{name}#/{section}")
-        for index, row in enumerate(rows):
-            at = f"{name}#/{section}/{index}"
-            if not isinstance(row, dict):
-                raise RevisionError("invalid", "Expected an object", at)
-            refs = [(row, at)] if not fields else [
-                (row[field], f"{at}/{field}") for field in fields if row.get(field) is not None
-            ]
-            for ref, location in refs:
-                path = _file_path(ref, location, name)
-                by_path.setdefault(path, []).append(ref)
-    files: dict[str, bytes] = {}
-    for path in sorted(by_path, key=display_header_first if legacy else None):
-        data = read_member(root, path)
-        digest = sha256(data)
-        for ref in by_path[path]:
-            if ref["sha256"] != digest:
-                raise RevisionError("digest_mismatch", "The file differs from its results reference",
-                                    path, ref["sha256"], digest)
-            if ref["bytes"] != len(data):
-                raise RevisionError("invalid", "The file length differs from its results reference",
-                                    path, ref["bytes"], len(data))
-        if legacy:
-            check_display_format(path, data)
-        files[path] = data
-    return files
+    raise RevisionError("unsupported_format", "Unknown results subject", f"{name}#/subject/kind", list(SESSION_KINDS),
+                        kind)
 
 
 def _file_path(ref, at: str, name: str) -> str:
@@ -233,13 +146,6 @@ def _file_path(ref, at: str, name: str) -> str:
             or not isinstance(ref["sha256"], str) or not revision_store.HEX64.fullmatch(ref["sha256"])):
         raise RevisionError("invalid", "Expected File with path, format, bytes and SHA-256", at)
     path = check_member_name(ref["path"], at)
-    if path.casefold() in {name.casefold(), RESULTS_NAME, REQUIRED_NAME}:
+    if path.casefold() in {name.casefold(), RESULTS_NAME}:
         raise RevisionError("invalid", "Results metadata is outside the evidence closure", at, actual=path)
     return path
-
-
-def _read_run_folder(root: Path) -> ResultsRead:
-    """A folder with run records: read by the legacy-run reader, never as a stand-alone package."""
-    from asrp_core import legacy_results
-
-    return legacy_results.read_run_folder(root)

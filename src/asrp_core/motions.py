@@ -47,9 +47,10 @@ def set_title(path, title) -> dict:
     v2.require(segment.valid_title(title), "TITLE", "A title is one line of at most 34 characters", actual=title)
     doc["title"] = title
     data = json.dumps(doc, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    with NamedTemporaryFile(dir=path.parent, prefix=".asrp-title-", delete=False) as staged:
-        staged.write(data)
+    staged = NamedTemporaryFile(dir=path.parent, prefix=".asrp-title-", delete=False)
     try:
+        with staged:  # a failed write is cleaned up below like a failed replace
+            staged.write(data)
         os.replace(staged.name, path)  # atomic: the old file or the new one, never half of either
     finally:
         if os.path.exists(staged.name):

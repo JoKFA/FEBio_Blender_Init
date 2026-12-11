@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 import t47_session as ts
 import t47_standin as sti
-import test_t46_without_v1 as nov1
 
 HEX64 = re.compile(r"[0-9a-f]{64}")
 N_A = ts.A_END - ts.ROOT_END  # records a child A writes (frames ROOT_END + 1 .. A_END)
@@ -812,25 +811,17 @@ def test_a_package_whose_stream_array_has_other_bytes_is_refused_by_inspect_at_t
     c.ok(c.cli("results", "inspect", live))
 
 
-def test_the_session_sequence_runs_with_the_eight_v1_modules_unimportable_and_readers_are_strict(world):
+def test_the_session_sequence_runs_and_readers_are_strict(world):
     """The list after A-14: create, root, child, inspect (live and exported), both exports and clear, each in a fresh
-    process in which generate, simulate, scene, v1_revision, legacy_results, scene_migration, run_revision and jobs
-    cannot be imported; a reader never even tries one (2.5); a missing or damaged manifest is refused."""
+    process (the v1 modules are gone: tests/test_import_direction.py); a missing or damaged manifest is refused."""
     w = world
     tmp_path = w.tmp / "o8"  # a short folder: 2.9 refuses a session --out longer than 100 characters
     tmp_path.mkdir()
-    tag = iter(range(1000))
 
     def run(*args, env=None, ok=True, strict=False):
-        e, reports = nov1.blocker_env(tmp_path, f"b{next(tag):03d}", env if env is not None else w.env)
-        proc = c.cli(*args, extra_env=e)
+        proc = c.cli(*args, extra_env=env if env is not None else w.env)
         if ok:
-            nov1.blocked_ok(proc, reports)
-        else:
-            nov1.assert_really_blocked(proc, reports)
-        if strict:
-            refused = sorted({n for r in nov1.reports_of(reports) for n in r["refused"]})
-            assert refused == [], f"reading a session state tried to import {refused}"
+            assert proc.returncode == 0, proc.stdout + proc.stderr
         return proc
 
     path = tmp_path / "session"

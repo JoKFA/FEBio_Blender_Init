@@ -150,12 +150,6 @@ def refused_by_build_and_create(w, store: Path, revision: str, tmp_path: Path, c
 # --- the binding list in the scene, the build and the session ----------------------------------------------------------
 
 
-def test_the_migration_writes_one_binding_on_the_solved_tissue_with_base_physics(world):
-    """G-19 (1): migrate-v1 writes `display_bindings` with one entry, on the tissue's surface, `base: "physics"`."""
-    m = manifest_of(world.store, world.revision)
-    assert "display_binding" not in m, "the migration still writes the old single key"
-    (tissue,) = [o for o in m["objects"] if o["role"] == "tissue"]
-    assert [(b["surface_id"], b["base"]) for b in m["display_bindings"]] == [(tissue["surface_id"], "physics")]
 
 
 def test_a_manifest_that_still_has_the_single_display_binding_key_is_refused_by_session_create_and_build(
@@ -300,32 +294,10 @@ def _reseal_with_brow_l_renamed(build: Path, new_name: str) -> str:
 
 def test_a_sealed_build_whose_bindings_share_a_channel_is_refused_where_it_is_read(world, scene4, tmp_path):
     """Mutation survivor 11b: the build.json read-back guard on its own. A sealed four-binding build resealed with the
-    brow skin naming eye_lid is `invalid` at a build.json# pointer for `run --candidate-build` and for `session advance`
-    (session.json's build_id updated too); nothing runs, nothing is published. The legal neighbour (a fresh name) loads,
-    and the candidate entry then refuses it as `unsupported` before a run (G-20 (3): no several-binding builds there)."""
+    brow skin naming eye_lid is `invalid` at a build.json# pointer for `session advance` (session.json's build_id
+    updated too); nothing runs, nothing is published."""
     w = world
     store = scene4["store"]
-    built = tmp_path / "built"
-    c.ok(c.cli("build", scene4["revision"], "--store", store, "--profile", w.profile, "--out", built))
-    motion = tmp_path / "motion.json"
-    motion.write_text(json.dumps(ts.trajectory_of_root(root_doc(), ts.LM)), encoding="utf-8")
-
-    def candidate(build, name):
-        journal, runs = tmp_path / f"j_{name}", tmp_path / f"runs_{name}"
-        err = c.error(c.cli("run", build, motion, "--candidate-build", "--store", store, "--runs-dir", runs,
-                            "--name", name, "--threads", "1", extra_env=spec(w, name, journal=str(journal))))
-        assert not runs.exists() or not any(runs.iterdir()), sorted(runs.rglob("*"))
-        assert ts.calls(journal) == [], "the solver ran"
-        return err
-
-    near = shutil.copytree(built, tmp_path / "near")
-    _reseal_with_brow_l_renamed(near, "brow_x")
-    err = candidate(near, "near")
-    assert err["code"] == "unsupported", f"the resealed build with no shared channel does not load: {err}"
-    dup = shutil.copytree(built, tmp_path / "dup")
-    _reseal_with_brow_l_renamed(dup, "eye_lid")
-    err = candidate(dup, "dup")
-    assert err["code"] == "invalid" and (err["at"] or "").startswith("build.json#"), err
     session = tmp_path / "s"
     c.ok(ts.create(scene4["revision"], store, session, w.env, profile=w.profile))
     meta = json.loads((session / "session.json").read_bytes())

@@ -89,7 +89,7 @@ asrp run --feb MODEL.feb --runs-dir NATIVE --threads 1
 
 普通 `run` 等价于 `session create`、`session advance --parent root`、`results export-state`。必填库、版本、配置和 3.1 根段。`--runs-dir` 默认 `runs`。实际会话目录采用 6 个 ASCII 字符，解析后全路径最多 100 字符。库内路径、过长、非 ASCII 或覆写输入在运行前拒绝。位置不足时换短根。目录名与会话 ID 各自独立。创建冲突只重选叶名。支持 `--expect-store-id`、`--threads`、`--settings`、`--timeout`、`--keep-xplt`。默认线程与超时同 2.9。段格式、库与根段条件不符，或者线程、超时、设置、锚点与单位非法时不输出结果包。底层 `--feb` 只调执行器，单独可用 `--name`，场景参数与它互斥，输出底层运行诊断。
 
-普通运行成功 JSON 返回 `session`、`session_id`、`state_id`、活状态的 `results`、`results_sha256`、可搬移状态包清单的 `export`、`export_sha256` 和 `warnings`。活状态路径取自发布回执，包在会话的 `export/` 下。若提交后导出失败，错误指出已发布状态，按 2.10 重试导出。`--keep-xplt` 在普通运行回执指出成功活状态的原生图档。续算须保留成对缓存，状态包不带图档，缓存按 2.9 清理。
+普通运行成功 JSON 返回 `session`、`session_id`、`state_id`、活状态的 `results`、`results_sha256`、可搬移状态包清单的 `export`、`export_sha256` 和 `warnings`。活状态路径取自发布回执，包在会话的 `export/` 下。若提交后导出失败，错误指出已发布状态，按 2.10 重试导出。`--keep-xplt` 在普通运行回执多给一个键 `xplt`（成功活状态缓存中原生图档的绝对路径）。续算须保留成对缓存，状态包不带图档，缓存按 2.9 清理。
 
 **会话设置**。解析后封存 `values`、`sources` 和 `environment`。求解器只收 `dynamic`。子步数取 `--settings` 或 `session_defaults`，二者都没有时报错。`rhoi` 按设置、场景默认值、0.0 取，取值为 0 至 1 或 -2。其他生效默认量由求解设置记录给出（重试次数 8、目标迭代数 10、最小步长占比 1/256、BFGS）。插值归段。设置文件为 `asrp-session-settings/1`，可含正整数 `substeps_per_frame` 与 `numerical_damping_rhoi`。非法 JSON、未知键、类型/范围错误、把插值放到设置或把这些项放回场景求解声明都拒绝。即使设置覆盖，场景声明子步数为 `2.0` 仍无效。文件用到时原样封存，来源指出文件、场景或默认；环境锁定程序名、摘要、请求与实际线程、线程环境。
 
@@ -171,7 +171,7 @@ asrp compare RESULTS ZIVA --object OBJECT --surface SURFACE --ziva-physics STREA
 可传 `--ziva-driver SOURCE_NAME` 和 `--target FILE`。只提供最终层的参考显示面，可选最终流单独比较。
 按封存身份、参考坐标与有序行、真实采样时刻和实际驱动配对，单位从参考来源核对后换一次。驱动或拓扑模型的差别在报告中说明。
 配对的门：顶点数相同（Ziva 包带面表时面表也相同），第 0 帧原序静止坐标逐点差不超过 `1e-4 mm`（Ziva 包 float32 读回的容差；真实嘴唇对实测 `8e-6 mm`），帧数相同，驱动逐帧一致；不符就拒绝并指出第一处。
-可比才写每层逐帧距离及热图。报告另给两项不依赖 Ziva 的参考指标（ADR-25）：一是每个附着的跟随比例，附着把所选表面的顶点绑到一个有刚体轨道的物体时，取附着权重大于 0 的顶点，`Σ(u·r) ÷ Σ(r·r)`（`u` 为物理层实际位移，`r` 为该物体刚体运动带来的位移），以第 0 帧和沉降末帧各作参照，我方与 Ziva 各报一个数，按附着的显示名列出；二是给了 `--target` 时训练态（静止形状加 landmark 蒙皮位移、不含物理）、我方最终层、Ziva 最终层到目标的距离及最终 ÷ 初始。没有同一表面的最终流就报告不可用。点数相同不能证明对应；身份或原序错配、缺单位、坏封存、截断、错帧或错运动时拒绝。结果报告无物理通过线。
+可比才写每层逐帧距离及热图。报告另给两项不依赖 Ziva 的参考指标（ADR-25）：一是每个附着的跟随比例，附着把所选表面的顶点绑到一个有刚体轨道的物体时，取附着权重大于 0 的顶点，`Σ(u·r) ÷ Σ(r·r)`（`u` 为物理层实际位移，`r` 为该物体刚体运动带来的位移），以第 0 帧和沉降末帧各作参照，我方与 Ziva 各报一个数，按附着 id 列出，并附建造记录里的附着标签（显示名可改，不作键）；二是给了 `--target` 时训练态（静止形状加 landmark 蒙皮位移、不含物理）、我方最终层、Ziva 最终层到目标的距离及最终 ÷ 初始。没有同一表面的最终流就报告不可用。点数相同不能证明对应；身份或原序错配、缺单位、坏封存、截断、错帧或错运动时拒绝。结果报告无物理通过线。
 
 `compare` 的输出键名：`out`（输出文件夹的绝对路径）、`report`（`compare_report.json`）、`pairing`（`vertices`、`faces`、`rest_max_mm`、`rest_gate_mm`、`frames`、`driver`）、`layers`（每层 `max_mm`、`mean_mm` 取逐帧最大，或 `available: false` 与 `reason`）。输出文件夹含 `compare_report.json`、`heatmap.json`、`heatmap_<layer>.f32` 和 `ziva_playback/`。
 
@@ -335,7 +335,7 @@ asrp session list-states SESSION
 按状态 ID 排序的 `states`，每项有 `state_id`、`parent_state_id`、实际发布的 `start_frame` 与 `end_frame`。
 缺父时列出原父 ID 与 `missing_parent_ids`，允许多根和空树。
 状态身份、指针、会话归属或树结构矛盾报错；发布竞态无法读取一致快照时提示重试。
-拒绝码：会话或其 `session.json` 不存在为 `missing`；`session.json` 不是 `asrp-session/1` 为 `unsupported_format`；目录名不是其状态身份的摘要、状态属于别的会话、父链成环、当前指针不指向本会话的状态都是 `invalid`；缺 `SESSION` 为 `usage`（退出码 2）。
+拒绝码：会话或其 `session.json` 不存在为 `missing`；`session.json` 不是 `asrp-session/1` 为 `unsupported_format`；`states/` 里有文件或链接、目录名不是其状态身份的摘要、`parent_state_id` 既非 `null` 也非 64 位十六进制、状态属于别的会话、父链成环、当前指针不指向本会话的状态都是 `invalid`；帧范围取自身份绑定的 `input.json`，它与 `state.json#/identity/input_sha256` 不符为 `digest_mismatch`（`at` 为 `states/<state_id>/input.json`）；缺 `SESSION` 为 `usage`（退出码 2）。
 尝试目录不算状态，无缓存也可列出。推进和清档都在会话锁内收拾上一次失败或中断的私有尝试，见 [会话与结果](sessions-and-results.md) 第 1 节。
 
 ### 2.10 `asrp results export-state`

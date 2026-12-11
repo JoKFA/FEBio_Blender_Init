@@ -1,4 +1,4 @@
-"""Candidate run publication gates over the unfiltered FEBio position records."""
+"""Physics and surface checks the session publication gate uses (session_checks, session_records)."""
 
 import math
 import re
@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 import numpy as np
 
-from asrp_core import embed, febio, plausibility, run, tetmesh
+from asrp_core import embed, febio, plausibility, tetmesh
 from asrp_core.revision_store import RevisionError
 
 POSITIONS = febio.NODE_DATA_FILE
@@ -14,71 +14,10 @@ CHECKS = "checks.json"
 VOLUME_WARNING = "volume_ratio_out_of_range"
 VOLUME_EXAMPLE_LIMIT = 100
 SETTLE_FRAMES = 5  # Average the last frames of gravity-only settling, excluding rest.
-SLIP_LIMIT = 0.1  # docs/05 section 3: above this ratio, the spring result is off by more than about 2%.
 _FLOAT = r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
 STEP = re.compile(r"\*Step\s*=\s*([0-9]+)")
-TIME = re.compile(r"\*Time\s*=\s*(" + _FLOAT + ")")
-DATA = re.compile(r"\*Data\s*=\s*positions")
-ROW = re.compile(r"([0-9]+),\s*(" + _FLOAT + r"),\s*(" + _FLOAT + r"),\s*(" + _FLOAT + ")")
-
-
-def solve_log(folder, return_code, fps, frames, *, start_time):
-    log = folder / run.LOG_NAME
-    text = log.read_text(errors="replace") if log.is_file() else ""
-    if (return_code != 0 or febio.NORMAL_TERMINATION not in text or febio.ERROR_TERMINATION in text
-            or "No contact pairs found" in text):
-        failure = febio.read_failure(log)
-        message = failure.message if failure else "FEBio did not terminate normally or found no contact pairs"
-        raise RevisionError("solver_failed", message, log.name, actual=return_code)
-    end = febio.time_reached(log)
-    duration = (frames - 1) / fps
-    planned = start_time + duration
-    if end is None or not math.isfinite(end) or abs(end - planned) > 1e-5 * duration:
-        raise RevisionError("solver_failed", "FEBio did not reach the final planned time", log.name, planned, end)
-    return end
-
-
-def positions(path, node_ids, fps, frames, *, start_time):
-    """Check every header, time, and raw node row before frame indexing or unit conversion."""
-    steps, times, raw_times = [], [], []
-    values = np.empty((frames - 1, len(node_ids), 3), dtype=float)
-
-    def invalid(index, field, message, expected=None, actual=None):
-        raise RevisionError("invalid", message, f"{POSITIONS}#/records/{index}/{field}", expected, actual)
-
-    try:
-        with path.open("r", encoding="ascii") as source:
-            for i in range(frames - 1):
-                step_line, time_line, data_line = (source.readline().strip() for _ in range(3))
-                step = STEP.fullmatch(step_line)
-                if step is None or int(step[1]) <= (steps[-1] if steps else 0):
-                    invalid(i, "step", "Expected a complete record with an increasing positive step", actual=step_line)
-                steps.append(int(step[1]))
-                time_match = TIME.fullmatch(time_line)
-                wanted = start_time + (i + 1) / fps
-                tolerance = min(0.001 / fps, 1e-5 * max(1, abs(wanted)))
-                actual = float(time_match[1]) if time_match else math.nan
-                if (not math.isfinite(actual) or actual <= (times[-1] if times else start_time)
-                        or abs(actual - wanted) > tolerance):
-                    invalid(i, "time", "Position record time differs from the planned frame", wanted, time_line)
-                times.append(actual)
-                raw_times.append(time_match[1])
-                if not DATA.fullmatch(data_line):
-                    invalid(i, "rows", "Expected the positions data record", actual=data_line)
-                for j, node in enumerate(node_ids):
-                    line = source.readline().strip()
-                    row = ROW.fullmatch(line)
-                    if row is None or int(row[1]) != node:
-                        invalid(i, "rows", "Expected all node IDs once, in the sealed order", node, line)
-                    xyz = [float(x) for x in row.groups()[1:]]
-                    if not all(map(math.isfinite, xyz)):
-                        invalid(i, "rows", "A position has a non-finite component", actual=dict(node_id=node, row=line))
-                    values[i, j] = xyz
-            if any(line.strip() for line in source):
-                invalid(frames - 1, "step", "Extra position record or unrecognised trailing data")
-    except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
-        raise RevisionError("invalid", "Position file is missing or malformed", POSITIONS) from exc
-    return values, dict(record_steps=steps, record_times=times, raw_times=raw_times, node_count=len(node_ids))
+TIME = re.compile(r"\*Time\s*=\s*(" + _FLOAT + ")")  # session_records reads the FEBio log with these
+SLIP_LIMIT = 0.1  # docs/05 section 3: above this ratio, the spring result is off by more than about 2%.
 
 
 def volume_severity(ratio):

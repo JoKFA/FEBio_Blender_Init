@@ -21,7 +21,6 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import baseline as sealed_tool
@@ -70,8 +69,6 @@ def cli(*args, **kw):
     return c.cli(*args, timeout=3600, **kw)
 
 
-def folder_of(proc) -> Path:
-    return t.run_folder(proc)
 
 
 # --- one candidate pipeline per sealed case ----------------------------------------------------------------------------
@@ -99,15 +96,6 @@ class Pipeline:
         self.build_dir = self.tmp / name
         return self.built
 
-    def candidate(self, name: str, threads: int | None = 1):
-        more = ["--threads", str(threads)] if threads else []
-        started = time.perf_counter()
-        proc = cli("run", self.build_dir, self.motion, "--candidate-build", "--store", self.store, "--runs-dir",
-                   self.tmp / "runs", "--name", name, *more)
-        print(f"[{self.case}] candidate {name} threads={threads}: exit {proc.returncode}, "
-              f"{time.perf_counter() - started:.0f} s; last line: {proc.stdout.splitlines()[-1] if proc.stdout else proc.stderr[-200:]}")
-        assert proc.returncode == 0, proc.stdout[-1500:] + proc.stderr[-1500:]
-        return folder_of(proc), proc
 
     def session_root(self) -> Path:
         session = self.tmp / "s"
@@ -117,11 +105,6 @@ class Pipeline:
         out = c.ok(cli("session", "advance", session, "--parent", "root", "--segment", self.segment))
         return (session / out["results"]).parent
 
-    def fixed(self, name: str, threads: int | None):
-        more = ["--threads", str(threads)] if threads else []
-        proc = cli("run", self.inputs / "scene.json", self.motion, "--runs-dir", self.tmp / "runs", "--name", name, *more)
-        assert "run COMPLETE" in proc.stdout, proc.stdout[-1500:] + proc.stderr[-1500:]  # exit 1 is the known check (d) of ours
-        return folder_of(proc), proc
 
     def layers(self, run: Path) -> dict[str, np.ndarray]:
         manifest = c.ok(cli("results", "inspect", run))
@@ -149,19 +132,6 @@ def compare_sealed(root: Path, layers: dict, label: str):
     return maxima
 
 
-def inputs_judge(root: Path, run: Path, manifest: dict, label: str):
-    """RULINGS weight item 1: (a) the motion bytes are the sealed ones, (b) the model is the sealed model after the one
-    documented change. Any other difference is named."""
-    sealed_motion = (root / "inputs" / "trajectory.json").read_bytes()
-    digests = {e["sha256"] for e in manifest["evidence"]}
-    assert sealed_tool.sha256(root / "inputs" / "trajectory.json") in digests, "the run's evidence does not hold the sealed motion"
-    assert any((run / e["path"]).read_bytes() == sealed_motion for e in manifest["evidence"] if e["sha256"] in digests
-               and e["bytes"] == len(sealed_motion))
-    sealed_feb = (root / "inputs" / "model.feb").read_text(encoding="iso-8859-1")
-    mine = (run / "model.feb").read_text(encoding="iso-8859-1")
-    diff = t.first_difference(mine, t.normalise(sealed_feb))
-    print(f"[{label}] inputs: motion bytes equal; model.feb vs normalised sealed model.feb: {diff or 'identical'}")
-    assert diff is None, diff
 
 
 def pc2_judge(run: Path, layers: dict, tmp: Path, tissue: str, label: str):
@@ -195,16 +165,6 @@ def built_case(tmp_path_factory):
     return get
 
 
-@pytest.fixture(scope="module")
-def cases(built_case, febio):
-    """Historical candidate comparison runs, at one thread."""
-    out = {}
-    for case in ("lips-ours", "lips-ziva-soft"):
-        p = built_case(case)
-        p.run_1, p.proc_1 = p.candidate("t1", 1)
-        inputs_judge(p.root, p.run_1, p.layers(p.run_1)["manifest"], case)
-        out[case] = p
-    return out
 
 
 @pytest.fixture(scope="module")
@@ -264,31 +224,8 @@ def test_m1b_the_ziva_soft_scene_with_the_new_E_matches_the_sealed_material_only
     assert len(a) == len(b) and len(changed) == 1 and "<E>" in changed[0][0], changed[:3]
 
 
-def test_candidate_material_edit_retains_the_sealed_input_judge(built_case, tmp_path_factory, febio):
-    q = edited_case(built_case("lips-ziva-soft"), tmp_path_factory.mktemp("candidate_edit"))
-    q.build()
-    run, _ = q.candidate("t1", 1)
-    inputs_judge(q.root, run, q.layers(run)["manifest"], q.case)
 
 
-@pytest.mark.parametrize("case", ["lips-ours", "lips-ziva-soft"])
-def test_acceptance_4_fixed_against_prescribed_zero_against_a_repeat_at_one_and_default_threads(cases, case):
-    p = cases[case]
-    rows, worst_all = [], 0.0
-    for label, threads in (("1 thread", 1), ("default threads", None)):
-        fixed, _ = p.fixed(f"fixed_{threads}", threads)
-        a, b = (p.run_1, p.candidate("rep_1", 1)[0]) if threads == 1 else (p.candidate("d_a", None)[0], p.candidate("d_b", None)[0])
-        la, lb = p.layers(a), p.layers(b)
-        lf = {layer: sealed_tool.read_display(fixed / sealed_tool.display_path(layer)) for layer in ("physics", "final")}
-        for layer in ("physics", "final"):
-            for name, x, y in (("fixed vs prescribed-zero", lf[layer], la[layer]),
-                               ("prescribed-zero vs its repeat", la[layer], lb[layer])):
-                assert x.shape == y.shape
-                maximum, worst = sealed_tool.worst_difference(x, y)
-                rows.append(f"[{case}] {label:<16} {layer:<8} {name:<30} max {maximum:.3e} mm  at {worst}")
-                worst_all = max(worst_all, maximum)
-    print("\n".join(rows))
-    assert worst_all <= TOL, "\n".join(rows)
 
 
 # --- Blender ------------------------------------------------------------------------------------------------------------
@@ -364,26 +301,6 @@ def test_the_lip_seam_rule_is_recorded_as_required_for_ours_and_not_applicable_f
     assert mesh["separation"] == expected
 
 
-def test_acceptance_4_premise_holds_for_lips_ours_gravity_is_on_a_settled_window_exists_and_motion_follows(cases):
-    """Acceptance 4 compares 'fixed' with 'prescribed zero'. That says something about the settle only if the scene has
-    gravity, the run has a settled window (the bones were still until settle_until_frame) and the bones move after it."""
-    p = cases["lips-ours"]
-    scene = json.loads((p.inputs / "scene.json").read_text(encoding="utf-8"))
-    gravity = scene["solver"]["gravity_mm_per_s2"]["value"]
-    assert np.linalg.norm(gravity) > 0.0, gravity
-    motion = json.loads(p.motion.read_text(encoding="utf-8"))
-    settle = motion["settle_until_frame"]
-    assert settle is not None and settle >= 1
-    eye = np.eye(4).ravel()
-    moved_after = [name for name, rows in motion["drivers"].items()
-                   if any(np.abs(np.array(row) - eye).max() > 1e-6 for row in rows[settle + 1:])]
-    assert moved_after, "no driver leaves the identity after the settle frame"
-    still_before = all(np.abs(np.array(row) - eye).max() < 1e-6 for rows in motion["drivers"].values()
-                       for row in rows[:settle + 1])
-    assert still_before, "a driver moves during the gravity-only settle"
-    checks = json.loads((p.run_1 / "checks.json").read_text(encoding="utf-8"))
-    assert checks["settled_shape"]["available"] is True and checks["settled_shape"]["frame"] == settle
-    assert checks["checks"]["c"]["passed"] is True, "the gravity-sag check ran on the settled window"
 
 
 # --- the judges fail on bad cases (they need the sealed arrays, not a solver) ----------------------------------------

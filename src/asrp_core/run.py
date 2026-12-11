@@ -182,7 +182,7 @@ def read_positions(path: Path) -> dict:
     return data
 
 
-def _wait(proc, run_dir, total, on_progress, cancel, timeout) -> tuple[bool, febio.Failure | None]:
+def wait(proc, run_dir, total, on_progress, cancel, timeout) -> tuple[bool, febio.Failure | None]:
     """Poll a running FEBio: report progress, honour cancel and timeout. Returns (cancelled, failure)."""
     started, last = time.perf_counter(), -1
     steps = febio.StepCounter(run_dir / LOG_NAME)  # reads only what FEBio appended since the last poll
@@ -258,7 +258,7 @@ def execute(
         with tempfile.TemporaryFile() as console:  # FEBio's console text; read only if the log explains nothing
             t0 = time.perf_counter()
             proc = febio.start(feb, LOG_NAME, PLOT_NAME, exe, console, threads)
-            cancelled, failure = _wait(proc, run_dir, total, on_progress, cancel, timeout)
+            cancelled, failure = wait(proc, run_dir, total, on_progress, cancel, timeout)
             proc.wait()
             record["timing"]["febio_seconds"] = round(time.perf_counter() - t0, 3)
             console.seek(0)

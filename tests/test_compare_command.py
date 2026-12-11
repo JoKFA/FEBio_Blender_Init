@@ -189,7 +189,7 @@ def make_export(folder: Path, frames=5, listed=None, requested=None, fps=30.0, m
     (folder / "session_report.json").write_text(json.dumps({
         "streams": streams, "requested_frames": requested or [0, len(listed) - 1], "fps": fps, "linear_unit": "cm"}), encoding="utf-8")
     if motion:
-        key = "|head|jaw01"
+        key = "|root|head"
         (folder / "motion.json").write_text(json.dumps({
             "frame_ids": list(range(frames)), "frames": [{key: list(np.eye(4).ravel())} for _ in range(frames)]}), encoding="utf-8")
         data = (folder / "motion.json").read_bytes()  # the real exports' seal lists motion.json too

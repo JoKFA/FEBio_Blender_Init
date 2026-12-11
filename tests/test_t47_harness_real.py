@@ -14,7 +14,6 @@ import shutil
 import xml.etree.ElementTree as ET
 
 import c02_support as c
-import cube_scene as cs
 import numpy as np
 import pytest
 import t47_session as ts
@@ -64,23 +63,15 @@ def chain(tmp_path_factory):
     if ts.febio_exe() is None:
         pytest.skip("NOT VERIFIED: no real FEBio here")
     tmp = tmp_path_factory.mktemp("t47h")
-    v1 = ts.make_v1(tmp / "v1")
     store = tmp / "store"
-    rev = ts.migrate(v1["folder"], store)
-    c.ok(c.cli("build", rev, "--store", store, "--profile", ts.write_profile(tmp), "--out", tmp / "build"))
+    rev = ts.make_v2(tmp / "cube", store)["revision"]
     plate = [ts.translation(0.4 * min(1, f / 4), -0.3 * min(1, f / 4), 0.2 * min(1, f / 4)) for f in range(FRAMES)]
     head = [ts.turn_z(0.08 * min(1, f / 6), ts.HEAD_PIVOT) for f in range(FRAMES)]
-    path = cs.motion(tmp, plate, fps=ts.FPS, name="motion.json")
-    import json
-
-    d = json.loads(path.read_text(encoding="utf-8"))
-    d["drivers"]["head"] = head
-    path.write_text(json.dumps(d), encoding="utf-8")
-    p = c.cli("run", tmp / "build", path, "--candidate-build", "--store", store, "--runs-dir", tmp / "runs", "--name",
-              "m", "--threads", "1", timeout=900)
-    assert p.returncode == 0, p.stdout + p.stderr
-    (run_dir,) = (tmp / "runs").iterdir()
-    full = (run_dir / "model.feb").read_text(encoding="iso-8859-1")
+    session = tmp / "s"  # the whole motion as one session root: its model.feb is the single-step input to split
+    c.ok(ts.create(rev, store, session, {}, profile=ts.write_profile(tmp)))
+    root = ts.segment(0, FRAMES - 1, initialization={"kind": "non_neutral"}, drivers={"plate_drive": plate, "head": head})
+    out = c.ok(ts.advance(session, "root", ts.write_segment(tmp, "root.json", root), {}, timeout=900))
+    full = (ts.state_dir(session, out["state_id"]) / "model.feb").read_text(encoding="iso-8859-1")
     t_split = SPLIT / ts.FPS
     out = ts.output_all(ts.Input(full).node_ids())
 

@@ -471,6 +471,9 @@ def verify_live(folder, manifest, snapshot=None):
                "results.json#/subject/state_id")
     session = folder.parent.parent
     meta = results.read_json_member(session, "session.json")
+    if not isinstance(meta, dict) or meta.get("format") != WRITER:  # the same code as every session command (2.9)
+        raise RevisionError("unsupported_format", "Unsupported session", "session.json#/format", WRITER,
+                            meta.get("format") if isinstance(meta, dict) else None)
     identity = read_identity(folder)
     if digest(identity) != folder.name:
         raise RevisionError("digest_mismatch", "State identity differs from the state the results name",

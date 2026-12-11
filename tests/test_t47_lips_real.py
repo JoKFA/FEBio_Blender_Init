@@ -273,18 +273,3 @@ def test_lips_e25_out_of_band_counts_recounted_from_the_raw_positions(lab, chain
 NEUTRAL_FRAMES = 15  # card acceptance 6: frames 0 to 14
 
 
-def test_lips_ours_session_root_equals_a_cold_start_for_frames_0_to_14(lab, chain):
-    """Card acceptance 6, the real-lips leg: the chain's root state against a cold start of the same root segment,
-    every stream both publish, frames 0..14, within 1e-9 mm (tests/t47_session.worst_against_cold)."""
-    if chain["settle"] != NEUTRAL_FRAMES - 1:
-        not_verified("a lips trajectory whose settle window ends at frame 14 (acceptance 6 compares frames 0..14)")
-    traj = json.loads((lab["inputs"] / "trajectory.json").read_bytes())
-    doc = chain["docs"][0][1]
-    names = traj["landmarks"]["names"] if traj.get("landmarks") else []
-    drivers = {k: v[:NEUTRAL_FRAMES] for k, v in traj["drivers"].items()}  # the derived channels as sealed
-    cold = ts.cold_start(chain["revision"], chain["store"], "legacy-v1",
-                         dict(ts.trajectory_of_root(doc, names), drivers=drivers), chain["tmp"] / "cold", {},
-                         timeout=7200)
-    worst_mm, where = ts.worst_against_cold(chain["states"]["root"] / "results.json", cold, NEUTRAL_FRAMES)
-    print(f"[{CASE}] session root vs cold start, frames 0..{NEUTRAL_FRAMES - 1}: worst {worst_mm:.3e} mm at {where}")
-    assert worst_mm <= br.TOL

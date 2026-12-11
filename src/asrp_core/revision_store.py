@@ -19,15 +19,10 @@ from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
-
-if TYPE_CHECKING:
-    from asrp_core.v1_revision import V1Revision
 
 SCENE_NAME = "scene.json"
 STORE_FORMAT = "asrp-store/1"
-V1_REVISION_FORMAT = "asrp-v1-revision/1"
 STORE_NAME = "store.json"
 LABEL_MAX = 120
 LABEL_FORBIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp"})
@@ -119,7 +114,8 @@ def same_path(left: Path, right: Path) -> bool:
 
 
 def _inside(root: Path, path: Path) -> Path:
-    if not _path_for_comparison(path).is_relative_to(_path_for_comparison(root)):
+    # a relative --store is taken from the working folder, like every other path the user gives
+    if not _path_for_comparison(path).is_relative_to(_path_for_comparison(root.resolve())):
         raise RevisionError("invalid", "File resolves outside the scene root", path)
     return path
 
@@ -401,22 +397,6 @@ def read_manifest(root: Path, revision: str) -> dict:
     return _read_canonical(_manifest_bytes(root, revision), root / "scenes" / revision / SCENE_NAME)
 
 
-def read_revision(root: Path, revision: str, *, manifest: dict | None = None) -> V1Revision:
-    """Verify an existing manifest against its declaration, entities and complete blob closure."""
-    from asrp_core.v1_revision import FORMAT, SCENE_FORMAT, read_frozen_v1
-
-    at = root / "scenes" / revision / SCENE_NAME
-    if manifest is None:
-        manifest = read_manifest(root, revision)
-    if manifest.get("format_version") == "asrp-scene/2":
-        raise RevisionError("unsupported_format", "This command requires a v1 revision",
-                            "scene.json#/format_version", SCENE_FORMAT, "asrp-scene/2")
-    if (set(manifest) != {"format", "scene", "files", "entities"} or manifest["format"] != FORMAT
-            or not isinstance(manifest["files"], list) or not isinstance(manifest["entities"], list)):
-        raise RevisionError("invalid", "Invalid v1 revision manifest", at)
-    return read_frozen_v1(manifest, lambda descriptor: _read_blob(root, descriptor), at)
-
-
 class TestBarrier:
     """One-shot coordination with a test parent through an inherited pipe."""
 
@@ -450,7 +430,7 @@ class TestBarrier:
             stop()
 
 
-def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: str | None = None,
+def publish(root: Path, frozen, *, action: str, expected_store_id: str | None = None,
             parent_revision: str | None = None, note: str | None = None, source_hint: str | None = None) -> dict:
     """Install a frozen closure, then its manifest, then one event for this invocation."""
     if action == "edit" or expected_store_id is not None:

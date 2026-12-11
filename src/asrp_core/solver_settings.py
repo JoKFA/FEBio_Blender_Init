@@ -1,7 +1,7 @@
 """Session solver settings: the defaults, the `--settings` file, and the one function that resolves them.
 
 Neither the build record nor the scene's `solver` table holds these settings (ADR-47 section 3; card T-47 change 7).
-They are resolved once when a computation starts, by `session create` and by the candidate run, both through `resolve`:
+They are resolved once when a computation starts, by `session create` through `resolve`:
 the `--settings` file first, then the scene's `session_defaults`, then the default; the substeps have no default
 (docs/architecture/store-and-results-interface.md section 2.4)."""
 
@@ -19,7 +19,7 @@ NEWMARK_RHOI = -2.0  # FEBio's rhoi value for its Newmark rule (beta 1/4, gamma 
 MOTION_BETWEEN_FRAMES = ("linear", "smooth")  # absent means "linear" (T-33)
 
 FILE_FORMAT = "asrp-session-settings/1"
-FILE_NAME = "settings.json"  # the copy a session or a candidate run keeps, which the recorded sources point into
+FILE_NAME = "settings.json"  # the copy a session keeps, which the recorded sources point into
 # The three that left the scene's `solver` table; a `--settings` file and `scene.json#/session_defaults` hold these keys.
 MOVED = ("substeps_per_frame", "numerical_damping_rhoi", "motion_between_frames")
 
@@ -135,16 +135,3 @@ def resolve(manifest, declared, *, executable_name, executable_sha256, threads_r
                        threads_requested=threads_requested, threads_effective=threads_effective,
                        thread_env=dict(thread_env))
     return dict(values=values, sources=sources, environment=environment)
-
-
-def segment_settings(manifest, declared):
-    """Segment settings for a run that has no segment file (the candidate cold start): the motion between frames from
-    the `--settings` file, else the scene's session defaults, else "linear". Sessions take it from the segment file."""
-    _, defaults = _tables(manifest)
-    key = "motion_between_frames"
-    found = _scene_value(defaults, key, "scene.json#/session_defaults")  # judged even where the file wins (G-42)
-    if key in declared:
-        interpolation = declared[key]
-    else:
-        interpolation = MOTION_BETWEEN_FRAMES[0] if found is None else found[0]
-    return dict(interpolation=interpolation, smooth_samples_per_substep=SMOOTH_SAMPLES_PER_SUBSTEP)

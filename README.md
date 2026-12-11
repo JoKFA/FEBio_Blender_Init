@@ -10,21 +10,16 @@ ASRP replaces Ziva (the physics plug-in under the lab's facial controller) with 
 
 **Scope.** The prototypes cover the lab's bones plus the lips (one tissue), for two motions: neutral to the phoneme "AA", and a head shake. The other 40 tissues of the face are not developed yet (phase two). The lab's own tools (the controller, the "piano" expression UI in Maya, the paper's experiments) are the lab's; we read their files and give their training code one function, `final_shape`, that returns the lip shape without Maya.
 
-**Where to read more.** Tasks and their status: [docs/09-roadmap-and-tasks.md](docs/09-roadmap-and-tasks.md). Open questions and risks: [docs/11-risks-and-questions.md](docs/11-risks-and-questions.md). What was measured on the lab's Ziva machine: [docs/13-explanations.md](docs/13-explanations.md) entry E-11. The prototype's numbers and their limits: **[docs/15-prototype.md](docs/15-prototype.md)**. All of these documents are in Chinese. Two have an English translation: [docs/15-prototype.en.md](docs/15-prototype.en.md) (the prototype: how to run it, how far it is from Ziva) and [docs/16-pipeline.en.md](docs/16-pipeline.en.md) (the whole pipeline from Maya to Blender).
+**Where to read more.** Tasks and their status: [docs/09-roadmap-and-tasks.md](docs/09-roadmap-and-tasks.md). Open questions and risks: [docs/11-risks-and-questions.md](docs/11-risks-and-questions.md). What was measured on the lab's Ziva machine: [docs/13-explanations.md](docs/13-explanations.md) entry E-11. The prototype's numbers and their limits: **[docs/15-prototype.md](docs/15-prototype.md)**. All of these documents are in Chinese. Two have an English translation: [docs/15-prototype.en.md](docs/15-prototype.en.md) (the prototype: how to run it, how far it is from Ziva) and [docs/16-pipeline.en.md](docs/16-pipeline.en.md) (the whole pipeline from the lab export to Blender).
 
-## Run the prototype
+## Run it
 
-**With the mouse, in Blender.** Do "Setup (Windows)" and "Install the Blender add-on" below once. Then the ASRP panel has three steps: Open asset, choose a motion (the lab's neutral to "AA", a head shake, or a test jaw opening), Run. The result plays on the asset, and Compare with Ziva reports how far the lips are from Ziva's. Every step with screenshots: [docs/15-prototype.en.md](docs/15-prototype.en.md) section 2 (Chinese: [docs/15-prototype.md](docs/15-prototype.md)).
-
-**From the command line.** After the setup below (`uv sync`, `uv run asrp doctor` all `ok`), three commands, no Maya or Ziva needed (the output folders are git-ignored). The motion is a test hinge motion made by `tools/placeholder_jaw_motion.py`, not the lab's own motion; the commands for the lab's motion and the comparison with Ziva are at the end of docs/15 section 2:
+The v1 prototype (single lip, the Blender panel, `import-asset`, `check`, `run <scene.json> <trajectory.json>`) is retired; it is reachable in the tag `prototype-2026-12-02`. Today a run is a session on a store revision. After the setup below (`uv sync`, `uv run asrp doctor` all `ok`), the flow is: import the lab bundle, pick a build profile, convert a motion to a segment, `asrp run`, export the playback and load it in Blender, `asrp compare` with a Ziva export. Every command with its output: [docs/16-pipeline.en.md](docs/16-pipeline.en.md) (Chinese: [docs/16-pipeline.md](docs/16-pipeline.md)).
 
 ```bash
-uv run asrp import-asset data/lab_export runs/prototype_scene
-uv run python tools/placeholder_jaw_motion.py runs/prototype_scene/scene.json runs/prototype_scene/placeholder_jaw.json
-uv run asrp run runs/prototype_scene/scene.json runs/prototype_scene/placeholder_jaw.json
+uv run asrp import-bundle <bundle folder> --store <store>
+uv run asrp run <revision> <segment> --store <store> --profile <profile> --threads 1
 ```
-
-The last line printed is `run COMPLETE: 51 frames; plausibility PASSED`. The result is `runs/<date>_placeholder-jaw_001/`; how to play it in Blender and what is in the folder: [docs/15-prototype.md](docs/15-prototype.md). Run times are on one page only, docs/15 section 3.
 
 - `src/asrp_core/`: solver core. Runs in its own process with its own venv; no `bpy`.
 - `blender_addon/asrp_blender/`: thin Blender add-on. UI only; calls the core as a subprocess.
@@ -37,14 +32,15 @@ The last line printed is `run COMPLETE: 51 frames; plausibility PASSED`. The res
 | Command | What it does |
 |---|---|
 | `uv run asrp doctor` | check that FEBio, Blender and Python are usable |
-| `uv run asrp check <scene.json> [trajectory.json]` | check a scene (and a motion against it) |
-| `uv run asrp import-asset <export folder> <new folder>` | turn the lab export in `data/lab_export` into a `scene.json`. Options `--tetmesh`, `--attachments`, `--tissue-settings`: [docs/16-pipeline.en.md](docs/16-pipeline.en.md) section 4 |
-| `uv run asrp list-motions <export folder>` | list the motions of an export folder, one JSON line each (the panel's motion list) |
-| `uv run asrp convert-motion <lab motion file> <scene.json> <new trajectory.json> --starts-at-rest --transitions <lab transition table> --title "<name>"` | turn a lab motion file (`combined_checkpoints.pkl`) that the lab's transition table lists as starting at neutral into a `trajectory.json` |
-| `uv run asrp set-motion-title <trajectory.json> "<title>"` | set the name the Blender panel shows for a motion |
-| `uv run asrp run <scene.json> <trajectory.json> [--threads N]` | generate the FEBio model, solve it, run the five plausibility checks (a, b, b2, c, d), write a run folder (generated mode). FEBio uses 4 threads by default; `--threads 1` makes the playback files bit-identical between runs |
-| `uv run asrp run --feb <model.feb>` | stand-in mode: run an existing `.feb` as is, same run folder |
-| `uv run asrp compare <run folder> <Ziva export folder> --out <folder>` | compare a run of ours with a Ziva export folder: a report, heat-map data and Ziva's lips as a playback package. The output holds Ziva's shapes, so `--out` must be outside the repo or under `runs/` |
+| `uv run asrp import-bundle <bundle> --store <store>` | import the lab's static export bundle (a folder with `seal.json`) into a scene store as a new revision |
+| `uv run asrp scene inspect <revision> --store <store>` | list a revision: objects, surfaces, materials, attachments, drivers |
+| `uv run asrp build <revision> --store <store> --profile <profile> --out <build folder>` | seal a revision with a build profile (`legacy-v1`, `demo-v1` or a file) as a reusable solver build |
+| `uv run asrp convert-motion <lab motion file> <revision> <out segment> --store <store> --transitions <lab transition table> --starts-at-rest` | turn a lab motion file (`combined_checkpoints.pkl`) that the lab's transition table lists as starting at neutral into a segment |
+| `uv run asrp list-motions <folder>` / `uv run asrp set-motion-title <segment> "<title>"` | list the segments of a folder, one JSON line; set a segment's title |
+| `uv run asrp run <revision> <segment> --store <store> --profile <profile> [--threads N]` | a plain run: create a session, solve the segment, export the state. `--threads 1` makes the results repeatable. Options `--runs-dir` (default `runs`, an English-only path), `--expect-store-id`, `--timeout` |
+| `uv run asrp session create\|advance\|list-states` and `uv run asrp results inspect\|export-state\|export-playback` | the same run in explicit steps, and reading its results: [docs/16-pipeline.en.md](docs/16-pipeline.en.md) sections 4 and 5 |
+| `uv run asrp run --feb <model.feb>` | run a ready `.feb` as is |
+| `uv run asrp compare <results.json> <Ziva export folder> --object <id> --surface <id> --ziva-physics <stream> --out <folder>` | compare one surface of a results manifest with a Ziva export: a report, heat-map data and Ziva's lips as a playback package. The output holds Ziva's shapes, so `--out` must be outside the repo or under `runs/` |
 | `uv run python tools/verify.py [--level docs\|fast\|merge\|release\|panel\|auto]` | the project check, see "Checks" below; no argument means `merge` |
 
 `asrp run` options: `--runs-dir` (default `runs`, an English-only path), `--name`, `--timeout`.
@@ -62,19 +58,13 @@ Override tool locations with `ASRP_FEBIO` / `ASRP_BLENDER`.
 
 The lab's Maya scene goes in `assets/` and solver runs in `runs/`: both are git-ignored and must never be committed. Exports and derived data go in `data/`; `data/lab_export/`, `data/preview/` and `data/tetmesh/` are committed because this repo is private (docs ADR-19). The lab's `.mb` files, paper and video are never committed.
 
-## Scene files
+## Scenes and motions
 
-A scene is `scene.json` (what to solve) plus `trajectory.json` (how the drivers move); formats in `src/asrp_core/scene.py` and `src/asrp_core/trajectory.py`, contents in docs/04 section 5. Check them before a run; errors fail, warnings do not:
-
-```bash
-uv run asrp check tests/fixtures/s1/scene.json tests/fixtures/s1/trajectory.json
-```
-
-Turn the lab export into a scene (into an empty folder; the report lands next to scene.json):
+A scene lives in a store: the lab's static export bundle is imported once, and every edit makes a new revision. A motion is a segment file (`asrp-segment/1`). Formats and commands: [docs/architecture/store-and-results-interface.md](docs/architecture/store-and-results-interface.md) (Chinese), steps in [docs/16-pipeline.en.md](docs/16-pipeline.en.md).
 
 ```bash
-uv run asrp import-asset data/lab_export runs/lab_scene
-uv run asrp check runs/lab_scene/scene.json
+uv run asrp import-bundle <bundle folder> --store <store>
+uv run asrp scene inspect <revision> --store <store>
 ```
 
 ## Checks (definition of done)
@@ -109,8 +99,7 @@ In PowerShell, put `&` in front of the quoted path. This writes `dist/asrp_blend
 Then, with the mouse, in Blender (Start menu, no environment variable, nothing else to type):
 
 1. Edit > Preferences > Add-ons, the small arrow at the top right (Add-ons menu) > Install from Disk..., pick `dist/asrp_blender-0.0.1.zip`. Make sure the box in front of ASRP is ticked.
-2. Close the Preferences. In the 3D view press N, open the ASRP tab. The first time it says "Choose the ASRP project folder.": press Choose project folder and pick the folder you downloaded ASRP into (the one that holds `pyproject.toml` and `src`). Blender remembers it; it is also in Preferences > Add-ons > ASRP.
-3. Steps 1 to 3 of the panel (Open the asset, Choose a motion, Run) are then ready.
+2. Close the Preferences. The add-on gives two operators (press F3 in the 3D view and search for them): `Check backend` and `Load result manifest`. What to fill in: [docs/16-pipeline.en.md](docs/16-pipeline.en.md) section 5.
 
 The same from the command line (installs into your Blender profile and ticks the add-on):
 

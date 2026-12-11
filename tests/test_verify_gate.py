@@ -19,16 +19,15 @@ import verify
 
 REPO = Path(__file__).resolve().parents[1]
 GATE = "tests/test_verify_gate.py"
-FORMATS = "tests/test_t44_formats.py"
-TICKET = "tests/test_c02_bundle.py"
-PANEL_TICKET = "tests/test_c02_import.py"
-PANEL_OTHER = "tests/test_addon_layout.py"
+FORMATS = "tests/test_line_endings.py"  # example names of files that exist, in the order TICKET < FORMATS < GATE
+TICKET = "tests/test_baseline.py"
+C02 = "tests/test_c02_example.py"  # a ticket file name of card T-44 (ASRP_C02); no such file has to exist
+OTHER = "tests/test_addon_layout.py"  # a file in no tier
 FUNCTION = f"{FORMATS}::test_selected"
 MISSING = "tests/test_missing_gate_example.py"
 GUARD = "src/guarded/"
 BRIDGE = "blender_addon/"
 ADDON_CHANGE = f"{BRIDGE}example.py"
-PANEL_SCRIPTS = ("tools/check_panel.py", "tools/check_panel_extra.py")
 BLENDER = "blender-test-program"
 
 
@@ -53,21 +52,16 @@ def test_tier_entries_refer_to_existing_files_and_defined_functions():
             tree = ast.parse(path.read_bytes(), filename=file)
             assert any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function
                        for node in tree.body), key
-    for file in tiers.PANEL:
-        assert file.startswith("tests/") and file.endswith(".py") and "\\" not in file, file
-        assert (REPO / file).is_file(), file
 
 
-def test_tickets_are_partitioned_and_everyday_files_are_excluded_from_both_tiers():
+def test_tickets_are_heavy_and_everyday_files_are_not():
     import tiers
 
     heavy_files = {key.split("::", 1)[0] for key in tiers.HEAVY}
-    panel_files = set(tiers.PANEL)
-    assert heavy_files.isdisjoint(panel_files)
-    assert {GATE, FORMATS}.isdisjoint(heavy_files | panel_files)
+    assert {GATE, FORMATS}.isdisjoint(heavy_files)
     for ticket in sorted((REPO / "tests").glob("test_c02_*.py")):
         file = ticket.relative_to(REPO).as_posix()
-        assert (file in tiers.HEAVY) != (file in panel_files), file
+        assert file in tiers.HEAVY, file
 
 
 @pytest.fixture
@@ -77,10 +71,9 @@ def example_tiers(monkeypatch):
             GATE: ("src/gate/",),
             FUNCTION: ("src/other.py", GUARD),
             TICKET: (GUARD,),
+            C02: (GUARD,),
             MISSING: (GUARD,),
         },
-        "PANEL": (PANEL_TICKET, PANEL_OTHER),
-        "PANEL_SCRIPTS": PANEL_SCRIPTS,
         "BRIDGE": (BRIDGE, "src/playback/"),
     }
     # Patch the table module and any names imported directly by the consumers.
@@ -96,22 +89,15 @@ def example_tiers(monkeypatch):
     ("tests/test_c02_unregistered.py", "test_any", set(), {}, None),
     (FORMATS, "test_selected", set(), {}, "heavy"),
     (TICKET, "test_any", set(), {}, "heavy"),
-    (PANEL_TICKET, "test_any", set(), {}, "panel"),
     (FORMATS, "test_selected", {Path(FORMATS).name}, {}, None),
     (TICKET, "test_any", {Path(TICKET).name}, {}, None),
-    (PANEL_OTHER, "test_any", {Path(PANEL_OTHER).name}, {}, None),
-    (PANEL_OTHER, "test_any", {Path(TICKET).name}, {}, "panel"),
+    (OTHER, "test_any", {Path(TICKET).name}, {}, None),
     (FORMATS, "test_selected", set(), {"ASRP_HEAVY": "1"}, None),
     (TICKET, "test_any", set(), {"ASRP_HEAVY": "1"}, None),
-    (PANEL_TICKET, "test_any", set(), {"ASRP_HEAVY": "1"}, "panel"),
-    (TICKET, "test_any", set(), {"ASRP_C02": "1"}, None),
-    (PANEL_TICKET, "test_any", set(), {"ASRP_C02": "1"}, None),
-    (PANEL_TICKET, "test_any", set(), {"ASRP_HEAVY": "1", "ASRP_C02": "1"}, None),
+    (C02, "test_any", set(), {"ASRP_C02": "1"}, None),
     (FORMATS, "test_selected", set(), {"ASRP_C02": "1"}, "heavy"),
-    (PANEL_OTHER, "test_any", set(), {"ASRP_C02": "1"}, "panel"),
     (TICKET, "test_any", set(), {"ASRP_SLOW": "1"}, "heavy"),
-    (TICKET, "test_any", set(), {"ASRP_HEAVY": "0", "ASRP_C02": "true"}, "heavy"),
-    (PANEL_TICKET, "test_any", set(), {"ASRP_C02": "0"}, "panel"),
+    (C02, "test_any", set(), {"ASRP_HEAVY": "0", "ASRP_C02": "true"}, "heavy"),
 ])
 def test_skip_reason(file, function, named, env, expected, example_tiers):
     reason = conftest.skip_reason(file, function, named, env)
@@ -120,7 +106,7 @@ def test_skip_reason(file, function, named, env, expected, example_tiers):
     else:
         assert reason and reason.splitlines() == [reason]
         assert re.search(rf"\b{expected}\b", reason, re.IGNORECASE)
-        assert {"heavy": "ASRP_HEAVY", "panel": "--level panel"}[expected] in reason
+        assert {"heavy": "ASRP_HEAVY"}[expected] in reason
 
 
 def test_named_files_from_file_and_parametrized_node_arguments():
@@ -247,7 +233,6 @@ def test_addon_changes_get_fast_in_auto_and_only_smoke_in_merge(
     steps = verify.plan("merge", [ADDON_CHANGE], blender=BLENDER)
     assert_fast_steps(steps[:3])
     assert_smoke_steps(steps[3:], BLENDER)
-    assert_no_panel(steps)
 
 
 def test_changed_files_falls_back_to_local_main_and_combines_all_changes(git_history):
@@ -304,14 +289,6 @@ def test_merge_reports_skip_with_no_main(git_history, capsys):
     assert "no main merge base; skipping" in capsys.readouterr().out
 
 
-def test_a_shared_store_change_selects_the_public_workflows_that_read_it():
-    picked = verify.heavy_for(["src/asrp_core/revision_store.py"])
-    assert {f"tests/test_c02_{name}.py" for name in (
-        "import", "scene_view", "scene_edit", "bundle", "archived_run",
-        "export_playback", "run_revision", "job_mailbox",
-    )} <= set(picked)
-
-
 @pytest.mark.parametrize(("files", "expected"), [
     (["docs/image.png", "README.md", "src/notes.md"], "docs"),
     (["docs/image.png", "src/example.py"], "fast"),
@@ -325,7 +302,7 @@ def test_pick_level(files, expected):
     ([f"{GUARD}nested/example.py", f"{GUARD}again.py"], [TICKET, FUNCTION]),
     (["src/other.py"], [FUNCTION]),
     ([GATE, FORMATS], [FUNCTION, GATE]),
-    ([PANEL_TICKET, "src/guarded_elsewhere.py", "docs/README.md"], []),
+    ([OTHER, "src/guarded_elsewhere.py", "docs/README.md"], []),
     ([], []),
     (None, [TICKET, FUNCTION, GATE]),
 ])
@@ -400,13 +377,10 @@ def assert_smoke_steps(steps, blender):
     assert "tools/check_playback.py" in map(repo_argument, playback)
 
 
-def assert_no_panel(steps):
-    paths = {repo_argument(part).split("::", 1)[0] for _, cmd, _ in steps for part in cmd}
-    assert paths.isdisjoint({PANEL_TICKET, PANEL_OTHER, *PANEL_SCRIPTS})
 
 
 def test_level_names_aliases_and_budgets():
-    assert verify.LEVELS == ("docs", "fast", "merge", "release", "panel")
+    assert verify.LEVELS == ("docs", "fast", "merge", "release")
     assert verify.ALIASES == {"core": "fast", "full": "release"}
     assert verify.BUDGET_S == {"docs": 30, "fast": 60, "merge": 300, "release": 1800}
 
@@ -417,13 +391,11 @@ def test_docs_plan_runs_only_document_tests(example_tiers):
     assert_checks(steps)
     assert verify.DOC_TESTS and all((REPO / file).is_file() for file in verify.DOC_TESTS)
     assert_pytest(steps[2], verify.DOC_TESTS, None)
-    assert_no_panel(steps)
 
 
 def test_fast_plan_does_not_expand_even_when_heavy_and_bridge_paths_change(example_tiers):
     steps = verify.plan("fast", [f"{GUARD}example.py", ADDON_CHANGE], blender=BLENDER)
     assert_fast_steps(steps)
-    assert_no_panel(steps)
 
 
 def test_merge_with_unrelated_changes_runs_just_fast(example_tiers):
@@ -437,7 +409,6 @@ def test_merge_with_unknown_changes_runs_selected_heavy_before_smoke(example_tie
     assert_fast_steps(steps[:3])
     assert_pytest(steps[3], [TICKET, FUNCTION, GATE], {"ASRP_SLOW": "1"})
     assert_smoke_steps(steps[4:], BLENDER)
-    assert_no_panel(steps)
 
 
 def shard_paths(cmd):
@@ -455,8 +426,8 @@ def shard_paths(cmd):
 
 
 def collected_test_files():
-    """Independent of verify.py: the files pytest collects from tests/ by its default pattern, minus the panel."""
-    return {p.relative_to(REPO).as_posix() for p in (REPO / "tests").glob("test_*.py")} - {PANEL_TICKET, PANEL_OTHER}
+    """Independent of verify.py: the files pytest collects from tests/ by its default pattern."""
+    return {p.relative_to(REPO).as_posix() for p in (REPO / "tests").glob("test_*.py")}
 
 
 def test_release_plan_runs_heavy_files_two_wide_then_the_rest_three_wide_then_doctor_and_smoke(example_tiers):
@@ -472,19 +443,16 @@ def test_release_plan_runs_heavy_files_two_wide_then_the_rest_three_wide_then_do
     named = named_heavy + named_rest
     assert len(named) == len(set(named)), "a file runs twice"
     assert set(named) == collected_test_files() and len(named) > 50
-    assert set(named_heavy) == set(verify.tiers.RESOURCE_HEAVY) - {PANEL_TICKET, PANEL_OTHER}
+    assert set(named_heavy) == set(verify.tiers.RESOURCE_HEAVY)
     _, doctor, _ = steps[4]
     assert "doctor" in doctor and any(Path(part).stem == "asrp" or part == "asrp_core.cli" for part in doctor)
     assert_smoke_steps(steps[5:], BLENDER)
-    assert_no_panel(steps)
 
 
 def test_the_files_that_start_real_lip_solves_or_blender_are_registered_as_resource_heavy():
     heavy = set(verify.tiers.RESOURCE_HEAVY)
     assert all((REPO / path).is_file() for path in heavy), heavy
-    assert {"tests/test_t46_real.py", "tests/test_baseline.py", "tests/test_prototype.py",
-            "tests/test_c02_attach.py", "tests/test_ziva_comparison_report.py"} <= heavy
-    assert heavy.isdisjoint(verify.tiers.PANEL)
+    assert {"tests/test_t46_real.py", "tests/test_baseline.py"} <= heavy
 
 
 def test_release_shards_put_the_longest_first_on_the_least_loaded_process():
@@ -524,15 +492,6 @@ def test_a_failing_process_fails_its_step_by_number_after_every_output_is_shown(
     assert all(f"output of tests/test_{n}.py" in out for n in "abc")
     FakeProcess.codes = [0, 0, 0]
     verify.step("tests, the rest", cmds)  # every process passed: no exit
-
-
-def test_panel_plan_runs_its_test_files_and_every_panel_script(example_tiers):
-    steps = verify.plan("panel", [], blender=BLENDER)
-    assert_checks(steps)
-    assert_pytest(steps[2], [PANEL_TICKET, PANEL_OTHER], None)
-    assert len(steps[3:]) == len(PANEL_SCRIPTS)
-    for (_, cmd, _), script in zip(steps[3:], PANEL_SCRIPTS, strict=True):
-        assert cmd[0] == BLENDER and script in map(repo_argument, cmd)
 
 
 @pytest.mark.parametrize(("argv", "level", "files"), [

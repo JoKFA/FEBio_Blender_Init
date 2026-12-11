@@ -58,7 +58,7 @@ def test_no_one_off_development_file_is_tracked():
 
 def test_the_three_checks_that_were_spikes_are_still_there():
     tracked = tracked_files()
-    for path in ("tests/s1_dynamic_jaw.py", "tests/s2_lips_febio.py", "tests/s3_attachment.py", "tests/landmark_layer_check.py"):
+    for path in ("tests/s1_dynamic_jaw.py", "tests/s2_lips_febio.py"):
         assert path in tracked and (REPO / path).is_file()
 
 

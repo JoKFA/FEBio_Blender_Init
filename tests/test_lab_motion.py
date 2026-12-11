@@ -26,7 +26,6 @@ import t47_session as ts
 
 from asrp_core import cli, lab_motion, segment, skinning, trajectory
 from asrp_core import revision_store as store
-from asrp_core import scene as scene_module
 from asrp_core.asset import coords
 
 REPO = Path(__file__).resolve().parents[1]
@@ -571,16 +570,3 @@ def scene_path(tmp_path_factory) -> Path:
     return out / "scene.json"
 
 
-def test_the_motion_in_the_repository_is_a_run_of_47_frames_from_rest(scene_path):
-    """Without the lab's data: the file is there, checks against the imported scene, and has the shape of the
-    lab's neutral-to-AA motion (the numbers themselves are compared with the lab's file in the test above)."""
-    path = REPO / "data" / "lab_export" / "trajectories" / "neutral_to_AA.json"
-    report = scene_module.check(scene_path, path)
-    assert report.ok, report.errors
-    motion = trajectory.read(path)
-    assert (motion.frames, motion.fps, motion.settle_until_frame, motion.source_tag) == (47, 30, 14, "lab_setting")
-    assert list(motion.drivers) == ["jaw01"] and "combined_checkpoints.pkl (sha256 " in motion.source
-    _, moves = trajectory.landmark_translations(motion)
-    assert not moves[:15].any() and moves[15:].any() and abs(float(np.linalg.norm(moves, axis=2).max()) - 12.103) < 0.01
-    last = np.array(motion.drivers["jaw01"][46]).reshape(4, 4)
-    assert abs(math.degrees(math.atan2(last[2, 1], last[1, 1])) + 5.16416) < 1e-5

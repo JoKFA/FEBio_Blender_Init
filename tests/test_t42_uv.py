@@ -11,7 +11,6 @@ machine does not try to sync (go online). Every core call of the panel (Run, Ope
 through this builder.
 """
 
-import importlib.util
 import json
 import os
 import re
@@ -19,8 +18,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-
-import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -76,24 +73,5 @@ def test_doctor_finds_uv_when_it_is_there():  # guard for the check itself
     assert found and all(c["status"] == "ok" for c in found), text
 
 
-def load_session():
-    path = REPO / "blender_addon" / "asrp_blender" / "session.py"
-    spec = importlib.util.spec_from_file_location("t42_asrp_session", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
-def test_the_panels_uv_run_has_no_sync(monkeypatch):
-    if shutil.which("uv") is None:
-        pytest.skip("NOT VERIFIED: uv is not on PATH; the panel's command cannot be built")
-    monkeypatch.setenv("ASRP_PROJECT", str(REPO))
-    session = load_session()
-    for args in (("run", "scene.json", "trajectory.json", "--runs-dir", "runs"), ("doctor", "--json"),
-                 ("import-asset", "a", "b")):
-        cmd = session.core_command(*args)
-        assert Path(cmd[0]).stem.lower() == "uv" and cmd[1] == "run", cmd
-        assert "--no-sync" in cmd, cmd
-        assert cmd.index("--no-sync") < cmd.index("asrp"), cmd  # an option of uv run, not of asrp
-        assert cmd[cmd.index("asrp") + 1:] == list(args), cmd
-    assert session.RunSession().launcher is session.core_command  # the Run button uses this builder

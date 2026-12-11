@@ -107,20 +107,24 @@ SOURCE_KEYS = {"motion_sha256", "table_sha256", "motion_hint", "transitions", "s
 
 def valid_title(title) -> bool:
     """One line of at most trajectory.TITLE_MAX characters, no control or separator characters."""
-    return (isinstance(title, str) and 0 < len(title) <= trajectory.TITLE_MAX
+    return (isinstance(title, str) and 0 < len(title) <= trajectory.TITLE_MAX and bool(title.strip())
             and not any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in title))
 
 
 def _columns(entry, at, key, used):
+    """Add the entry's columns to `used`, a list of [first, last] intervals: a group's range is never expanded."""
     columns = entry.get("columns")
     v2.require(isinstance(columns, list) and columns and all(v2.count(c) for c in columns), at + "/columns",
                "Expected column numbers from 0")
     if key == "group":
         v2.require(len(columns) == 2 and columns[0] <= columns[1], at + "/columns", "Expected [first, last]")
-        columns = range(columns[0], columns[1] + 1)
-    for c in columns:
-        v2.require(c not in used, at + "/columns", "A column is named twice", actual=c)
-        used.add(c)
+        spans = [(columns[0], columns[1])]
+    else:
+        spans = [(c, c) for c in columns]
+    for first, last in spans:
+        clash = next((max(first, a) for a, b in used if first <= b and a <= last), None)
+        v2.require(clash is None, at + "/columns", "A column is named twice", actual=clash)
+        used.append((first, last))
 
 
 def _metadata(doc, at):
@@ -140,7 +144,7 @@ def _metadata(doc, at):
     v2.require(isinstance(unit, dict) and set(unit) == {"mm_per_scene_unit", "axes_from_source"}
                and v2.number(unit["mm_per_scene_unit"]) and unit["mm_per_scene_unit"] > 0
                and isinstance(unit["axes_from_source"], str), loc + "/source_unit")
-    used = set()
+    used = []
     for field, key in (("bound_columns", "channel"), ("unused_columns", "group")):
         entries = source[field]
         v2.require(isinstance(entries, list), loc + "/" + field)

@@ -266,7 +266,6 @@ def _advance(session, meta, args):
     _check_seal(meta)  # before the solver, a reuse or the parent's cache is touched
     if snapshot.record["build_id"] != meta["build_id"]:
         raise RevisionError("digest_mismatch", "Session build differs", "build.json#/build_id")
-    order = session_store.prune_attempts(session, meta["session_id"])
     exe = _exe()
     locked = meta["solver_settings"]
     _check_env(locked["environment"], exe)
@@ -292,6 +291,8 @@ def _advance(session, meta, args):
                  build_id=meta["build_id"], scene=sr.scene_of(snapshot.record), input_sha256=sr.digest(effective),
                  settings_sha256=sr.digest(settings), output_plan_sha256=sr.digest(output), policy=sr.POLICY)
     state_id = sr.digest(ident)
+    # work/ is touched only after every pre-flight check above (environment, parent, segment) has passed
+    order = session_store.prune_attempts(session, meta["session_id"])
     if os.path.lexists(session_store.state_folder(session, state_id)):
         # before the parent's cache is looked at: reuse needs none
         return _reuse(session, meta, ident, state_id, snapshot)

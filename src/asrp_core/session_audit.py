@@ -117,7 +117,9 @@ def _compare_model(folder, snapshot, effective, plan, rigid, controllers, settin
 def _verified_context(folder):
     session = folder.parent.parent
     meta = results.read_json_member(session, "session.json")
-    v2.require(meta["format"] == "asrp-session/1", "session.json#/format", "Expected a live session")
+    if meta.get("format") != sr.WRITER:
+        raise RevisionError("unsupported_format", "Unsupported session", "session.json#/format", sr.WRITER,
+                            meta.get("format"))
     sessions._check_policy(meta)
     sessions._check_seal(meta)
     identity = sr.read_identity(folder)
@@ -125,6 +127,9 @@ def _verified_context(folder):
     v2.require(identity["policy"] == meta["policy"], "state.json#/identity/policy")
 
     record = results.read_json_member(session / "build", build.NAME)
+    if record.get("format") != build.FORMAT:  # R-2: another build format cannot be rewritten here, which is no tamper
+        raise RevisionError("unsupported", "Deep audit reads only the build format of this program",
+                            "build.json#/format", build.FORMAT, record.get("format"))
     writer = record["backend"].get("writer_version")
     if writer != build.WRITER:
         raise RevisionError("unsupported", "FEBio writer_version differs from the one used to publish the state",
