@@ -35,16 +35,18 @@ T46 = (*T45, *RESULTS_CLI, "src/asrp_core/build", "src/asrp_core/profiles/",
        "src/asrp_core/embed.py", "src/asrp_core/plausibility.py", "src/asrp_core/febio.py",
        "src/asrp_core/legacy_v1.py", "src/asrp_core/solver_settings.py",
        "src/asrp_core/run.py", "tests/t46_scene.py", "tests/t46_standin.py")
-REAL_SKINNING = (*ASSET, "src/asrp_core/skinning.py", "src/asrp_core/tetmesh.py",
-                 "tools/local_paths.py")
-REAL_FINAL_SHAPE = (*ASSET, "src/asrp_core/final_shape.py", "src/asrp_core/landmark_geometry.py", "src/asrp_core/skinning.py",
-                    "src/asrp_core/tetmesh.py", "tools/local_paths.py")
+# the frozen lips-ours v2 store the real-asset tests read through tests/lab_v2.py
+LAB_V2 = ("tests/lab_v2.py", "tools/local_paths.py")
+REAL_FINAL_SHAPE = (*ASSET, *LAB_V2, "src/asrp_core/final_shape.py", "src/asrp_core/landmark_geometry.py",
+                    "src/asrp_core/skinning.py", "src/asrp_core/tetmesh.py")
 REAL_LIP_ATTACHMENTS = ("data/lab_export/", "data/asset_inventory.json", "src/asrp_core/asset/coords.py",
                         "tools/lip_attachments.py", "tools/asset_report.py")
 LAB_MOTIONS = ("src/asrp_core/motions.py", "src/asrp_core/trajectory.py", "src/asrp_core/lab_motion.py",
                "data/lab_export/trajectories/")
 
-T47_SLOW = (*T46, *SOLVE, "src/asrp_core/session", "src/asrp_core/results", "tests/t47_session.py",
+# The session modules (sessions.py, session_*.py) and the segment documents they read and write.
+SESSION = ("src/asrp_core/session", "src/asrp_core/segment.py")
+T47_SLOW = (*T46, *SOLVE, *SESSION, "src/asrp_core/results", "tests/t47_session.py",
             "tests/t47_standin.py")
 
 HEAVY = {
@@ -60,14 +62,14 @@ HEAVY = {
     "tests/test_lab_facts.py": (*ASSET, "docs/", "src/asrp_core/final_shape.py", "src/asrp_core/landmark_geometry.py", "src/asrp_core/trajectory.py",
                                 "src/asrp_core/lab_motion.py",
                                 "src/asrp_core/febio.py", "src/asrp_core/plausibility.py", "src/asrp_core/cli.py",
-                                "tools/local_paths.py"),                      # 76 s
+                                *LAB_V2),                                     # 76 s
     "tests/test_lab_motion.py": (*SOLVE, "src/asrp_core/asset/", "src/asrp_core/lab_motion.py", "src/asrp_core/segment.py", "src/asrp_core/revision_store.py", "tests/cube_scene.py",
                                 "tests/t47_session.py", "tools/local_paths.py"),  # 6 s
     "tests/test_t42_convert_motion.py": ("src/asrp_core/trajectory.py", "src/asrp_core/cli.py",
                                          "src/asrp_core/asset/", "src/asrp_core/lab_motion.py", "src/asrp_core/segment.py", "src/asrp_core/revision_store.py", "tests/cube_scene.py",
                                          "tests/t47_session.py", "tools/local_paths.py"),             # 8 s
     "tests/test_compare_command.py": (*COMPARE, *SOLVE, "tests/test_t55_compare.py", "tests/test_t55_support.py", "src/asrp_core/asset/"),  # 30 s
-    "tests/test_t42_compare.py": (*COMPARE, *SOLVE, "tests/test_t55_compare.py", "tests/test_t55_support.py"),                          # 16 s
+    "tests/test_t42_compare.py": (*COMPARE, *SOLVE, *LAB_V2, "tests/test_t55_compare.py", "tests/test_t55_support.py"),                          # 16 s
     "tests/test_final_shape.py::test_real_asset_equals_the_kernel_with_a_settled_like_base": REAL_FINAL_SHAPE,
     "tests/test_final_shape.py::test_real_asset_at_rest_gives_the_base": REAL_FINAL_SHAPE,
     "tests/test_final_shape.py::test_the_bind_pose_model_equals_the_labs_formula_on_the_labs_files": REAL_FINAL_SHAPE,
@@ -114,13 +116,13 @@ HEAVY = {
     # T-47 slice 2 on the real FEBio: a session chain against one whole input (synthetic scene), the whole-input builder
     # itself (runs today, without the session code), and the sealed lips-ours baseline as one session root
     # (NOT VERIFIED without the sealed baselines or FEBio).
-    "tests/test_t47_continuation_real.py": (*T46, *SOLVE, "src/asrp_core/session", "tests/t47_session.py"),
+    "tests/test_t47_continuation_real.py": (*T46, *SOLVE, *SESSION, "tests/t47_session.py"),
     "tests/test_t47_harness_real.py": (*T46, *SOLVE, "tests/t47_session.py"),
-    "tests/test_t47_baseline_root.py": (*T46, *SOLVE, "src/asrp_core/session", "tools/baseline.py",
+    "tests/test_t47_baseline_root.py": (*T46, *SOLVE, *SESSION, "tools/baseline.py",
                                         "tools/local_paths.py", "tests/t47_session.py"),
     # T-47 slice 5: the session on the real lips (still, move, omit against one go; E-25's volume ratios as a warning).
     # NOT VERIFIED without the sealed lips-ours baseline or FEBio.
-    "tests/test_t47_lips_real.py": (*T46, *SOLVE, "src/asrp_core/session", "tools/local_paths.py",
+    "tests/test_t47_lips_real.py": (*T46, *SOLVE, *SESSION, "tools/local_paths.py",
                                     "tests/t47_session.py", "tests/test_t47_baseline_root.py"),
     # T-47 slices 1 to 5 on the synthetic scene and the stand-in solver: the refusal tables, the kill, lock and cache
     # transactions, the display bindings, the outside review's findings and the settings start the CLI or the stand-in
@@ -173,4 +175,4 @@ SECONDS = {
 BRIDGE = ("blender_addon/", "src/asrp_core/playback.py", "src/asrp_core/export_playback.py",
           "tools/check_blender_addon.py", "tools/check_playback.py",
           # the playback smoke builds a real session and loads its manifests through the core
-          "src/asrp_core/session", "src/asrp_core/results", "tests/t47_session.py")
+          *SESSION, "src/asrp_core/results", "tests/t47_session.py")
