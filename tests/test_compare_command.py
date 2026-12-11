@@ -7,14 +7,13 @@ lab's real Ziva export need the data outside the repository (tools/local_paths.p
 
 import hashlib
 import json
-import shutil
 from pathlib import Path
 
 import local_paths
 import numpy as np
 import pytest
 
-from asrp_core import cli, compare, playback, run, ziva_compare, ziva_export
+from asrp_core import playback, ziva_compare, ziva_export
 from asrp_core.asset import coords
 
 REPO = Path(__file__).resolve().parents[1]
@@ -111,17 +110,18 @@ def test_the_target_distance_is_zero_on_the_target_and_not_available_without_one
 def test_the_follow_ratio_is_one_for_a_lip_glued_to_the_jaw_and_not_applicable_when_the_jaw_is_still():
     ours, theirs, groups = sides()
     parts, _ = ziva_compare.build_report(ours, theirs, groups)
-    f = parts["indicators"]["lower_lip_follow"]
-    assert f["available"] and f["measured_at_frame"] == 5
+    f = parts["indicators"]["follow"]["lower_lip_on_jaw"]
+    assert f["available"] and f["measured_at_frame"] == 5 and f["vertices"] == 10
     for who in ("ours", "ziva"):
         assert np.isclose(f["by_reference_frame"]["0"][who]["ratio"], 1.0)
     still = np.tile(np.eye(4), (6, 1, 1))
     ours.jaw = theirs.jaw = still
     parts, _ = ziva_compare.build_report(ours, theirs, groups)
-    assert parts["indicators"]["lower_lip_follow"] == {"available": False, "reason": "the jaw does not move in this motion"}
-    ours.jaw, ours.jaw_missing = None, "the trajectory has no driver 'jaw01'"
+    assert parts["indicators"]["follow"]["lower_lip_on_jaw"] == {"available": False,
+                                                                 "reason": "the body does not move in this motion"}
+    ours.jaw = None
     parts, _ = ziva_compare.build_report(ours, theirs, groups)
-    assert "no driver 'jaw01'" in parts["indicators"]["lower_lip_follow"]["reason"]
+    assert "motion is missing" in parts["indicators"]["follow"]["lower_lip_on_jaw"]["reason"]
 
 
 # --- the heat-map files and the package ---------------------------------------------------------------------
@@ -170,14 +170,6 @@ def test_the_output_folder_must_be_outside_the_repository_or_under_its_ignored_r
             ziva_compare.check_out_folder(inside)
 
 
-def test_the_command_refuses_an_output_inside_the_repository_and_writes_nothing(tmp_path, capsys):
-    target = REPO / "docs" / "t11_must_not_exist"
-    code = cli.main(["compare", str(tmp_path / "no_run"), str(tmp_path / "no_export"), "--out", str(target)])
-    out = capsys.readouterr().out
-    assert code == 1 and "inside the repository" in out and "compare FAILED" in out
-    assert not target.exists()
-
-
 # --- a made-up export folder: identity, prefixes, frame rate ------------------------------------------------
 
 
@@ -197,7 +189,7 @@ def make_export(folder: Path, frames=5, listed=None, requested=None, fps=30.0, m
     (folder / "session_report.json").write_text(json.dumps({
         "streams": streams, "requested_frames": requested or [0, len(listed) - 1], "fps": fps, "linear_unit": "cm"}), encoding="utf-8")
     if motion:
-        key = "|head|jaw01"
+        key = "|root|head"
         (folder / "motion.json").write_text(json.dumps({
             "frame_ids": list(range(frames)), "frames": [{key: list(np.eye(4).ravel())} for _ in range(frames)]}), encoding="utf-8")
         data = (folder / "motion.json").read_bytes()  # the real exports' seal lists motion.json too
@@ -218,17 +210,6 @@ def test_the_identity_of_a_stream_holds_what_the_card_lists(tmp_path):
     assert ident["readback"]["alembic_verified"] is True and ident["complete"] and not ident["why_not_complete"]
 
 
-def test_a_prefix_is_not_a_complete_run_and_is_refused(tmp_path):
-    # the report plans frames 0 to 6 (as Y's did: 0 to 46) but the file holds 4: the FILE decides
-    export = make_export(tmp_path / "Y_like", frames=4, listed=7, requested=[0, 6], motion=False)
-    ident = ziva_export.identity(export, "lips_physics")
-    assert ident["real_frames"]["count"] == 4 and ident["real_frames"]["listed_in_report"] == 7
-    assert not ident["complete"] and any("prefix" in why for why in ident["why_not_complete"])
-    assert any("no motion.json" in why for why in ident["why_not_complete"])
-    with pytest.raises(ziva_compare.CompareRunError, match="prefix is not compared"):
-        ziva_compare.read_ziva(export, MM, 7)
-
-
 def test_a_file_that_does_not_match_its_seal_is_not_complete(tmp_path):
     export = make_export(tmp_path / "e")
     data = bytearray((export / "lips_physics.points.f32").read_bytes())
@@ -236,17 +217,6 @@ def test_a_file_that_does_not_match_its_seal_is_not_complete(tmp_path):
     (export / "lips_physics.points.f32").write_bytes(bytes(data))
     ident = ziva_export.identity(export, "lips_physics")
     assert ident["file"]["sha256_matches_seal"] is False and not ident["complete"]
-
-
-def test_another_frame_rate_than_30_is_refused(tmp_path):
-    with pytest.raises(ziva_compare.CompareRunError, match="30 only"):
-        ziva_compare.read_ziva(make_export(tmp_path / "e24", fps=24.0), MM, 5)
-    assert ziva_compare.read_ziva(make_export(tmp_path / "e30"), MM, 5).side.physics.shape == (5, 4, 3)
-
-
-def test_frames_that_are_not_ours_are_refused_with_both_ranges(tmp_path):
-    with pytest.raises(ziva_compare.CompareRunError, match=r"frames 0 to 4 \(5 frames\).*frames 0 to 5"):
-        ziva_compare.read_ziva(make_export(tmp_path / "e"), MM, 6)
 
 
 # --- the lab's real Ziva export -----------------------------------------------------------------------------
@@ -270,72 +240,6 @@ def aa() -> Path:
     return export_folder("neutral_to_AA_export_*")
 
 
-@pytest.fixture(scope="module")
-def ziva(aa):
-    return ziva_compare.read_ziva(aa, MM, 47)
-
-
-def test_ziva_against_itself_is_zero_on_all_47_frames_and_a_shift_of_one_millimetre_is_one(ziva):
-    groups = {"lower_lip_on_jaw": np.arange(76)}
-    parts, heat = ziva_compare.build_report(ziva.side, ziva.side, groups)
-    assert parts["frames"] == 47 and parts["vertices"] == 10240
-    for layer in ("physics", "final"):
-        for key in ("mean_mm", "p95_mm", "max_mm"):
-            values = parts["layers"][layer][key]
-            assert len(values) == 47 and max(values) == 0.0, (layer, key)
-        assert heat[layer].shape == (47, 10240) and heat[layer].max() == 0.0
-    from copy import copy
-    shifted = copy(ziva.side)
-    shifted.physics = ziva.side.physics + [0.0, 0.0, 1.0]  # 1 mm along our Z (mm, Z up already)
-    shifted.final = ziva.side.final + [0.0, 0.0, 1.0]
-    parts, _ = ziva_compare.build_report(ziva.side, shifted, groups)
-    for layer in ("physics", "final"):
-        for key in ("mean_mm", "p95_mm", "max_mm"):
-            assert len(parts["layers"][layer][key]) == 47
-            assert np.allclose(parts["layers"][layer][key], 1.0, atol=1e-9), (layer, key)
-    off = copy(ziva.side)
-    off.physics = np.roll(ziva.side.physics, 1, axis=1)  # the numbering off by one
-    parts, _ = ziva_compare.build_report(ziva.side, off, groups)
-    assert min(parts["layers"]["physics"]["mean_mm"][1:]) > 0.0 and parts["layers"]["physics"]["mean_mm"][0] > 0.0
-
-
-def test_zivas_own_numbers_are_the_documented_ones(ziva, imported):
-    """The follow ratio's inputs are right when Ziva's lower lip moves the documented 11.80 mm on average (docs/13
-    E-15: the 76 vertices glued to the jaw, frame 36 against frame 0) and the jaw's own rigid prediction is nearly
-    the same distance. A wrong axis, a transpose or a unit here would move one of the two."""
-    data = json.loads((imported["scene"] / "scene.json").read_text(encoding="utf-8"))
-    group = np.array(sorted(int(v) for v, w in next(a for a in data["attachments"] if a["name"] == "lower_lip_on_jaw")
-                            ["weights"] if w > 0))
-    assert len(group) == 76
-    f = compare.follow_ratio(ziva.side.physics, ziva.side.jaw, 0, group)
-    assert abs(f["moved_mean_mm"][36] - 11.80) < 0.01, f["moved_mean_mm"][36]
-    assert abs(f["rigid_mean_mm"][36] - 11.86) < 0.01
-    assert 0.98 < f["per_frame"][36] < 1.0 and f["per_frame"][0] is None and f["per_frame"][10] is None
-    # the control: the jaw's transform of ANOTHER frame gives a different prediction and so a different ratio
-    wrong = compare.follow_ratio(ziva.side.physics, np.roll(ziva.side.jaw, 5, axis=0), 0, group)
-    assert abs(wrong["per_frame"][36] - f["per_frame"][36]) > 0.1
-
-
-def test_the_package_reads_back_within_1e_4_mm_of_the_export_on_every_frame(ziva, aa, tmp_path):
-    info = ziva_compare.write_ziva_package(tmp_path, ziva, aa.name, 30.0)
-    assert info["frames"] == 47 and info["fps"] == 30.0 and info["topology"]["fixed"]
-    folder = tmp_path / ziva_compare.PACKAGE
-    manifest = json.loads((folder / "playback.json").read_text(encoding="utf-8"))
-    assert manifest["fps"] == 30.0 and manifest["frame_count"] == 47 and manifest["units"] == "mm"
-    assert len(manifest["vertices"]) == 10240 and "frame 0" in manifest["topology"]
-    for version, name, points in (("physics", "playback.pc2", ziva.side.physics),
-                                  ("final", "playback_final.pc2", ziva.side.final)):
-        back = playback.read_pc2(folder / name).astype(np.float64)
-        assert back.shape == (47, 10240, 3)
-        worst = np.linalg.norm(back - points, axis=2).max(axis=1)  # per frame
-        assert len(worst) == 47 and worst.max() < 1e-4, (version, worst.max())
-        assert np.linalg.norm(back[36] - back[0], axis=1).max() > 5.0  # control: the cache is not still
-    # and against the export's own bytes, not only against what this module computed from them
-    raw = np.fromfile(aa / "lips_physics.points.f32", dtype="<f4").reshape(47, 10240, 3).astype(np.float64)
-    again = np.stack([coords.to_mm_zup(f, MM) for f in raw])
-    assert np.linalg.norm(playback.read_pc2(folder / "playback.pc2") - again, axis=2).max() < 1e-4
-
-
 def test_every_real_export_is_identified_and_the_prefixes_are_not_complete():
     root = need_trip() / "ziva_reference"
     known = {"neutral_to_AA_export_*": (47, True), "neutral_to_Y_export_*": (34, False),
@@ -348,125 +252,129 @@ def test_every_real_export_is_identified_and_the_prefixes_are_not_complete():
         ident = ziva_export.identity(found[-1], "lips_physics")
         assert ident["real_frames"]["count"] == frames and ident["complete"] is complete, (pattern, ident["why_not_complete"])
         assert ident["file"]["sha256_matches_seal"] is True
-    with pytest.raises(ziva_compare.CompareRunError, match="prefix is not compared"):
-        ziva_compare.read_ziva(sorted(root.glob("neutral_to_Y_export_*"))[-1], MM, 47)
 
 
 # --- the whole command on a run folder made from Ziva's own numbers -----------------------------------------
 
 
+# --- the command on a made-up cube state: export frames, rate and the training shape ---------------------------
+
+import c02_support as c  # noqa: E402
+import t47_session as ts  # noqa: E402
+import test_t55_support as sup  # noqa: E402
+from test_t55_compare import FRAMES, shifted  # noqa: E402
+from test_t55_compare import compare as compare_state  # noqa: E402
+from test_t55_compare import ziva_export as write_export  # noqa: E402
+
+
 @pytest.fixture(scope="module")
-def imported(tmp_path_factory) -> dict:
-    """The lab asset imported with the lab's tissue settings, and the lab's AA motion converted (the product's own
-    commands), once for the module."""
-    trip = need_trip()
-    motion = trip / AA_JOB / "combined_checkpoints.pkl"
-    if not motion.is_file():
-        pytest.skip("NOT VERIFIED: the lab's AA motion file is not in the trip data")
-    work = tmp_path_factory.mktemp("compare_import")
-    scene = work / "scene"
-    assert cli.main(["import-asset", str(REPO / "data" / "lab_export"), str(scene), "--tissue-settings", "lab"]) == 0
-    assert cli.main(["convert-motion", str(motion), str(scene / "scene.json"), str(work / "aa.json"),
-                     "--starts-at-rest", "--transitions", str(trip / "probes" / "inventory.json")]) == 0
-    return {"scene": scene, "motion": work / "aa.json"}
+def cube(tmp_path_factory):
+    """A still root state of the cube, as tests/test_t55_compare.py's `ours`: (world, session, physics, surface)."""
+    w = sup.world(tmp_path_factory)
+    s = ts.session(w, "cmp", chain=())
+    doc = ts.segment(0, FRAMES - 1, initialization={"kind": "gravity", "settle_until_frame": FRAMES - 1})
+    out, _ = ts.advance_ok(w, s, "root", ts.seg(w, "still", doc), "still")
+    s.states["root"] = out["state_id"]
+    arr, surface = sup.array_of(s, "root", w.ids[ts.TISSUE], "physics")
+    assert arr.shape[0] == FRAMES
+    return w, s, arr, surface
 
 
-def fake_run(tmp: Path, imported: dict, ziva, shift=(0.0, 0.0, 0.0), roll=0, frames=47) -> Path:
-    """A run folder whose physics and final shapes ARE Ziva's (mm, Z up), moved as asked: what `asrp compare` must
-    then report is known exactly."""
-    folder = tmp / "run"
-    shutil.copytree(imported["scene"], folder)
-    shutil.copy(imported["motion"], folder / "trajectory.json")
-    (folder / "run_report.json").write_text(json.dumps({"run_id": "fake_run", "status": "complete", "frames": frames}), encoding="utf-8")
-    header = {"format": "asrp-display/2", "units": "mm", "fps": 30.0, "frames": frames, "vertex_count": 10240,
-              "mesh": "meshes/lips.obj", "note": "made from Ziva's numbers for a test"}
-    (folder / "physics").mkdir()
-    (folder / "final").mkdir()
-    physics = np.roll(ziva.side.physics, roll, axis=1) + np.array(shift)
-    final = np.roll(ziva.side.final, roll, axis=1) + np.array(shift)
-    run.save_array(folder / "physics" / "display.json", header, physics[:frames], "display.npy")
-    run.save_array(folder / "final" / "display.json", header, final[:frames], "display.npy")
-    return folder
+def rewrite(z: Path, name: str, change) -> None:
+    data = json.loads((z / name).read_text(encoding="utf-8"))
+    change(data)
+    (z / name).write_text(json.dumps(data), encoding="utf-8", newline="\n")
 
 
-def run_command(capsys, run_folder, export, out, *extra):
-    code = cli.main(["compare", str(run_folder), str(export), "--out", str(out), *extra])
-    return code, capsys.readouterr().out
+def test_a_prefix_export_a_foreign_rate_and_foreign_frames_are_refused_and_write_nothing(cube, tmp_path):
+    w, s, arr, surface = cube
+    frames = arr.shape[0]
+    prefix = write_export(tmp_path / "prefix", shifted(arr)[:3])
+    rewrite(prefix, "session_report.json", lambda r: r.update(requested_frames=[0, frames - 1]))
+    rate = write_export(tmp_path / "rate", shifted(arr))
+    rewrite(rate, "session_report.json", lambda r: r.update(fps=24.0))
+    foreign = write_export(tmp_path / "foreign", shifted(arr))
+    rewrite(foreign, "session_report.json", lambda r: (r.update(requested_frames=[10, 9 + frames]),
+                                                       r["streams"][0].update(frames=list(range(10, 10 + frames)))))
+    for z, says in ((prefix, "complete"), (rate, "at 24 fps"), (foreign, "")):
+        err = sup.refusal(compare_state(w, s, surface, z, tmp_path / f"out_{z.name}"), "invalid")
+        assert says in err["message"] and not (tmp_path / f"out_{z.name}").exists(), (z.name, err)
 
 
-def test_the_command_on_ziva_against_itself_reports_zero_and_writes_every_file(tmp_path, imported, ziva, aa, capsys):
-    folder = fake_run(tmp_path, imported, ziva)
-    out = tmp_path / "out"
-    code, text = run_command(capsys, folder, aa, out)
-    assert code == 0 and "compare DONE" in text, text
-    report = json.loads((out / "compare_report.json").read_text(encoding="utf-8"))
-    assert report["format"] == "asrp-compare/1" and report["frames"]["count"] == 47
-    for layer in ("physics", "final"):
-        for key in ("mean_mm", "p95_mm", "max_mm"):
-            assert len(report["layers"][layer][key]) == 47 and max(report["layers"][layer][key]) == 0.0
-    streams = {s["stream_id"]: s for s in report["ziva"]["streams"]}
-    assert set(streams) == {"lips_physics", "lips_final"}
-    for s in streams.values():  # the identity the card lists
-        assert s["run_id"] == aa.name and s["real_frames"]["count"] == 47 and s["file"]["bytes"] == 5775360
-        assert s["motion_coverage"] == {"first": 0, "last": 46} and s["readback"]["alembic_verified"] is True
-    assert report["indicators"]["distance_to_target"]["reason"].startswith("no target pose")
-    assert report["indicators"]["lower_lip_follow"]["available"]
-    assert sorted(p.name for p in out.iterdir()) == ["compare_report.json", "heatmap.json", "heatmap_final.f32",
-                                                     "heatmap_physics.f32", "ziva_playback"]
-    header = json.loads((out / "heatmap.json").read_text(encoding="utf-8"))
-    assert (header["units"], header["frames"], header["vertex_count"]) == ("mm", 47, 10240)
-    assert header["reference"]["export"] == aa.name
-    assert (out / "heatmap_physics.f32").stat().st_size == 47 * 10240 * 4
-    text_all = (out / "compare_report.json").read_text(encoding="utf-8")
-    assert str(tmp_path) not in text_all and "vertices\": [[" not in text_all  # numbers only: no path, no mesh
+def target_file(path: Path, shape_mm: np.ndarray) -> Path:
+    """The lab's target-pose format: the target set in scene units, Y up (an mm export: one to one)."""
+    rows = np.stack([shape_mm[:, 0], shape_mm[:, 2], -shape_mm[:, 1]], axis=1).tolist()
+    path.write_text(f"x_middleres_OrbicularisOris1 = {rows!r}\n", encoding="utf-8")
+    return path
 
 
-def test_the_command_reports_a_shift_of_one_millimetre_and_a_renumbering(tmp_path, imported, ziva, aa, capsys):
-    shifted = fake_run(tmp_path / "s", imported, ziva, shift=(0.0, 0.0, 1.0))
-    code, _ = run_command(capsys, shifted, aa, tmp_path / "out_s")
-    assert code == 0
-    report = json.loads((tmp_path / "out_s" / "compare_report.json").read_text(encoding="utf-8"))
-    for layer in ("physics", "final"):
-        for key in ("mean_mm", "p95_mm", "max_mm"):
-            assert np.allclose(report["layers"][layer][key], 1.0, atol=1e-5), (layer, key)
-    heat = np.fromfile(tmp_path / "out_s" / "heatmap_physics.f32", dtype="<f4")
-    assert np.allclose(heat, 1.0, atol=1e-5)
-    rolled = fake_run(tmp_path / "r", imported, ziva, roll=1)
-    code, _ = run_command(capsys, rolled, aa, tmp_path / "out_r")
-    assert code == 0
-    report = json.loads((tmp_path / "out_r" / "compare_report.json").read_text(encoding="utf-8"))
-    assert min(report["layers"]["physics"]["mean_mm"]) > 0.0
+def test_the_training_shape_of_a_still_state_is_its_rest_and_a_target_two_millimetres_away_is_two(cube, tmp_path):
+    w, s, arr, surface = cube
+    z = write_export(tmp_path / "z", shifted(arr))
+    for name, lift in (("on", 0.0), ("off", 2.0)):
+        target = target_file(tmp_path / f"{name}.py", arr[0] + [0.0, 0.0, lift])
+        c.ok(compare_state(w, s, surface, z, tmp_path / name, "--target", target))
+        d = json.loads((tmp_path / name / "compare_report.json").read_text(encoding="utf-8"))
+        training = d["indicators"]["distance_to_target"]["training_shape"]["at_frame"]
+        assert abs(training["mean_mm"] - lift) < 1e-3 and abs(training["max_mm"] - lift) < 1e-3, (name, training)
 
 
-def test_the_command_refuses_a_prefix_export_and_our_run_of_other_frames(tmp_path, imported, ziva, capsys):
-    y = sorted((need_trip() / "ziva_reference").glob("neutral_to_Y_export_*"))
-    if not y:
-        pytest.skip("NOT VERIFIED: no Y export in the trip data")
-    folder = fake_run(tmp_path, imported, ziva)
-    code, text = run_command(capsys, folder, y[-1], tmp_path / "out_y")
-    assert code == 1 and "prefix is not compared" in text and not (tmp_path / "out_y").exists()
-    aa = sorted((need_trip() / "ziva_reference").glob("neutral_to_AA_export_*"))[-1]
-    code, text = run_command(capsys, tmp_path / "no_such_run", aa, tmp_path / "out_n")
-    assert code == 1 and "run_report.json" in text
+# --- the frozen lips state against Ziva's real exports (lab data and FEBio) -------------------------------------
 
 
-def test_the_target_distance_is_zero_for_the_training_shape_on_a_target_that_is_that_shape(tmp_path, imported, ziva,
-                                                                                         aa, capsys):
-    folder = fake_run(tmp_path, imported, ziva)
-    ours = ziva_compare.read_run(folder)
-    assert ours.training is not None and ours.training.shape == (47, 10240, 3)
-    end = int(np.flatnonzero(np.abs(np.diff(ours.side.jaw, axis=0)).reshape(46, -1).max(axis=1) > 1e-9)[-1]) + 1
-    assert end == 36
-    target = tmp_path / "target.py"  # the lab's file format: python assignments of nested lists, scene units, Y up
-    lines = [f"{name} = {coords.from_mm_zup(shape, MM).tolist()!r}\n"
-             for name, shape in (("x_middleres_OrbicularisOris0", ours.training[0]),
-                                 ("x_middleres_OrbicularisOris1", ours.training[end]))]
-    target.write_text("".join(lines), encoding="utf-8")
-    code, text = run_command(capsys, folder, aa, tmp_path / "out", "--target", str(target))
-    assert code == 0 and "target     training_shape at frame 36: mean 0.000" in text, text
+@pytest.fixture(scope="module")
+def lips(tmp_path_factory):
+    """One root state solved from the frozen lips-ours v2 store, and its paired lips object."""
+    root = local_paths.baselines_v2()
+    if root is None or not (root / "lips-ours" / "pair.json").is_file():
+        pytest.skip("NOT VERIFIED: the frozen v2 lips store; " + local_paths.HOW_TO_SET)
+    folder = root / "lips-ours"
+    pair = json.loads((folder / "pair.json").read_bytes())
+    session = tmp_path_factory.mktemp("lips") / "session"
+    c.ok(c.cli("session", "create", pair["revision"], "--store", folder / "store", "--expect-store-id",
+               pair["store_id"], "--profile", "legacy-v1", "--out", session, "--threads", "1", timeout=3600))
+    out = c.ok(c.cli("session", "advance", session, "--parent", "root", "--segment", folder / "segment.json",
+                     timeout=7200))
+    (tissue,) = [row for row in pair["objects"] if row["role"] == "tissue"]
+    return session / out["results"], tissue
+
+
+def lips_compare(lips, export: Path, out: Path, obj=None, surface=None):
+    state, tissue = lips
+    final = [] if obj else ["--ziva-final", "lips_final"]  # a bone surface has no final layer to pair
+    return c.cli("compare", state, export, "--object", obj or tissue["id"], "--surface", surface or tissue["surface_id"],
+                 "--ziva-physics", "lips_physics", *final, "--ziva-driver", "jaw01", "--out", out)
+
+
+def test_the_lips_state_against_zivas_aa_export_gives_the_prototypes_numbers(lips, aa, tmp_path):
+    c.ok(lips_compare(lips, aa, tmp_path / "out"))
     report = json.loads((tmp_path / "out" / "compare_report.json").read_text(encoding="utf-8"))
-    d = report["indicators"]["distance_to_target"]
-    assert d["training_shape"]["at_frame"]["max_mm"] < 1e-6 and d["training_shape"]["final_over_initial"]["mean_mm"] == 0.0
-    assert d["ours_final"]["at_frame"]["mean_mm"] > 1.0  # control: the final shape of playback is not the target
-    follow = report["indicators"]["lower_lip_follow"]
-    assert follow["measured_at_frame"] == 36 and 0.98 < follow["by_reference_frame"]["0"]["ziva"]["ratio"] < 1.0
+    fixed = json.loads((REPO / "data" / "preview" / "prototype_compare_fine_full_face.json").read_text(encoding="utf-8"))
+    for layer in ("physics", "final"):
+        for key in ("mean_mm", "p95_mm", "max_mm"):
+            assert np.allclose(report["layers"][layer][key], fixed["layers"][layer][key], rtol=0, atol=1e-6), (layer, key)
+    assert abs(max(report["layers"]["physics"]["max_mm"]) - 7.650962) < 1e-6
+    # follow ratios are keyed by attachment id (page 2.7): the lower lip on the jaw is the build's attachment row whose
+    # target is the jaw object (the first rigid track), read from the state's build record
+    session_folder = Path(lips[0]).parent.parent.parent
+    jaw = json.loads(Path(lips[0]).read_bytes())["rigid_tracks"][0]["object_id"]
+    records = [json.loads((session_folder / "build" / row["record"]["path"]).read_bytes())
+               for row in json.loads((session_folder / "build" / "build.json").read_bytes())["attachments"]]
+    (lip_row,) = [row for row in records if row["target_object_id"] == jaw and row["source_surface_id"] == lips[1]["surface_id"]]
+    assert lip_row["id"] in report["indicators"]["follow"] and "lower_lip_on_jaw" not in report["indicators"]["follow"]
+    follow = report["indicators"]["follow"][lip_row["id"]]
+    assert follow["vertices"] == 76 and set(follow["by_reference_frame"]) == {"0", "14"}
+    assert abs(follow["by_reference_frame"]["0"]["ziva"]["moved_mean_mm"] - 11.80) < 0.01  # docs/13 E-15, frame 36
+    assert follow["measured_at_frame"] == 36
+    raw = np.fromfile(aa / "lips_physics.points.f32", dtype="<f4").reshape(47, 10240, 3).astype(np.float64)
+    again = np.stack([coords.to_mm_zup(f, MM) for f in raw])  # the export's own bytes, converted independently
+    back = playback.read_pc2(tmp_path / "out" / ziva_compare.PACKAGE / "playback.pc2")
+    assert back.shape == (47, 10240, 3) and np.linalg.norm(back - again, axis=2).max() < 1e-4
+
+
+def test_a_bone_surface_and_another_motions_export_are_refused_and_write_nothing(lips, aa, tmp_path):
+    track = json.loads(Path(lips[0]).read_bytes())["rigid_tracks"][0]
+    err = sup.refusal(lips_compare(lips, aa, tmp_path / "bone", track["object_id"], track["surface_id"]), "invalid")
+    assert "vertices" in err["message"] and not (tmp_path / "bone").exists()
+    err = sup.refusal(lips_compare(lips, export_folder("neutral_to_EH_export_*"), tmp_path / "eh"), "invalid")
+    assert not (tmp_path / "eh").exists()

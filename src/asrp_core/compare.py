@@ -82,7 +82,7 @@ def displacement(frames, reference_frame: int = 0, direction=None, vertices=None
 
 def seen_from(frames, body_transforms) -> np.ndarray:
     """The result as seen from a rigid body: each frame's points taken back through that frame's transform of the
-    body (4x4, column vectors, mm; one per frame, as in trajectory.json), so the body's own motion drops out.
+    body (4x4, column vectors, mm; one per frame), so the body's own motion drops out.
     Returns (frames, vertices, 3)."""
     f = _frames(frames, "the result")
     if len(body_transforms) != len(f):

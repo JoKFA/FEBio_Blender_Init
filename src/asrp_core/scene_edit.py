@@ -4,7 +4,6 @@ The child is made from the parent's verified closure and published through `revi
 revision. Only the declaration (when a number really changes) and the entity table (labels) differ from the parent.
 """
 
-import json
 import math
 import unicodedata
 from pathlib import Path
@@ -78,54 +77,6 @@ def parse_patch(data: bytes) -> tuple[list[dict], str | None]:
     return ops, note
 
 
-def _validated(ops: list, entities: dict, tree: dict) -> list[tuple]:
-    """One step per op, or the first refusal: ("rename", entity id, label) or ("param", Param object, value)."""
-    plan, seen = [], set()
-    for index, op in enumerate(ops):
-        at = f"patch.ops[{index}]"
-        name = op.get("op") if isinstance(op, dict) else None
-        if not isinstance(name, str) or name not in OP_KEYS:
-            raise _invalid("Unknown operation", at)
-        if set(op) != OP_KEYS[name]:
-            raise _invalid(f"{name} takes exactly the keys {sorted(OP_KEYS[name])}", at)
-        if any(key in op and not isinstance(op[key], str) for key in ("id", "field")):
-            raise _invalid("id and field must be text", at)
-        target = (name, op.get("id"), op.get("field"))
-        if target in seen:
-            raise _invalid("The same target is edited twice", at)
-        seen.add(target)
-
-        if name == "set_mass_damping":
-            solver = tree.get("solver")
-            param = solver.get("damping") if isinstance(solver, dict) else None
-            if not _is_param(param):
-                raise _invalid("The scene has no solver.damping to edit", at)
-            plan.append(("param", param, _number(op["value"], "damping", f"{at}.value")))
-            continue
-        row = entities.get(op["id"]) if isinstance(op["id"], str) else None
-        if row is None:
-            raise _invalid("Unknown entity ID", f"{at}.id")
-        if name == "rename":
-            plan.append(("rename", row["id"], _label(op["display_name"], f"{at}.display_name")))
-            continue
-        field = op["field"]
-        if row["kind"] != "tissue":
-            raise _invalid("set_material needs a soft tissue", f"{at}.id")
-        item = next(t for t in tree["soft_tissues"] if t["name"] == row["legacy_key"])
-        if not scene_view.is_editable("tissue", f"material.{field}", item):
-            names = [path.removeprefix("material.") for path in scene_view.EDITABLE_MATERIAL]
-            raise _invalid(f"Only {names} of a neo-Hookean tissue can be edited", at)
-        param = item["material"].get(field)
-        if not _is_param(param):
-            raise _invalid("The tissue has no such material parameter to edit", at)
-        plan.append(("param", param, _number(op["value"], field, f"{at}.value")))
-    return plan
-
-
-def _is_param(node) -> bool:
-    return isinstance(node, dict) and "value" in node and "source" in node
-
-
 def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None = None) -> dict:
     """Publish the child of `revision` that `patch` describes. Nothing is written unless the whole batch is valid."""
     revision_store.open_store(root, expected_store_id)
@@ -133,33 +84,8 @@ def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None 
     ops, note = parse_patch(patch)
     if manifest.get("format_version") == "asrp-scene/2":
         return _edit_v2(root, revision, manifest, ops, note, expected_store_id)
-    from asrp_core.v1_revision import freeze_v1
-
-    parent = revision_store.read_revision(root, revision, manifest=manifest)
-    tree = strict_json(parent.declaration, "scene.json")
-    entities = {row["id"]: row for row in parent.manifest["entities"]}
-    labels = {row["id"]: row["display_name"] for row in parent.manifest["entities"]}
-
-    changed = False
-    for step in _validated(ops, entities, tree):
-        if step[0] == "rename":
-            labels[step[1]] = step[2]
-            continue
-        _, param, value = step
-        if canonical(param["value"]) == canonical(value):
-            continue  # same value, same type: the Param stays whole
-        param["value"] = value
-        param["source"] = "ours"
-        param.pop("note", None)
-        changed = True
-    declaration = parent.declaration
-    if changed:
-        declaration = (json.dumps(tree, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-    child = freeze_v1(declaration, lambda names: {name: parent.files[name] for name in names}, "scene.json",
-                      display_names=labels)
-    result = revision_store.publish(root, child, action="edit", expected_store_id=expected_store_id,
-                                    parent_revision=revision, note=note)
-    return dict(result, parent_revision=revision)
+    raise RevisionError("unsupported_format", "Only asrp-scene/2 revisions can be edited",
+                        "scene.json#/format_version", "asrp-scene/2", manifest.get("format_version"))
 
 
 def _edit_v2(root, revision, manifest, ops, note, expected_store_id):

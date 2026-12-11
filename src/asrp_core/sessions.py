@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
+
 from asrp_core import (
     build,
     febio,
@@ -18,6 +20,7 @@ from asrp_core import (
     session_checks,
     session_records,
     session_store,
+    session_tree,
     solver_settings,
 )
 from asrp_core import revision_store as store
@@ -158,16 +161,17 @@ def _copy_cache(parent, work):
             raise RevisionError("digest_mismatch", "Private cache copy differs from parent record", at)
 
 
-def _run(folder, console_path, exe, source, root, threads, timeout, first, last, fps, progress):
+def _run(attempt, exe, source, root, threads, timeout, first, last, fps):
+    folder = attempt.folder
     args = febio.command(source.name, "model.log", backend.PLOT, exe)
     args += ["-dump=2", backend.ARCHIVE] if root else ["-dump=2"]
     if not root:
         args[1] = "-r"
     start = time.monotonic()
     # Keep console output outside FEBio's working directory: on entry, a restart sees exactly three files.
-    with console_path.open("wb") as console:
-        proc = febio.launch(args, folder, console, threads)
+    with attempt.console.open("wb") as console, febio.launch(args, folder, console, threads) as proc:
         try:
+            attempt.solver_started(proc.pid)
             last_seen = None
             while proc.poll() is None:
                 if time.monotonic() - start >= timeout:
@@ -176,14 +180,21 @@ def _run(folder, console_path, exe, source, root, threads, timeout, first, last,
                 if reached is not None:
                     frame = min(last, int(reached * fps + 0.0001))
                     if frame > first and frame != last_seen:
-                        progress("solving", frame)
+                        attempt.phase("solving", frame)
                         last_seen = frame
                 time.sleep(run.POLL_SECONDS)
-        finally:
+        except (Exception, KeyboardInterrupt):
             if proc.poll() is None:
-                febio.kill_tree(proc)
-    times = session_records.solve_log(folder / "model.log", proc.returncode, last, fps, backend.ARCHIVE)
-    return dict(febio_args=args[1:], exit_code=proc.returncode, converged_times=times,
+                try:
+                    febio.kill_tree(proc)
+                except (OSError, RuntimeError) as exc:
+                    attempt.solver_stop_failed(exc)
+            raise
+        finally:
+            if proc.poll() is not None:
+                attempt.solver_stopped()
+    times, archive_steps = session_records.solve_log(folder / "model.log", proc.returncode, last, fps, backend.ARCHIVE)
+    return dict(febio_args=args[1:], exit_code=proc.returncode, converged_times=times, archive_steps=archive_steps,
                 wall_seconds=time.monotonic() - start, febio_version=febio.version(folder / "model.log"))
 
 
@@ -280,12 +291,14 @@ def _advance(session, meta, args):
                  build_id=meta["build_id"], scene=sr.scene_of(snapshot.record), input_sha256=sr.digest(effective),
                  settings_sha256=sr.digest(settings), output_plan_sha256=sr.digest(output), policy=sr.POLICY)
     state_id = sr.digest(ident)
+    # work/ is touched only after every pre-flight check above (environment, parent, segment) has passed
+    order = session_store.prune_attempts(session, meta["session_id"])
     if os.path.lexists(session_store.state_folder(session, state_id)):
         # before the parent's cache is looked at: reuse needs none
         return _reuse(session, meta, ident, state_id, snapshot)
     first, last = effective["start_frame"], effective["end_frame"]
     fps = snapshot.record["physical"]["values"]["fps"]
-    attempt = session_store.Attempt(session, last)
+    attempt = session_store.Attempt(session, meta["session_id"], last, order, getattr(args, "report", None))
     folder, progress = attempt.folder, attempt.phase
     try:
         progress("preparing")
@@ -294,8 +307,7 @@ def _advance(session, meta, args):
         source = folder / ("model.feb" if root else "continue.rst")
         backend.write(source, snapshot, effective, locked["values"], output, rigid, controllers, root=root)
         progress("solving")
-        solved = _run(folder, attempt.console, exe, source, root, locked["environment"]["threads_requested"],
-                      args.timeout, first, last, fps, progress)
+        solved = _run(attempt, exe, source, root, locked["environment"]["threads_requested"], args.timeout, first, last, fps)
         progress("checking", last)
         cache = _seal_cache(folder, parent, output, last / fps)
         measured, facts = session_records.observations(folder, output, first, last, fps)
@@ -306,10 +318,9 @@ def _advance(session, meta, args):
         (folder / "segment.json").write_bytes(raw)
         # The solver's own files stay in the live state and are no part of an exported one; their digests are kept
         # here, in an evidence file, so a live state is still verified whole.
-        kept = {"model.feb": "febio/4.0", "model.log": "text", "positions.txt": "text"}
-        if mode == "comparison":
-            kept.update({"velocities.txt": "text", "stresses.txt": "text"})
+        kept = session_records.solver_files(output)
         solved.update(attempt_id=attempt.id, settings=settings, records=facts, ignored_channels=ignored,
+                      numpy_version=np.__version__,
                       solver_files=[sr.file_ref(folder, name, fmt) for name, fmt in sorted(kept.items())])
         for name, doc in (("input", effective), ("samples", samples), ("checks", report), ("output_plan", output),
                           ("attempt", solved), ("state", dict(format=sr.STATE_FORMAT, identity=ident, cache=cache))):
@@ -320,11 +331,11 @@ def _advance(session, meta, args):
         attempt.publish(session, state_id)
         session_store.set_current(session, meta["session_id"], state_id)
         attempt.finish()
-    except KeyboardInterrupt:
-        progress("cancelled")
+    except KeyboardInterrupt as exc:
+        attempt.fail("cancelled", exc)
         raise
-    except Exception:
-        progress("failed")
+    except Exception as exc:
+        attempt.fail("failed", exc)
         raise
     return dict(state_id=state_id, session_id=meta["session_id"], parent_state_id=ident["parent_state_id"],
                 results=f"states/{state_id}/results.json", results_sha256=sha, reused=False,
@@ -356,6 +367,8 @@ def clear_archive(args):
                 or identity["build_id"] != meta["build_id"]):
             raise RevisionError("digest_mismatch", "State identity differs from the session or its published name",
                                 "state.json#/identity")
+        if os.path.lexists(session / "work"):  # a removed work/ holds no attempt to prune; clear_cache remakes it
+            session_store.prune_attempts(session, meta["session_id"])
         removed = session_store.clear_cache(session, folder)
     return dict(removed=removed, session_id=meta["session_id"], state_id=args.state)
 
@@ -399,3 +412,6 @@ def add_commands(sub):
     clear.add_argument("session", type=Path)
     clear.add_argument("--state", required=True)
     clear.set_defaults(operation=clear_archive, func=command)
+    listing = ops.add_parser("list-states", allow_abbrev=False)
+    listing.add_argument("session", type=Path)
+    listing.set_defaults(operation=session_tree.list_states, func=command)

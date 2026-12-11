@@ -12,9 +12,9 @@
 
 | 文档 | 涵盖内容 | 关联决策与任务 |
 |---|---|---|
-| **本页** | 四类核心数据、模块职责、CLI 全景（现行 + 新增）、与实验室代码的分界 | [ADR-46](../decisions/ADR-46.md)–[ADR-54](../decisions/ADR-54.md)、[ADR-61](../decisions/ADR-61.md) |
+| **本页** | 四类核心数据、模块职责、CLI 命令与交付边界、与实验室代码的分界 | [ADR-46](../decisions/ADR-46.md)–[ADR-54](../decisions/ADR-54.md)、[ADR-61](../decisions/ADR-61.md) |
 | [scene-and-data.md](scene-and-data.md) | 场景与运动数据、导入来源、版本库与引用 | [ADR-46](../decisions/ADR-46.md) · [T-44](../tasks/T-44.md)、[T-45](../tasks/T-45.md) |
-| [store-and-results-interface.md](store-and-results-interface.md) | 版本库、视图、编辑、结果、回放、作业与 `.blend` 引用的现行接口与示例 | [ADR-55](../decisions/ADR-55.md)–[ADR-60](../decisions/ADR-60.md) |
+| [store-and-results-interface.md](store-and-results-interface.md) | 版本库、视图、编辑、结果、回放与 `.blend` 引用的现行接口与示例 | [ADR-55](../decisions/ADR-55.md)–[ADR-60](../decisions/ADR-60.md) |
 | [build-and-attachments.md](build-and-attachments.md) | 五层设置归属、`legacy-v1`/`demo-v1`、计算网格、粘连三层表达与 FEBio 三路实现、骨头通道预分配与旧入口切换 | [ADR-47](../decisions/ADR-47.md)、[ADR-48](../decisions/ADR-48.md)、[ADR-51](../decisions/ADR-51.md) · [T-46](../tasks/T-46.md)、[T-49](../tasks/T-49.md)–[T-51](../tasks/T-51.md) |
 | [sessions-and-results.md](sessions-and-results.md) | 最小会话与段提交、检查与提交分工、结果层（`physics`/`final`）、`asrp_query` 训练查询、段界插值 | [ADR-49](../decisions/ADR-49.md)、[ADR-50](../decisions/ADR-50.md)、[ADR-52](../decisions/ADR-52.md)–[ADR-54](../decisions/ADR-54.md) · [T-47](../tasks/T-47.md)、[T-48](../tasks/T-48.md)、[T-50](../tasks/T-50.md)、[T-52](../tasks/T-52.md) |
 
@@ -58,7 +58,7 @@
 
 | 模块 | 对外入口 / 交付形式 | 独自负责 | 落地任务 |
 |---|---|---|---|
-| `importers` | 场景版本、场景视图、导入台账 | 解析 Ziva 属性、Maya 坐标、旧资产、稀疏默认值与缺项；台账双向追查原值与处理方式（迁移期保留 `asset/` 兼容入口） | [T-45](../tasks/T-45.md) |
+| `importers` | 场景版本、场景视图、导入台账 | 解析 Ziva 属性、Maya 坐标、稀疏默认值与缺项；台账双向追查原值与处理方式 | [T-45](../tasks/T-45.md) |
 | `scene` | 场景读取、查看与编辑 | 场景身份与版本库、稳定 ASCII ID 与 Unicode 显示名分离、统一场景校验、大文件摘要共享与编辑历史 | [T-44](../tasks/T-44.md)、[T-45](../tasks/T-45.md) |
 | `build` | 不可变建造记录 | 加载场景里的网格或生成并封存规则格子、建显示绑定与粘连逐点对应、预分配驱动通道、产出输出点映射（复用 `tetmesh`/`embed`） | [T-46](../tasks/T-46.md) |
 | `motion` | 完整段驱动 | 识别起步、追加、保持和复位，处理单位和插值，分别解析物理驱动与嘴唇、左眼、右眼、额肌四组 landmark 显示通道，校验未知非零通道 | [T-47](../tasks/T-47.md) |
@@ -69,42 +69,25 @@
 | `asrp_query` | 独立安装包，Python 3.9 `asrp_query.open_query(static_path)` | 静态模型的进程内查询，按姿态返回四组 landmark 网格与下颌原序坐标 | [T-52](../tasks/T-52.md) |
 | CLI 与插件 | CLI 暴露全部动作并承接地基验收；插件只调 CLI、读场景视图与结果清单 | 地基保留 Blender 结果薄加载供目检，回放核对参考面、原始行号、静止坐标与连接。新面板代码延至地基与性能优化后，纸面设计并行 | [T-55](../tasks/T-55.md)、[ADR-61](../decisions/ADR-61.md) |
 
-**与当前原型代码的过渡差异**（实现切点）：
-- 现行 `generate.py` 的 `build()` 把单组织模型、单段运动、FEBio 编号与 XML 绑死，且按本段有无驱动决定骨头固定或可动；[T-46](../tasks/T-46.md) 的候选入口从 v2 封存建造读取静态模型，并按声明预分配可驱动骨通道。[T-47](../tasks/T-47.md) 将用建造记录接入会话。
-- 现行 `asrp-scene/1` 用 `name` 当引用键且静默放过未知字段；新 `asrp-scene/2` 按稳定 ID 引用并由场景校验拒收未知可执行字段。
-- 现行 `trajectory.py` 自动补第 0–14 帧沉降且只读嘴唇 900 个平移数与下颌（忽略眼周/额肌 2,700 个数，实验室 84 份运动中有 12 份只动眼或额头）；`motion` 模块按声明通道完整解析。
-- 现行 `final_shape.py` 顶层导入 `scene` 绑死 Python 3.13 且仅出嘴唇；[T-52](../tasks/T-52.md) 抽离为独立 3.9 包 `asrp_query`。
-
----
-
 ## 3. 命令行入口全景
 
-涉及存储库、会话或父状态的命令必须显式传入身份，不依赖宿主当前选中项。
+涉及场景库、会话、父状态和表面的命令显式接收身份。
 
-### 现行已跑通命令（迁移期间保持兼容）
-
-| 命令 | 用途 | 迁移去向 |
-|---|---|---|
-| `asrp doctor` | 查 FEBio、Blender、Python 与路径 | 长期保留 |
-| `asrp check <scene> [trajectory]` | 校验 `asrp-scene/1` 与运动 | 仅用于迁移期，由 [T-55](../tasks/T-55.md) 随 `asrp-scene/1` 读取器移除 |
-| `asrp import-asset <export_dir> <out>` | 导入原型嘴唇资产（默认 `--tissue-settings lab`、`--attachments ours`、`--tetmesh 导出目录/../tetmesh/lips.json`） | 仅迁移期用；T-45 转 `asrp-scene/2`，T-55 退役旧入口 |
-| `asrp convert-motion` / `list-motions` / `set-motion-title` | 原型受限单段转换与运动列表管理 | T-55 将 `convert-motion` 改读新场景；非中性与全通道转换见 [T-10](../tasks/T-10.md) |
-| `asrp run <scene> <trajectory>` / `asrp run --feb <file.feb>` | 整段运行与直调底层执行器 | [T-55](../tasks/T-55.md) 切到“新建会话→提交一段→导出”；`--feb` 长期保留 |
-| `asrp compare <run_dir> <ziva_dir> --out <dir>` | 与 Ziva 逐帧对比、热力图与回放包 | 长期保留，T-55 改读新结果清单，按对象和表面比较 |
-
-### 地基新增命令（按任务卡落地）
-
-| 任务卡 | 新增命令 |
+| 命令 | 用途 |
 |---|---|
-| [T-44](../tasks/T-44.md) | `asrp scene import-v1 <文件夹或 scene.json> --store <dir>` · `asrp scene inspect <rev> --store <dir>` · `asrp scene edit <rev> --store <dir> --patch <file>` · `asrp run <rev> <trajectory.json> --store <dir>` · `asrp results inspect <results.json 或旧运行文件夹>` · `asrp results export-playback <results.json 或旧运行文件夹> --object <id> --surface <id> --layer <name> --out <dir>` · `asrp jobs list --store <dir> …`（前三条和最后一条的由来见卡片“设计补充”） |
-| [T-45](../tasks/T-45.md) | `asrp import-bundle <bundle> --store <dir>` · `asrp scene migrate-v1 <folder> --store <dir>` · `asrp scene inspect <rev> --store <dir> [--edge <id> --bundle <source>]` · v2 的 `scene edit` 支持改名 |
-| [T-46](../tasks/T-46.md) | `asrp build <rev> --store <dir> --profile <profile> --out <dir>` · `asrp run` 可选 `--keep-xplt` · 临时对比选项 `asrp run <build> <motion> --candidate-build --store <dir>`（首参是建造目录，T-47 起要带建造所用的场景库，T-55 切换时移除） |
-| [T-47](../tasks/T-47.md) | `asrp session create <rev> --store <dir> --profile <profile> --out <dir>` · `asrp session advance <session> --parent <state> --segment <file>` · 续算档清理命令 |
-| [T-49](../tasks/T-49.md)–[T-51](../tasks/T-51.md) | `asrp results read <results.json> --object <id> --surface <id> --layer <name> --frame <n> --out <file.npy>` · `asrp build inspect <build-record> --edge <id>` |
-| [T-52](../tasks/T-52.md) | `asrp query export <rev> --store <dir> --out <dir>`（产出 `query.json` 静态数据，训练热循环直接进程内调 `asrp_query`） |
+| `asrp doctor` | 检查 FEBio、Blender、Python 与路径 |
+| `asrp import-bundle`、`asrp scene inspect`、`asrp scene edit` | 发布、核验和编辑场景版本 |
+| `asrp build` | 按选定配置封存建造 |
+| `asrp convert-motion`、`asrp list-motions`、`asrp set-motion-title` | 转换和管理研究员的运动段 |
+| `asrp run REVISION SEGMENT --store STORE --profile PROFILE` | 新建会话、提交根段、导出状态包 |
+| `asrp run --feb FILE` | 直调底层执行器 |
+| `asrp session create`、`advance`、`list-states`、`clear-archive` | 构造状态树、分叉、续算及清缓存 |
+| `asrp results inspect`、`export-state`、`export-playback` | 核验清单、搬移结果、导出单段或沿父链的回放 |
+| `asrp compare` | 按指定对象、表面和帧与 Ziva 参照配对 |
 
-> **v1 路径退场（[ADR-61](../decisions/ADR-61.md)）**：[T-44](../tasks/T-44.md) 的 v1 场景与旧运行文件夹读取只用于迁移。
-> [T-55](../tasks/T-55.md) 先验证仍用的工具读新格式，再切换普通 `asrp run` 并移除 v1 读取路径及对应测试。
+命令、格式与拒绝见 [场景版本库与结果接口](store-and-results-interface.md)。
+`asrp results read` 和 `asrp build inspect` 由 [T-49](../tasks/T-49.md)–[T-51](../tasks/T-51.md) 交付；
+`asrp query export` 由 [T-52](../tasks/T-52.md) 交付。
 
 ---
 

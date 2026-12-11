@@ -15,19 +15,13 @@ import stat
 import sys
 import time
 import unicodedata
-from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
-
-if TYPE_CHECKING:
-    from asrp_core.v1_revision import V1Revision
 
 SCENE_NAME = "scene.json"
 STORE_FORMAT = "asrp-store/1"
-V1_REVISION_FORMAT = "asrp-v1-revision/1"
 STORE_NAME = "store.json"
 LABEL_MAX = 120
 LABEL_FORBIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp"})
@@ -119,7 +113,8 @@ def same_path(left: Path, right: Path) -> bool:
 
 
 def _inside(root: Path, path: Path) -> Path:
-    if not _path_for_comparison(path).is_relative_to(_path_for_comparison(root)):
+    # a relative --store is taken from the working folder, like every other path the user gives
+    if not _path_for_comparison(path).is_relative_to(_path_for_comparison(root.resolve())):
         raise RevisionError("invalid", "File resolves outside the scene root", path)
     return path
 
@@ -228,8 +223,8 @@ def _read_canonical(data: bytes, at) -> dict:
 def open_store(root: Path, expected: str | None = None) -> str:
     """Read the identity of an existing store without making changes."""
     at = root / STORE_NAME
-    value = _read_canonical(_read(root, STORE_NAME), at)
-    if set(value) != {"format", "store_id"} or value["format"] != STORE_FORMAT or not is_uuid4(value["store_id"]):
+    value = strict_json(_read(root, STORE_NAME), at)
+    if not isinstance(value, dict) or set(value) != {"format", "store_id"} or value["format"] != STORE_FORMAT or not is_uuid4(value["store_id"]):
         raise RevisionError("invalid", "Invalid scene store identity", at)
     identity = value["store_id"]
     if expected is not None and identity != expected:
@@ -259,16 +254,10 @@ def _sync(stream) -> None:
     os.fsync(stream.fileno())
 
 
-def write_new(path: Path, data: bytes, *, halfway: Callable[[], None] | None = None) -> None:
+def write_new(path: Path, data: bytes) -> None:
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600),
                    "wb") as stream:
-        offset = 0
-        if halfway is not None and len(data) > 1:
-            offset = len(data) // 2
-            stream.write(data[:offset])
-            _sync(stream)
-            halfway()
-        stream.write(data[offset:])
+        stream.write(data)
         _sync(stream)
     verify_bytes(path.read_bytes(), data, path)
 
@@ -401,56 +390,7 @@ def read_manifest(root: Path, revision: str) -> dict:
     return _read_canonical(_manifest_bytes(root, revision), root / "scenes" / revision / SCENE_NAME)
 
 
-def read_revision(root: Path, revision: str, *, manifest: dict | None = None) -> V1Revision:
-    """Verify an existing manifest against its declaration, entities and complete blob closure."""
-    from asrp_core.v1_revision import FORMAT, SCENE_FORMAT, read_frozen_v1
-
-    at = root / "scenes" / revision / SCENE_NAME
-    if manifest is None:
-        manifest = read_manifest(root, revision)
-    if manifest.get("format_version") == "asrp-scene/2":
-        raise RevisionError("unsupported_format", "This command requires a v1 revision",
-                            "scene.json#/format_version", SCENE_FORMAT, "asrp-scene/2")
-    if (set(manifest) != {"format", "scene", "files", "entities"} or manifest["format"] != FORMAT
-            or not isinstance(manifest["files"], list) or not isinstance(manifest["entities"], list)):
-        raise RevisionError("invalid", "Invalid v1 revision manifest", at)
-    return read_frozen_v1(manifest, lambda descriptor: _read_blob(root, descriptor), at)
-
-
-class TestBarrier:
-    """One-shot coordination with a test parent through an inherited pipe."""
-
-    def __init__(self):
-        self.stage = os.environ.get("ASRP_TEST_BARRIER")
-        self.pipe = os.environ.get("ASRP_TEST_BARRIER_PIPE")
-
-    def callback(self, stage: str, path: Path, *, sha256=None, revision=None, event_id=None):
-        if not self.pipe or self.stage != stage:
-            return None
-
-        def stop():
-            self.stage = None
-            fd = int(self.pipe)
-            if os.name == "nt":
-                import msvcrt
-
-                fd = msvcrt.open_osfhandle(fd, os.O_WRONLY | os.O_BINARY)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(canonical(dict(stage=stage, pid=os.getpid(), path=str(path), sha256=sha256,
-                                            revision=revision, event_id=event_id)) + b"\n")
-                stream.flush()
-            if not sys.stdin.buffer.read(1):
-                os._exit(1)
-
-        return stop
-
-    def reach(self, stage: str, path: Path, **details) -> None:
-        stop = self.callback(stage, path, **details)
-        if stop is not None:
-            stop()
-
-
-def publish(root: Path, frozen: V1Revision, *, action: str, expected_store_id: str | None = None,
+def publish(root: Path, frozen, *, action: str, expected_store_id: str | None = None,
             parent_revision: str | None = None, note: str | None = None, source_hint: str | None = None) -> dict:
     """Install a frozen closure, then its manifest, then one event for this invocation."""
     if action == "edit" or expected_store_id is not None:
@@ -466,7 +406,6 @@ def _publish(root, frozen, action, parent_revision, note, source_hint, store_id)
     manifest = canonical(frozen.manifest)
     revision = sha256(manifest)
     blobs = dict(frozen.blobs())
-    barrier = TestBarrier()
     for name in ("blobs", "scenes", "history"):
         _mkdir(root, name)
     target = _store_path(root, f"scenes/{revision}")
@@ -475,7 +414,7 @@ def _publish(root, frozen, action, parent_revision, note, source_hint, store_id)
     event = dict(event_id=event_id, action=action, parent_revision=parent_revision, revision=revision,
                  time_utc=datetime.now(UTC).isoformat().replace("+00:00", "Z"), actor=None, note=note,
                  source_hint=source_hint,
-                 source_json_sha256=frozen.manifest["scene"]["sha256"] if action == "import_v1" else None,
+                 source_json_sha256=None,
                  warnings=frozen.warnings)
     with _staging(root) as stage:
         event_file = stage / "event.json"
@@ -490,21 +429,17 @@ def _publish(root, frozen, action, parent_revision, note, source_hint, store_id)
                 verify_bytes(_read(root, name), data, destination)
                 continue
             candidate = stage / digest
-            write_new(candidate, data, halfway=barrier.callback("blob_partial", candidate, sha256=digest))
+            write_new(candidate, data)
             candidate.rename(destination)
-            barrier.reach("blob_installed", destination, sha256=digest)
 
         candidate = stage / "revision"
         candidate.mkdir()
         staged_manifest = candidate / SCENE_NAME
-        write_new(staged_manifest, manifest,
-               halfway=barrier.callback("manifest_partial", staged_manifest, revision=revision))
+        write_new(staged_manifest, manifest)
         if os.path.lexists(target):
             verify_bytes(_manifest_bytes(root, revision), manifest, target / SCENE_NAME)
         else:
             _install_scene(candidate, target)
-        barrier.reach("revision_installed", target, revision=revision)
 
         event_file.rename(destination_event)
-        barrier.reach("event_installed", destination_event, revision=revision, event_id=event_id)
     return dict(store_id=store_id, revision=revision, event_id=event_id, warnings=frozen.warnings)

@@ -4,6 +4,13 @@ Refusal fields (code, at, and `actual` where the draft says so) come from the in
 examples (summarised in docs/architecture/store-and-results-interface.md), not from the product. A faulty capture is made from the
 draft's fixture by `Bundle.edit`, which refreshes the seal so that the fault, not the seal, is what gets refused. A
 faulty v2 manifest is published by hand under its own R (the draft: "give the modified bytes their own R").
+
+T-55 (ADR-63): the v1 scene is gone, so the cases whose subject was the v1 migration or a v1 file are deleted, not kept
+alive: a v1 dependency named with a tilde and a digit, a v1 binding file that migrates or is refused (valid, wrong
+owner, wrong sum, missing matrix), `run` refusing a v2 revision (a plain run takes one now), and an edge query on a v1
+revision. The store and path rules they sat next to keep their cases on v2 input: the second writer (import-bundle and
+`scene edit` only) and a store inside its source (import-bundle only), and a v1 reference leaving the scene root is
+now a bundle mesh file that exists but leaves its folder.
 """
 
 import json
@@ -141,29 +148,6 @@ def test_reading_a_revision_checks_integrity_only_and_the_value_check_waits_for_
     assert (err["code"], err["at"]) == ("invalid", f"scene.json#/materials/0/fields/{field}/value"), err
 
 
-def tilde_s1(dst: Path) -> Path:
-    c.copy_s1(dst)
-    shutil.move(dst / "jaw.obj", dst / "lips_v1~2.obj")
-    c.replace_once(dst / "scene.json", b'"jaw.obj"', b'"lips_v1~2.obj"', count=2)
-    return dst
-
-
-def test_a_v1_dependency_named_with_a_tilde_and_a_digit_is_accepted(tmp_path):
-    src, store = tilde_s1(tmp_path / "src"), tmp_path / "store"
-    c.imported(c.import_v1(src, store))
-    out = c.imported(c.cli("scene", "migrate-v1", src, "--store", store))
-    assert (store / "blobs" / c.sha((src / "lips_v1~2.obj").read_bytes())).read_bytes() == (src / "lips_v1~2.obj").read_bytes()
-    assert t.view(store, out["revision"])["counts"]["bone"] == 2
-
-
-def test_a_v1_reference_that_leaves_the_scene_root_is_refused(tmp_path):
-    src = c.copy_s1(tmp_path / "sub" / "src")
-    shutil.copy(src / "jaw.obj", tmp_path / "sub" / "jaw.obj")  # the file exists, only the path is the fault
-    c.replace_once(src / "scene.json", b'"path": "skull.obj"', b'"path": "../jaw.obj"')
-    err = c.error(c.cli("scene", "migrate-v1", src, "--store", tmp_path / "store"))
-    assert err["code"] == "invalid" and "jaw.obj" in json.dumps(err), err
-
-
 def test_a_second_writer_gets_store_busy_while_the_first_holds_the_lock(tmp_path):
     bundle = t.Bundle.minimal(tmp_path / "b")
     store = tmp_path / "store"
@@ -171,8 +155,7 @@ def test_a_second_writer_gets_store_busy_while_the_first_holds_the_lock(tmp_path
     patch = tmp_path / "rename.json"
     first = t.view(store, revision)["objects"][0]["id"]
     patch.write_text(json.dumps({"format": "asrp-scene-patch/1", "ops": [{"op": "rename", "id": first, "display_name": "X"}]}), encoding="utf-8")
-    writers = [("import-bundle", bundle.root, "--store", store), ("scene", "import-v1", c.S1, "--store", store),
-               ("scene", "migrate-v1", c.S1, "--store", store), ("scene", "edit", revision, "--store", store, "--patch", patch)]
+    writers = [("import-bundle", bundle.root, "--store", store), ("scene", "edit", revision, "--store", store, "--patch", patch)]
     with t.held_writer(tmp_path, "import-bundle", bundle.root, "--store", store):
         for args in writers:
             err = c.error(c.cli(*args))
@@ -205,39 +188,6 @@ def test_one_changed_byte_in_a_referenced_blob_is_a_digest_mismatch_at_inspect(c
     blob.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))  # same length: only a hash can see it
     err = c.error(c.cli_in_process("scene", "inspect", revision, "--store", store))
     assert err["code"] == "digest_mismatch" and digest in err["at"].replace("\\", "/"), err
-
-
-def binding_s1(dst: Path, case: str) -> Path:
-    """S1 with a landmark skin binding over its sole tissue; `case` breaks one thing (review findings 1 and 3)."""
-    c.copy_s1(dst)
-    doc = t.load(dst / "scene.json")
-    doc["soft_tissues"][0]["source_obj"]["file"] = "mesh_lips.obj"
-    rows = sum(line.startswith("v ") for line in (dst / "tissue.obj").read_text(encoding="utf-8").splitlines())
-    eye = [int(i == j) for i in range(4) for j in range(4)]
-    data = dict(format="asrp-skin/1", mesh="jaw" if case == "wrong_owner" else "lips", units="mm",
-                axes=doc["units"]["axes_from_source"], convention="column vectors, row by row", names=["tip"],
-                rest_world=[eye], bind_pre=[eye], geom=eye, weights=[[[0, 1.0]] for _ in range(rows)])
-    if case == "wrong_sum":
-        data["weights"][0][0][1] = 0.25
-    if case == "missing_matrix":
-        del data["bind_pre"]
-    t.save(dst / "binding.json", data)
-    doc["landmarks"] = dict(names=["tip"], rest_positions_mm=[[0, 0, 0]],
-                            weights=dict(path="binding.json", sha256=c.sha((dst / "binding.json").read_bytes())))
-    t.save(dst / "scene.json", doc)
-    return dst
-
-
-def test_a_valid_binding_migrates_and_one_of_another_tissue_is_refused(tmp_path):  # F1
-    c.imported(c.cli("scene", "migrate-v1", binding_s1(tmp_path / "ok", "valid"), "--store", tmp_path / "s1"))
-    err = c.error(c.cli("scene", "migrate-v1", binding_s1(tmp_path / "bad", "wrong_owner"), "--store", tmp_path / "s2"))
-    assert (err["code"], err["at"]) == ("invalid", "binding.json#/mesh")
-
-
-@pytest.mark.parametrize("case", ["wrong_sum", "missing_matrix"])
-def test_an_unusable_skin_binding_is_refused_at_a_binding_field(tmp_path, case):  # F3
-    err = c.error(c.cli("scene", "migrate-v1", binding_s1(tmp_path / case, case), "--store", tmp_path / "s"))
-    assert err["code"] == "invalid" and err["at"].startswith("binding.json#/"), err
 
 
 def two_edges(tmp_path):
@@ -289,31 +239,20 @@ def test_a_blocking_value_without_its_handling_reason_is_refused(tmp_path, case)
     assert err["code"] == "invalid" and err["at"].startswith("scene.json#/") and "handling" in err["at"], err
 
 
-def refused_unchanged(store, *args, code, at):
-    before = c.snapshot(store)
-    err = c.error(c.cli(*args))
-    assert (err["code"], err["at"]) == (code, at), err
-    assert c.snapshot(store) == before, "no new revision, no history event"
-
-
-def test_run_refuses_a_v2_revision(tmp_path):
-    store, revision = v2_store(tmp_path)
-    refused_unchanged(store, "run", revision, c.S1 / "trajectory.json", "--store", store, "--runs-dir", tmp_path / "runs",
-                      code="unsupported_format", at="scene.json#/format_version")
-
-
-def test_an_edge_query_on_a_v1_revision_is_refused(tmp_path):
-    store = tmp_path / "store"
-    revision = c.imported(c.import_v1(c.S1, store))["revision"]
-    bundle = t.Bundle.minimal(tmp_path / "b")
-    refused_unchanged(store, "scene", "inspect", revision, "--store", store, "--edge", "any", "--bundle", bundle.root,
-                      code="unsupported_format", at="scene.json#/format")
-
-
 def test_a_store_inside_its_source_is_refused_by_both_importers(tmp_path):
-    bundle, src = t.Bundle.minimal(tmp_path / "b"), c.copy_s1(tmp_path / "s1")
-    for args, store in [(("import-bundle", bundle.root), bundle.root / "store"),
-                        (("scene", "migrate-v1", src), src / "store")]:
-        err = c.error(c.cli(*args, "--store", store))
-        assert (err["code"], err["at"]) == ("invalid", "--store"), err
-        assert not (store / "scenes").exists(), "nothing is published"
+    bundle = t.Bundle.minimal(tmp_path / "b")
+    store = bundle.root / "store"
+    err = c.error(c.cli("import-bundle", bundle.root, "--store", store))
+    assert (err["code"], err["at"]) == ("invalid", "--store"), err
+    assert not (store / "scenes").exists(), "nothing is published"
+
+
+def test_a_mesh_file_that_exists_but_leaves_its_folder_is_refused_by_its_path(tmp_path):
+    """The old v1 case: the file is there, only the path is the fault (the capture-fault table's file is missing)."""
+    bad = t.Bundle.minimal(tmp_path / "b")
+    shutil.copy(bad.root / "ziva_meshes" / "zGeoSkin.obj", bad.root / "zGeoSkin.obj")
+    bad.edit("ziva_meshes.json", put("geos", "zGeoSkin", "file", "../zGeoSkin.obj"))
+    store = tmp_path / "store"
+    err = c.error(c.cli_in_process("import-bundle", bad.root, "--store", store))
+    assert (err["code"], err["at"]) == ("invalid", "ziva_meshes.json#/geos/zGeoSkin/file"), err
+    assert not (store / "scenes").exists() or not os.listdir(store / "scenes"), "nothing is published"

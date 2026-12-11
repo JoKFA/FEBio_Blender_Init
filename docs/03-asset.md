@@ -105,6 +105,8 @@
 
 ### 3.1 过渡表：哪个运动文件是哪两个姿态之间的过渡
 
+实验室自己的表是控制器仓库的 `automation/deformation_path_db.json`：`{"deformation_paths": {过渡名: 路径字符串}, "state_map": {昵称: 姿态名}}`，值都是字符串（读写见实验室源码 `automation/run_pipeline_update.py` 的 `load_deformation_db`、`save_deformation_db`，钢琴界面的 `load_database`）。`convert-motion --transitions` 读的就是这个形状（[ADR-66](decisions/ADR-66.md)）。下面的 `exists`、`files` 是我们的探针取回时加的。
+
 以下数字是 **2026-12-01 从 Ziva 机器取回的那份表（`probes/inventory.json` 的 `transitions` 一节）数出来的**，文件在仓库外。除第 2 点最后一句外没有测试固定，要核对就照每条写的数法重数一遍。
 
 1. **表里有什么**：

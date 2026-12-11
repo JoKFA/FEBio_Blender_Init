@@ -3,7 +3,7 @@ schema_version = "1.0.0"
 id = "asrp_blender"
 version = "0.0.1"
 name = "ASRP"
-tagline = "Drive FEBio soft-tissue simulations from Blender"
+tagline = "View ASRP soft-tissue results in Blender"
 maintainer = "JoKFA <felixwang1222@gmail.com>"
 type = "add-on"
 
@@ -14,4 +14,4 @@ blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
-files = "Read and write simulation files in the project folder"
+files = "Read results and write a preview cache in a temporary folder"

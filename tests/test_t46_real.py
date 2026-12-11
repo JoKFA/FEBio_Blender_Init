@@ -4,11 +4,11 @@ Without the sealed baselines, FEBio or Blender a test prints `NOT VERIFIED: <wha
 may not skip these. Nothing here copies lab data into the repo: everything is read from where it lives.
 
 What is judged, and against what (no number comes from the new code):
-- M-1 (lips-ours, lips-ziva-soft) and M-1b (lips-material-only): each sealed `inputs/` scene -> `scene migrate-v1` ->
-  `build` -> `run --candidate-build --threads 1` with the sealed `trajectory.json` -> `results inspect` -> both layers of
+- M-1 (lips-ours, lips-ziva-soft) and M-1b (lips-material-only): frozen v2 scene and root segment -> `session create` ->
+  `session advance` at one thread -> `results inspect` -> both layers of
   the lips from the manifest -> max |difference| to the sealed `physics/display.npy` and `final/display.npy`, at most 1e-9 mm,
   the worst layer/frame/row/component printed; the PC2 of each exported layer bit-equal to THIS run's float64 layer cast to float32
-  (tools/baseline.py `judge_cache`); the inputs judge of RULINGS weight item 1 (motion bytes; normalised model.feb).
+  (tools/baseline.py `judge_cache`). The candidate tests retain the legacy input-byte and model judges.
 - M-1b is the card's route: the ziva-soft revision with E edited to the sealed material-only scene's own E.
 - Acceptance 4: for ours and ziva-soft, at 1 thread and at the default thread count: the ordinary `asrp run` of the sealed v1 scene
   (the fixed skull) against the candidate (prescribed zero) and the candidate against a repeat of itself, both layers, 1e-9 mm.
@@ -19,8 +19,8 @@ What is judged, and against what (no number comes from the new code):
 
 import json
 import os
+import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import baseline as sealed_tool
@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 import t46_official as official
 import t46_scene as t
+from test_t47_baseline_root import frozen_case
 
 from asrp_core import doctor
 
@@ -68,21 +69,19 @@ def cli(*args, **kw):
     return c.cli(*args, timeout=3600, **kw)
 
 
-def folder_of(proc) -> Path:
-    return t.run_folder(proc)
 
 
 # --- one candidate pipeline per sealed case ----------------------------------------------------------------------------
 
 
 class Pipeline:
-    def __init__(self, tmp: Path, case: str, edit_E_from: str | None = None):
+    def __init__(self, tmp: Path, case: str):
         self.tmp, self.case = tmp, case
         self.root = baseline_root(case)
         self.inputs = self.root / "inputs"
         self.motion = self.inputs / "trajectory.json"
-        self.store = tmp / "store"
-        self.revision = c.imported(cli("scene", "migrate-v1", self.inputs, "--store", self.store))["revision"]
+        self.store, self.segment, pair = frozen_case(case, self.root)
+        self.revision, self.store_id = pair["revision"], pair["store_id"]
         self.tissue = t.tissue_id(self.revision, self.store)
 
     def edit_E(self, value: float) -> str:
@@ -97,27 +96,24 @@ class Pipeline:
         self.build_dir = self.tmp / name
         return self.built
 
-    def candidate(self, name: str, threads: int | None = 1):
-        more = ["--threads", str(threads)] if threads else []
-        started = time.perf_counter()
-        proc = cli("run", self.build_dir, self.motion, "--candidate-build", "--store", self.store, "--runs-dir",
-                   self.tmp / "runs", "--name", name, *more)
-        print(f"[{self.case}] candidate {name} threads={threads}: exit {proc.returncode}, "
-              f"{time.perf_counter() - started:.0f} s; last line: {proc.stdout.splitlines()[-1] if proc.stdout else proc.stderr[-200:]}")
-        assert proc.returncode == 0, proc.stdout[-1500:] + proc.stderr[-1500:]
-        return folder_of(proc), proc
 
-    def fixed(self, name: str, threads: int | None):
-        more = ["--threads", str(threads)] if threads else []
-        proc = cli("run", self.inputs / "scene.json", self.motion, "--runs-dir", self.tmp / "runs", "--name", name, *more)
-        assert "run COMPLETE" in proc.stdout, proc.stdout[-1500:] + proc.stderr[-1500:]  # exit 1 is the known check (d) of ours
-        return folder_of(proc), proc
+    def session_root(self) -> Path:
+        session = self.tmp / "s"
+        self.built = c.ok(cli("session", "create", self.revision, "--store", self.store, "--expect-store-id",
+                              self.store_id, "--profile", "legacy-v1", "--out", session, "--threads", "1"))
+        self.build_dir = session / "build"
+        out = c.ok(cli("session", "advance", session, "--parent", "root", "--segment", self.segment))
+        return (session / out["results"]).parent
+
 
     def layers(self, run: Path) -> dict[str, np.ndarray]:
         manifest = c.ok(cli("results", "inspect", run))
         out = {}
+        scene = json.loads((self.store / "scenes" / self.revision / "scene.json").read_bytes())
+        surface = next(obj["surface_id"] for obj in scene["objects"] if obj["id"] == self.tissue)
         for layer in ("physics", "final"):
-            found = [s for s in manifest["streams"] if s["layer"] == layer and s["available"] and s["object_id"] == self.tissue]
+            found = [s for s in manifest["streams"] if (s["object_id"], s["surface_id"], s["layer"]) ==
+                     (self.tissue, surface, layer) and s["available"]]
             assert len(found) == 1, (layer, [s["object_id"] for s in found])
             out[layer] = sealed_tool.read_display(run / found[0]["array"]["path"])
             out[layer + ":stream"] = found[0]
@@ -136,19 +132,6 @@ def compare_sealed(root: Path, layers: dict, label: str):
     return maxima
 
 
-def inputs_judge(root: Path, run: Path, manifest: dict, label: str):
-    """RULINGS weight item 1: (a) the motion bytes are the sealed ones, (b) the model is the sealed model after the one
-    documented change. Any other difference is named."""
-    sealed_motion = (root / "inputs" / "trajectory.json").read_bytes()
-    digests = {e["sha256"] for e in manifest["evidence"]}
-    assert sealed_tool.sha256(root / "inputs" / "trajectory.json") in digests, "the run's evidence does not hold the sealed motion"
-    assert any((run / e["path"]).read_bytes() == sealed_motion for e in manifest["evidence"] if e["sha256"] in digests
-               and e["bytes"] == len(sealed_motion))
-    sealed_feb = (root / "inputs" / "model.feb").read_text(encoding="iso-8859-1")
-    mine = (run / "model.feb").read_text(encoding="iso-8859-1")
-    diff = t.first_difference(mine, t.normalise(sealed_feb))
-    print(f"[{label}] inputs: motion bytes equal; model.feb vs normalised sealed model.feb: {diff or 'identical'}")
-    assert diff is None, diff
 
 
 def pc2_judge(run: Path, layers: dict, tmp: Path, tissue: str, label: str):
@@ -182,52 +165,57 @@ def built_case(tmp_path_factory):
     return get
 
 
+
+
 @pytest.fixture(scope="module")
-def cases(built_case, febio):
-    """M-1 for ours and ziva-soft: run the shared builds at one thread."""
-    out = {}
-    for case in ("lips-ours", "lips-ziva-soft"):
-        p = built_case(case)
-        p.run_1, p.proc_1 = p.candidate("t1", 1)
-        out[case] = p
-    return out
+def session_case(tmp_path_factory, febio):
+    roots = {}
+
+    def get(case):
+        if case not in roots:
+            p = Pipeline(tmp_path_factory.mktemp(case.replace("-", "_") + "_session"), case)
+            p.run_1 = p.session_root()
+            roots[case] = p
+        return roots[case]
+
+    return get
 
 
 @pytest.mark.parametrize("case", ["lips-ours", "lips-ziva-soft"])
-def test_m1_from_the_sealed_scene_matches_the_sealed_arrays_to_1e9_mm(cases, case):
-    p = cases[case]
+def test_m1_from_the_sealed_scene_matches_the_sealed_arrays_to_1e9_mm(session_case, case):
+    p = session_case(case)
     layers = p.layers(p.run_1)
     maxima = compare_sealed(p.root, layers, case)
     assert max(maxima.values()) <= TOL, maxima
-    inputs_judge(p.root, p.run_1, layers["manifest"], case)
     pc2_judge(p.run_1, layers, p.tmp, p.tissue, case)
     exit_code = json.loads((p.root / "baseline.json").read_text(encoding="utf-8"))["asrp_exit_code"]
     warned = [w for w in layers["manifest"]["status"]["warnings"] if w["code"] == "volume_ratio_out_of_range"]
     assert bool(warned) == (exit_code == 1), (exit_code, len(warned))  # ours was sealed with check (d) failing; ziva-soft was not
     sub = layers["manifest"]["subject"]
-    assert sub["kind"] == "candidate_cold_start" and sub["build_id"] == p.built["build_id"]
+    assert sub["kind"] == "session_state" and sub["build_id"] == p.built["build_id"]
 
 
-def test_m1b_the_ziva_soft_scene_with_the_new_E_matches_the_sealed_material_only_arrays(cases, tmp_path_factory, febio):
-    root = baseline_root("lips-material-only")
-    sealed_scene = json.loads((root / "inputs" / "scene.json").read_text(encoding="utf-8"))
+def edited_case(p, tmp):
+    q = Pipeline(tmp, "lips-material-only")
+    sealed_scene = json.loads((q.inputs / "scene.json").read_bytes())
     new_E = sealed_scene["soft_tissues"][0]["material"]["E_mpa"]["value"]  # the sealed scene's own value, exact
-    p = cases["lips-ziva-soft"]
     old_E = json.loads((p.inputs / "scene.json").read_text(encoding="utf-8"))["soft_tissues"][0]["material"]["E_mpa"]["value"]
     assert new_E != old_E
-    q = Pipeline.__new__(Pipeline)
-    q.tmp, q.case, q.root = tmp_path_factory.mktemp("material_only"), "lips-material-only", root
-    q.inputs, q.motion, q.store = root / "inputs", root / "inputs" / "trajectory.json", p.store
-    q.revision, q.tissue = p.revision, p.tissue
+    q.store = shutil.copytree(p.store, tmp / "store")
+    q.revision, q.tissue, q.store_id = p.revision, p.tissue, p.store_id
     q.edit_E(new_E)
     assert q.revision != p.revision
-    q.build()
+    return q
+
+
+def test_m1b_the_ziva_soft_scene_with_the_new_E_matches_the_sealed_material_only_arrays(session_case, tmp_path_factory):
+    p = session_case("lips-ziva-soft")
+    q = edited_case(p, tmp_path_factory.mktemp("material_only"))
+    run = q.session_root()
     assert q.built["build_id"] != p.built["build_id"]
-    run, _ = q.candidate("t1", 1)
     layers = q.layers(run)
-    maxima = compare_sealed(root, layers, "lips-material-only (M-1b)")
+    maxima = compare_sealed(q.root, layers, "lips-material-only (M-1b)")
     assert max(maxima.values()) <= TOL, maxima
-    inputs_judge(root, run, layers["manifest"], "lips-material-only")
     pc2_judge(run, layers, q.tmp, q.tissue, "m1b")
     # the stored spring N/mm of the old build are untouched: the two models differ in the tissue E line alone
     a = (p.run_1 / "model.feb").read_text(encoding="iso-8859-1").splitlines()
@@ -236,24 +224,8 @@ def test_m1b_the_ziva_soft_scene_with_the_new_E_matches_the_sealed_material_only
     assert len(a) == len(b) and len(changed) == 1 and "<E>" in changed[0][0], changed[:3]
 
 
-@pytest.mark.parametrize("case", ["lips-ours", "lips-ziva-soft"])
-def test_acceptance_4_fixed_against_prescribed_zero_against_a_repeat_at_one_and_default_threads(cases, case):
-    p = cases[case]
-    rows, worst_all = [], 0.0
-    for label, threads in (("1 thread", 1), ("default threads", None)):
-        fixed, _ = p.fixed(f"fixed_{threads}", threads)
-        a, b = (p.run_1, p.candidate("rep_1", 1)[0]) if threads == 1 else (p.candidate("d_a", None)[0], p.candidate("d_b", None)[0])
-        la, lb = p.layers(a), p.layers(b)
-        lf = {layer: sealed_tool.read_display(fixed / sealed_tool.display_path(layer)) for layer in ("physics", "final")}
-        for layer in ("physics", "final"):
-            for name, x, y in (("fixed vs prescribed-zero", lf[layer], la[layer]),
-                               ("prescribed-zero vs its repeat", la[layer], lb[layer])):
-                assert x.shape == y.shape
-                maximum, worst = sealed_tool.worst_difference(x, y)
-                rows.append(f"[{case}] {label:<16} {layer:<8} {name:<30} max {maximum:.3e} mm  at {worst}")
-                worst_all = max(worst_all, maximum)
-    print("\n".join(rows))
-    assert worst_all <= TOL, "\n".join(rows)
+
+
 
 
 # --- Blender ------------------------------------------------------------------------------------------------------------
@@ -273,16 +245,18 @@ def blender_check(tmp: Path, layers: dict, controls: dict, rest: Path) -> dict:
     return json.loads(result.read_text(encoding="utf-8"))
 
 
-def test_blender_plays_both_exported_layers_of_the_lips_frame_by_frame_and_refuses_swapped_rows(cases):
-    p = cases["lips-ours"]
+def test_blender_plays_both_exported_layers_of_the_lips_frame_by_frame_and_refuses_swapped_rows(session_case):
+    p = session_case("lips-ours")
     layers = p.layers(p.run_1)
-    rest = p.run_1 / "build" / "surfaces" / layers["physics:stream"]["surface_id"] / "rest.json"
+    assert max(compare_sealed(p.root, layers, "lips-ours Blender input").values()) <= TOL
+    rest = p.build_dir / "surfaces" / layers["physics:stream"]["surface_id"] / "rest.json"
     assert rest.is_file()
     playback = {}
-    if any(not (p.tmp / f"pb_lips-ours_{layer}").exists() for layer in ("physics", "final")):
-        pc2_judge(p.run_1, layers, p.tmp, p.tissue, "lips-ours")
+    package = p.tmp / "package"
+    c.ok(cli("results", "export-state", p.run_1, "--out", package))
+    pc2_judge(package, layers, p.tmp, p.tissue, "blender")
     for layer in ("physics", "final"):
-        out = p.tmp / f"pb_lips-ours_{layer}"
+        out = p.tmp / f"pb_blender_{layer}"
         array = p.tmp / f"{layer}_expected.npy"
         np.save(array, layers[layer])
         playback[layer] = {"receipt": str(out / "playback.json"), "expected": str(array)}
@@ -327,26 +301,6 @@ def test_the_lip_seam_rule_is_recorded_as_required_for_ours_and_not_applicable_f
     assert mesh["separation"] == expected
 
 
-def test_acceptance_4_premise_holds_for_lips_ours_gravity_is_on_a_settled_window_exists_and_motion_follows(cases):
-    """Acceptance 4 compares 'fixed' with 'prescribed zero'. That says something about the settle only if the scene has
-    gravity, the run has a settled window (the bones were still until settle_until_frame) and the bones move after it."""
-    p = cases["lips-ours"]
-    scene = json.loads((p.inputs / "scene.json").read_text(encoding="utf-8"))
-    gravity = scene["solver"]["gravity_mm_per_s2"]["value"]
-    assert np.linalg.norm(gravity) > 0.0, gravity
-    motion = json.loads(p.motion.read_text(encoding="utf-8"))
-    settle = motion["settle_until_frame"]
-    assert settle is not None and settle >= 1
-    eye = np.eye(4).ravel()
-    moved_after = [name for name, rows in motion["drivers"].items()
-                   if any(np.abs(np.array(row) - eye).max() > 1e-6 for row in rows[settle + 1:])]
-    assert moved_after, "no driver leaves the identity after the settle frame"
-    still_before = all(np.abs(np.array(row) - eye).max() < 1e-6 for rows in motion["drivers"].values()
-                       for row in rows[:settle + 1])
-    assert still_before, "a driver moves during the gravity-only settle"
-    checks = json.loads((p.run_1 / "checks.json").read_text(encoding="utf-8"))
-    assert checks["settled_shape"]["available"] is True and checks["settled_shape"]["frame"] == settle
-    assert checks["checks"]["c"]["passed"] is True, "the gravity-sag check ran on the settled window"
 
 
 # --- the judges fail on bad cases (they need the sealed arrays, not a solver) ----------------------------------------

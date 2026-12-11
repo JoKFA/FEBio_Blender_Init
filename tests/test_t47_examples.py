@@ -110,9 +110,9 @@ def test_export_state_accepts_a_relative_out_folder(tmp_path):
     root" while the absolute folder worked)."""
     import t47_session as ts
 
-    v1 = ts.make_v1(tmp_path / "v1", holds="hanging")
     store = tmp_path / "store"
-    revision = ts.migrate(v1["folder"], store)
+    v1 = ts.make_v2(tmp_path / "cube", store, holds="hanging")
+    revision = v1["revision"]
     env = ts.standin(tmp_path / "standin")
     session = tmp_path / "s"
     c.ok(ts.create(revision, store, session, env, profile=ts.write_profile(tmp_path)))

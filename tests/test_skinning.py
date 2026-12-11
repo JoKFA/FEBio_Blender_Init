@@ -1,4 +1,3 @@
-import importlib.util
 import json
 from pathlib import Path
 
@@ -148,34 +147,14 @@ def test_load_refuses_a_wrong_format_wrong_shapes_and_weights_that_do_not_sum_to
 # --- the real asset (acceptance items 1 and 4) ---------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def check(tmp_path_factory):
-    if not HAVE_EXPORT:
-        pytest.skip("needs data/lab_export and data/tetmesh/lips.json")
-    if not HAVE_LAB:
-        pytest.skip("NOT VERIFIED: needs the lab's own files; " + local_paths.HOW_TO_SET)
-    spec = importlib.util.spec_from_file_location("landmark_layer_check", REPO / "tests" / "landmark_layer_check.py")
-    tool = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(tool)
-    return tool.run(LAB_DATA, tmp_path_factory.mktemp("layer"))
 
 
-def test_the_converted_matrices_put_the_rest_lips_back_within_a_thousandth_of_a_millimetre(check):
-    assert check["vertices"] == 10240 and check["landmarks"] == 300
-    assert check["conversion_rest_max_mm"] < 0.001
 
 
-def test_the_fast_formula_equals_the_general_matrix_skinning_when_landmarks_move(check):
-    assert check["max_translation_applied_mm"] > 10  # the motion was real, not a run of zeros
-    assert check["deform_vs_deform_matrices_max_mm"] < 1e-9
 
 
-def test_our_result_matches_the_labs_own_formula_on_the_labs_own_files(check):
-    assert check["ours_vs_lab_formula_max_mm"] < 1e-4
 
 
-def test_the_comparison_can_fail_lab_weights_shifted_by_one_landmark_miss_the_threshold(check):
-    assert check["control_shifted_columns_max_mm"] > 1.0  # millimetres off, against the threshold of 1e-4
 
 
 def test_landmarks_at_zero_keep_a_negative_zero():
@@ -223,25 +202,82 @@ def test_local_and_world_vertices_give_the_same_surface():
     from_world = skinning.deform_matrices(world_vertices, skin, world)
     assert np.allclose((np.concatenate([from_local, np.ones((3, 1))], axis=1) @ skin.geom.T)[:, :3], from_world)
 
+# --- the lab's real lips (T-09; formerly tests/landmark_layer_check.py on the v1 asset import) ----------------------
 
-def test_the_real_geometry_matrix_takes_the_lips_back_to_their_local_space_and_out_again(tmp_path):
-    from asrp_core import scene
-    from asrp_core.asset import lab
 
-    if not HAVE_EXPORT:
-        pytest.skip("needs data/lab_export and data/tetmesh/lips.json")
-    result = lab.import_asset(REPO / "data" / "lab_export", tmp_path, REPO / "data" / "tetmesh" / "lips.json")
-    model = scene.load(result.scene_path)
-    skin = skinning.load(tmp_path / model.landmarks.weights.path)
+@pytest.fixture(scope="module")
+def lips(tmp_path_factory):
+    import lab_v2
+
+    return lab_v2.frozen_lips(tmp_path_factory.mktemp("lips_v2"))
+
+
+@pytest.fixture(scope="module")
+def check(lips):
+    """1. landmarks at rest: general matrix skinning gives the rest lips back; 2. `deform` against `deform_matrices`
+    with all 300 landmarks moved about 2 scene units and 5 moved about 10; 3. the lab's formula
+    `bind_pose + weights @ translations` on the lab's own files, in mm Z up, against `deform` on our lips and weights;
+    4. the control: the lab's weight columns shifted by one landmark."""
+    if not HAVE_LAB:
+        pytest.skip("NOT VERIFIED: needs the lab's own files; " + local_paths.HOW_TO_SET)
+    skin, rest, mm = lips["skin"], lips["lips_mm"], lips["mm"]
+    k = len(skin.names)
+    rng = np.random.default_rng(0)
+    at_rest = skinning.deform_matrices(rest, skin, skin.rest_world)
+    t_all = rng.normal(scale=2.0, size=(k, 3))  # scene units
+    t_few = np.zeros((k, 3))
+    few = rng.choice(k, size=5, replace=False)
+    t_few[few] = rng.normal(scale=10.0, size=(5, 3))
+    reduction, max_motion = 0.0, 0.0
+    for t_scene in (t_all, t_few):
+        t_mm = coords.to_mm_zup(t_scene, mm)
+        fast = skinning.deform(rest, skin.weights, t_mm)
+        # the rest matrices undo each other only to the export's float precision, so compare changes from rest
+        general = rest + (skinning.deform_matrices(rest, skin, skinning.translations_to_world(skin, t_mm)) - at_rest)
+        reduction = max(reduction, float(np.linalg.norm(fast - general, axis=1).max()))
+        max_motion = max(max_motion, float(np.linalg.norm(t_mm, axis=1).max()))
+    bind = np.asarray(json.loads((LAB_DATA / "oor_bind_pose.json").read_text(encoding="utf-8")), dtype=np.float64)
+    w_lab = np.asarray(json.loads((LAB_DATA / "oor_skin_weights.json").read_text(encoding="utf-8")), dtype=np.float64)
+    assert w_lab.shape == (len(rest), k) and bind.shape == (len(rest), 3)
+    ours = skinning.deform(rest, skin.weights, coords.to_mm_zup(t_all, mm))
+
+    def off(weights) -> float:
+        return float(np.linalg.norm(ours - coords.to_mm_zup(bind + weights @ t_all, mm), axis=1).max())
+
+    return {"vertices": len(rest), "landmarks": k,
+            "conversion_rest_max_mm": float(np.linalg.norm(at_rest - rest, axis=1).max()),
+            "max_translation_applied_mm": max_motion, "deform_vs_deform_matrices_max_mm": reduction,
+            "ours_vs_lab_formula_max_mm": off(w_lab), "control_shifted_columns_max_mm": off(np.roll(w_lab, 1, axis=1))}
+
+
+def test_the_converted_matrices_put_the_rest_lips_back_within_a_thousandth_of_a_millimetre(check):
+    assert check["vertices"] == 10240 and check["landmarks"] == 300
+    assert check["conversion_rest_max_mm"] < 0.001
+
+
+def test_the_fast_formula_equals_the_general_matrix_skinning_when_landmarks_move(check):
+    assert check["max_translation_applied_mm"] > 10  # the motion was real, not a run of zeros
+    assert check["deform_vs_deform_matrices_max_mm"] < 1e-9
+
+
+def test_our_result_matches_the_labs_own_formula_on_the_labs_own_files(check):
+    assert check["ours_vs_lab_formula_max_mm"] < 1e-4
+
+
+def test_the_comparison_can_fail_lab_weights_shifted_by_one_landmark_miss_the_threshold(check):
+    assert check["control_shifted_columns_max_mm"] > 1.0  # millimetres off, against the threshold of 1e-4
+
+
+def test_the_real_geometry_matrix_takes_the_lips_back_to_their_local_space_and_out_again(lips):
+    skin, rest = lips["skin"], lips["lips_mm"]
     assert skin.mesh == "middleres_OrbicularisOris"
     assert not np.allclose(skin.geom, np.eye(4))  # the lab's geometry matrix is not the identity (it scales by 2.54)
-    lips, _ = coords.read_obj(tmp_path / model.soft_tissues[0].mesh.path)
-    homogeneous = np.concatenate([lips, np.ones((len(lips), 1))], axis=1)
+    homogeneous = np.concatenate([rest, np.ones((len(rest), 1))], axis=1)
     local = (homogeneous @ np.linalg.inv(skin.geom).T)[:, :3]
-    assert np.abs(local - lips).max() > 10.0  # the two spaces really differ on this asset
+    assert np.abs(local - rest).max() > 10.0  # the two spaces really differ on this asset
     rng = np.random.default_rng(1)
     world = skinning.translations_to_world(skin, rng.normal(size=(len(skin.names), 3)) * 3.0)
-    from_world = skinning.deform_matrices(lips, skin, world)
+    from_world = skinning.deform_matrices(rest, skin, world)
     from_local = skinning.deform_matrices(local, skin, world, local=True)
-    back = (np.concatenate([from_local, np.ones((len(lips), 1))], axis=1) @ skin.geom.T)[:, :3]
-    assert np.abs(back - from_world).max() < 1e-6 and np.abs(from_world - lips).max() > 0.5
+    back = (np.concatenate([from_local, np.ones((len(rest), 1))], axis=1) @ skin.geom.T)[:, :3]
+    assert np.abs(back - from_world).max() < 1e-6 and np.abs(from_world - rest).max() > 0.5

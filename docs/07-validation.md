@@ -99,11 +99,11 @@
 
 ### 4.2 对比口径与 `asrp compare`
 
-- **输入要求**：两边须为同网格 `10240` 顶点、同帧数、`30 帧/秒`（不符即报错，不截断不重采样）；每一路的文件须是整数帧，且和 `seal.json` 对得上：缺 `seal.json`、封条里没有这一路的条目、字节数或 sha256 与文件不符，都判这一路不完整并写明原因，不拿来比较；两边须是同一条下颌运动：我们运行的下颌变换与 Ziva 导出 `motion.json` 里的 `jaw01` 逐帧逐元素相差不超过 `1e-9`（旋转部分无量纲，平移部分 mm），超过即报错拒绝、退出码非零、不写对比报告（同一条运动两边实测差约 `1e-13`，0.1° 的下颌角差约 `1.7e-3`；任一边的下颌运动读不出来也拒绝）；Ziva 点流从 `<流>.points.f32` 读，乘 `mm_per_scene_unit` 并转轴 `(x, -z, y)`。
+- **输入要求**：配对的门、单位换算和拒绝码见 [结果接口 2.7](architecture/store-and-results-interface.md)。原型时期的固定条件（`10240` 顶点、`30 帧/秒`、`jaw01`）不再写死，由结果清单与 Ziva 导出逐项核对；下颌逐帧逐元素相差仍不超过 `1e-9`（同一条运动两边实测差约 `1e-13`）。
 - **逐帧毫米差**：全部 `10,240` 嘴唇顶点，物理段与最终形状分开报平均差别、95% 顶点差别（P95）与最大差别；两列并报 Ziva 整张脸（参照）与只留嘴唇（敏感性实验，不作验收依据；两者自身第 36 帧差平均 `1.98`、最大 `7.98 mm`）。
 - **两项不依赖 Ziva 的参考指标（[ADR-25](decisions/ADR-25.md)）**：
-  1. **到美术目标姿态距离**（`--target` 读 `dataV22_*` 的 `x_middleres_OrbicularisOris1` 与起始组 `...0`；缺输入写 `available: false`）：报训练态（`final_shape.rest_model` 残差）、我方最终形状、Ziva 最终形状及 `最终 ÷ 初始`（论文 11% 只作参考非合格线；回放含下颌带唇，Ziva 自身离目标平均 `11.64 mm`）。
-  2. **下唇跟随比例（纯物理段）**：`Σ(u·r) ÷ Σ(r·r)`（下唇 76 顶点 `lower_lip_on_jaw`，按第 0 与第 14 帧各报；Ziva AA 下唇平均动 `11.80 mm`）。
+  1. **到美术目标姿态距离**（`--target` 读 `dataV22_*` 的 `x_middleres_OrbicularisOris1` 与起始组 `...0`；缺输入写 `available: false`）：报训练态（`LipModel` 残差）、我方最终形状、Ziva 最终形状及 `最终 ÷ 初始`（论文 11% 只作参考非合格线；回放含下颌带唇，Ziva 自身离目标平均 `11.64 mm`）。
+  2. **下唇跟随比例（纯物理段）**：`Σ(u·r) ÷ Σ(r·r)`（每个把所选表面绑到刚体的附着各报，嘴唇场景即附着 `lower_lip_on_jaw` 的 76 个顶点；按第 0 帧与沉降末帧各报；Ziva AA 下唇平均动 `11.80 mm`）。
 - **`asrp compare` 输出**：`compare_report.json`（格式 `asrp-compare/1`，无本机路径）、热力图 `heatmap.json`（`asrp-heatmap/1`：含 `units`/`frames`/`vertex_count`/`fps`/`dtype`/`layout`/`reference` 与每层最大/平均/P99）+ 裸 float32 `.f32`（小端，帧在前、顶点在后，下标 `f × vertex_count + v`，单位毫米；插件用 `array.array` 直读免 numpy）、Ziva 回放包 `ziva_playback/`（用第 0 帧 `lips_physics.obj` 拓扑并写明，回读差 `≤ 1e-4 mm`）；拒绝写进未 git 忽略路径。
 
 ### 4.3 廉价对照：下颌直线预测（硬性对比规矩，2026-11-21 定）

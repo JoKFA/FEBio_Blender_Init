@@ -12,9 +12,17 @@ from asrp_core.revision_store import RevisionError
 NO_CONTACT = "No contact pairs found"
 
 
+def solver_files(plan):
+    files = {"model.feb": "febio/4.0", "model.log": "text", "positions.txt": "text"}
+    if plan["kind"] == "comparison":
+        files.update({"velocities.txt": "text", "stresses.txt": "text"})
+    return files
+
+
 def solve_log(path, code, end_frame, fps, archive):
     # `reasons`: the failures this reader recognises beyond FEBio's error box, each in plain words (G-43)
     converged, tokens, final_dump, normal, failed, reasons = [], [], False, False, False, []
+    archive_steps = []
     if path.is_file():
         with path.open(encoding="ascii", errors="replace") as source:
             for line in source:
@@ -30,8 +38,9 @@ def solve_log(path, code, end_frame, fps, archive):
                     else:
                         reasons.append(f"The log's converged time {match[1]!r} is not a finite number")
                     final_dump = False
-                if f"Restart point created. Archive name is {archive}." in line and converged:
-                    final_dump = True
+                if f"Restart point created. Archive name is {archive}." in line:
+                    archive_steps.append(len(converged))
+                    final_dump = bool(converged)
                 normal |= febio.NORMAL_TERMINATION in line
                 failed |= febio.ERROR_TERMINATION in line
                 if NO_CONTACT in line and NO_CONTACT not in reasons:
@@ -51,7 +60,7 @@ def solve_log(path, code, end_frame, fps, archive):
     if not _printed_as(tokens[-1], planned, 6) or not final_dump:
         raise RevisionError("solver_failed", "Expected final convergence at the planned time followed by a final dump",
                             path.name, planned, converged[-1])
-    return converged
+    return converged, archive_steps
 
 
 def _printed_as(token, expected, digits=9):

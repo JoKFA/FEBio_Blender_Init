@@ -18,27 +18,11 @@ REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "asrp_core"
 
 # The v1 modules: the prototype scene, generator and runner, the v1 revision and legacy-run readers, and migration.
-V1 = {"generate", "simulate", "scene", "v1_revision", "legacy_results", "scene_migration", "run_revision", "jobs"}
+V1 = {"generate", "simulate", "scene", "v1_revision", "legacy_results", "scene_migration", "run_revision", "jobs",
+      "candidate_run", "results_candidate", "results_bundle"}
 
 # (importer, v1 module) -> the active card that removes the import, and why it is still there.
-ALLOWED = {
-    # Readers of v1 revisions and legacy runs still in the store; they go with the v1 formats.
-    ("revision_store", "v1_revision"): "T-55: the store still reads frozen v1 revisions",
-    ("results", "legacy_results"): "T-55: results inspect still reads legacy run folders",
-    ("scene_edit", "v1_revision"): "T-55: edits of v1 revisions",
-    ("scene_view", "v1_revision"): "T-55: views of v1 revisions",
-    ("edge_provenance", "scene_migration"): "T-55: edge provenance of migrated v1 scenes",
-    ("scene_cli", "v1_revision"): "T-55: the v1 import and migrate options",
-    ("scene_cli", "scene_migration"): "T-55: the v1 import and migrate options",
-    ("cli", "scene"): "T-55: plain `asrp run` on a v1 scene",
-    ("cli", "simulate"): "T-55: plain `asrp run` on a v1 scene",
-    ("cli", "jobs"): "T-55: plain `asrp run` jobs",
-    ("cli", "run_revision"): "T-55: plain `asrp run` on a revision",
-    ("ziva_compare", "scene"): "T-55: compare reads the new results manifest",
-    ("ziva_compare", "simulate"): "T-55: compare reads the new results manifest",
-    ("asset.lab", "scene"): "T-55: the prototype's lab asset loader",
-    ("final_shape", "scene"): "T-55: the landmark geometry it shares with compare leaves the v1 scene",
-}
+ALLOWED: dict = {}
 
 STATUS = re.compile(r"^(?:- \*\*状态\*\*：|\| \*\*状态\*\* \|)[ \t]*(.*)$", re.M)  # as in tools/close_card.py
 
@@ -193,4 +177,4 @@ def test_the_check_can_fail():
     assert problems({("build", "generate")}, {("build", "generate"): "later"}, always)    # no card
     assert problems({("build", "generate")}, {("build", "generate"): "T-46: x"}, lambda card: False)  # done card
     assert problems({("build", "generate")}, {("build", "generate"): "T-55: x"}, always) == []
-    assert not card_is_active("T-45") and card_is_active("T-55")
+    assert not card_is_active("T-45") and card_is_active("T-40")  # T-40 closes last (the whole product)

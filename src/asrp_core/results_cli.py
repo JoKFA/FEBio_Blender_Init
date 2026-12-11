@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from asrp_core import results
@@ -17,12 +18,20 @@ def _sha256_text(text: str) -> str:
 
 def _inspect(args: argparse.Namespace) -> int:
     try:
+        started = time.monotonic() if args.deep else None
         read = results.inspect(Path(args.target))
         if args.expect_sha256 is not None and read.sha256 != args.expect_sha256:
             raise RevisionError("digest_mismatch", "The results manifest differs from the expected digest",
                                 args.target, args.expect_sha256, read.sha256)
+        if args.deep:
+            from asrp_core import session_audit
+
+            session_audit.verify(Path(args.target), read.manifest, started=started)
     except RevisionError as exc:
         return error_exit(exc)
+    except KeyboardInterrupt:
+        error_exit(RevisionError("cancelled", "Cancelled by the user"))
+        return 2
     except OSError as exc:
         return error_exit(RevisionError("io", str(exc), exc.filename))
     except (ValueError, RuntimeError, ArithmeticError, TypeError, LookupError) as exc:  # never a traceback
@@ -36,7 +45,7 @@ def _export_playback(args: argparse.Namespace) -> int:
 
     try:
         done = export_playback.export(Path(args.target), args.object, args.surface, args.layer, Path(args.out),
-                                      args.expect_sha256)
+                                      args.expect_sha256, args.with_ancestors)
     except RevisionError as exc:
         return error_exit(exc)
     except OSError as exc:
@@ -73,6 +82,8 @@ def add_results_commands(sub) -> None:
     export.add_argument("--layer", required=True, choices=["physics", "final"])
     export.add_argument("--out", required=True, metavar="D")
     export.add_argument("--expect-sha256", type=_sha256_text, metavar="H")
+    export.add_argument("--with-ancestors", action="store_true",
+                        help="join a live session state's parents, root first, into one cache")
     export.set_defaults(func=_export_playback)
     carry = commands.add_parser("export-state", allow_abbrev=False,
                                 help="copy one session state into a folder that reads without its session")
@@ -84,4 +95,5 @@ def add_results_commands(sub) -> None:
                                   allow_abbrev=False)
     command.add_argument("target", metavar="results.json-or-folder")
     command.add_argument("--expect-sha256", type=_sha256_text, metavar="H")
+    command.add_argument("--deep", action="store_true", help="recompute a live session state's results from evidence")
     command.set_defaults(func=_inspect)

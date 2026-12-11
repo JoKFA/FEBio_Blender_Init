@@ -18,8 +18,6 @@
 - release: fast with every heavy test (ASRP_HEAVY=1, ASRP_SLOW=1), `asrp doctor`, and the Blender smoke. The tests
   run in two rounds of parallel pytest processes, split by file: the files in tests/tiers.py RESOURCE_HEAVY (real
   solves, Blender) two at a time, then every other file three at a time, balanced by tests/tiers.py SECONDS.
-- panel: the checks of the prototype panel (tests/tiers.py: PANEL, PANEL_SCRIPTS). No other level runs them while
-  the foundation is being built; run it by hand when the prototype panel itself is changed.
 
 "What this branch changed" is every file that differs from the merge base with main, plus the uncommitted files.
 Blender is found the same way `asrp doctor` finds it ($ASRP_BLENDER, PATH, default install location), so nothing
@@ -38,7 +36,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "tests"))
 
-import tiers  # noqa: E402  (tests/tiers.py: which tests are heavy, what they guard, what belongs to the panel)
+import tiers  # noqa: E402  (tests/tiers.py: which tests are heavy and what they guard)
 
 from asrp_core.doctor import BLENDER_CANDIDATES, locate  # noqa: E402
 
@@ -48,12 +46,10 @@ DOC_TESTS = ["tests/test_docs_references.py", "tests/test_task_cards.py",
              "tests/test_one_off_files_gone.py", "tests/test_line_endings.py",
              "tests/test_interface_examples.py",  # interface pages are documents callers copy from
              "tests/test_import_direction.py"]  # a card status change can make an allowed v1 import stale
-LEVELS = ("docs", "fast", "merge", "release", "panel")
+LEVELS = ("docs", "fast", "merge", "release")
 ALIASES = {"core": "fast", "full": "release"}  # the names these levels had before
 BUDGET_S = {"docs": 30, "fast": 60, "merge": 300, "release": 1800}
 HEAVY = tiers.HEAVY
-PANEL = tiers.PANEL
-PANEL_SCRIPTS = tiers.PANEL_SCRIPTS
 BRIDGE = tiers.BRIDGE
 CORE = "src/asrp_core/"  # a change here that no heavy test guards brings in every heavy test
 PYTEST = [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]  # -rs: say why a test was skipped
@@ -111,8 +107,8 @@ def release_shards(files: list[str], seconds: dict[str, float], processes: int) 
 
 def release_rounds() -> list[tuple[str, list[list[str]]]]:
     """The release level's test files in two rounds: the resource-heavy ones two at a time, then the rest three at a
-    time. Every file pytest collects from tests/, except the panel's, runs in exactly one process."""
-    files = sorted({p.relative_to(REPO).as_posix() for p in (REPO / "tests").glob("test_*.py")} - set(PANEL))
+    time. Every file pytest collects from tests/ runs in exactly one process."""
+    files = sorted({p.relative_to(REPO).as_posix() for p in (REPO / "tests").glob("test_*.py")})
     heavy = [f for f in files if f in tiers.RESOURCE_HEAVY]
     rest = [f for f in files if f not in tiers.RESOURCE_HEAVY]
     return [(f"tests, real solves and Blender ({HEAVY_PROCESSES} at a time)",
@@ -229,9 +225,6 @@ def plan(level: str, files: list[str] | None, blender: str = "blender") -> list[
              ("no lab or vendor files in git", [sys.executable, str(REPO / "tools" / "check_no_lab_files.py")], None)]
     if level == "docs":
         return steps + [("tests", PYTEST + DOC_TESTS, None)]
-    if level == "panel":
-        return (steps + [("panel tests", PYTEST + list(PANEL), None)]
-                + [blender_script(blender, script) for script in PANEL_SCRIPTS])
     if level == "release":
         rounds = [(name, cmds, {"ASRP_SLOW": "1", "ASRP_HEAVY": "1"}) for name, cmds in release_rounds()]
         return (steps + rounds + [("asrp doctor", [sys.executable, "-m", "asrp_core.cli", "doctor"], None)]

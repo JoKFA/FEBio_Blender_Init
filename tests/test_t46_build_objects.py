@@ -22,19 +22,13 @@ rename is a change request):
   `anchors` the explicit node IDs and `element` the stub element ID.
 """
 
-import dataclasses
 import json
-import shutil
-import xml.etree.ElementTree as ET
-from pathlib import Path
 
 import c02_support as c
 import cube_scene as cs
 import numpy as np
 import pytest
 import t46_scene as t
-
-from asrp_core import scene as sc
 
 NODES, TETS = (len(a) for a in cs.box((10.0, 10.0, 10.0), (4, 4, 4)))  # the box tests/cube_scene.py writes by default
 START = 1  # the legacy-v1 writer starts at FEBio ID 1 (today's model.feb, which must not change)
@@ -43,24 +37,14 @@ START = 1  # the legacy-v1 writer starts at FEBio ID 1 (today's model.feb, which
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("t46_build_objects")
-    t.make_v1(tmp / "v1")
-    motion = t.make_motion(tmp / "v1")
     store = tmp / "store"
-    rev = t.migrate(tmp / "v1", store)["revision"]
+    rev = t.make_v2(tmp / "cube", store)["revision"]
     built = t.build(rev, store, tmp / "build")
     record = json.loads((tmp / "build" / "build.json").read_text(encoding="utf-8"))
-    return {"tmp": tmp, "motion": motion, "store": store, "rev": rev, "built": built, "build": tmp / "build",
+    return {"tmp": tmp, "store": store, "rev": rev, "built": built, "build": tmp / "build",
             "record": record, "tissue": t.tissue_id(rev, store), "env": t.standin(tmp)}
 
 
-@pytest.fixture(scope="module")
-def run(world):
-    proc = t.candidate_run(world["build"], world["motion"], world["tmp"] / "runs", world["env"], store=world["store"],
-                           name="objects")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    folder = t.run_folder(proc)
-    return {"proc": proc, "folder": folder, "manifest": c.ok(c.cli("results", "inspect", folder)),
-            "feb": ET.parse(folder / "model.feb").getroot()}
 
 
 # --- reading the record ------------------------------------------------------------------------------------------------
@@ -163,18 +147,9 @@ def test_stub_and_anchor_ranges_follow_the_tissue_without_gaps_or_overlap(world)
 
 
 def test_legacy_v1_refuses_a_second_tissue_and_points_at_its_object(tmp_path):
-    folder = tmp_path / "v1"
-    t.make_v1(folder, landmarks=False)
-    for name in ("tissue.obj", "tissue_tet.json"):
-        shutil.copyfile(folder / name, folder / name.replace("tissue", "tissue_b"))
-    s = sc.load(folder / "scene.json")
-    first = s.soft_tissues[0]  # a second box in the same place: what matters is that there are two tissue objects
-    second = dataclasses.replace(first, name="tissue_b", mesh=sc.FileRef("tissue_b.obj", first.mesh.sha256),
-                                 source_obj=sc.SourceObj("tissue_b.obj", first.source_obj.sha256),
-                                 tet_mesh=sc.TetRef("tissue_b_tet.json", first.tet_mesh.content_sha256))
-    sc.write(folder / "scene.json", dataclasses.replace(s, soft_tissues=[first, second]))
     store = tmp_path / "store"
-    rev = t.migrate(folder, store)["revision"]
+    # a second box in the same place: what matters is that there are two tissue objects
+    rev = t.make_v2(tmp_path / "cube", store, tissues=("tissue", "tissue_b"), landmarks=False)["revision"]
     objects = json.loads((store / "scenes" / rev / "scene.json").read_bytes())["objects"]
     tissues = [(i, o) for i, o in enumerate(objects) if o["role"] == "tissue"]
     assert len(tissues) == 2, objects
@@ -193,46 +168,10 @@ def test_legacy_v1_refuses_a_second_tissue_and_points_at_its_object(tmp_path):
 # --- (3) the candidate run reads the per-object build -----------------------------------------------------------------
 
 
-def feb_ranges(feb: ET.Element) -> dict:
-    materials = {m.get("name"): int(m.get("id")) for m in feb.find("Material")}
-    domains = {d.get("name"): materials[d.get("mat")] for d in feb.find("MeshDomains")}
-    elements = {}
-    for block in feb.iter("Elements"):
-        rows = [(int(e.get("id")), [int(x) for x in e.text.split(",")]) for e in block]
-        elements[block.get("name")] = ([i for i, _ in rows], sorted({n for _, r in rows for n in r}))
-    node_sets = {s.get("name"): [int(x) for x in s.text.split(",")] for s in feb.iter("NodeSet")}
-    nodes = [int(n.get("id")) for n in feb.find("Mesh/Nodes")]
-    return {"domains": domains, "elements": elements, "node_sets": node_sets, "nodes": nodes}
 
 
-def test_the_candidate_run_and_inspect_work_on_the_per_object_build_and_the_ranges_are_the_models(world, run):
-    assert run["proc"].stdout.splitlines()[-1] == f"run COMPLETE: {t.FRAMES} frames"
-    manifest = run["manifest"]
-    assert manifest["subject"]["build_id"] == world["built"]["build_id"]
-    assert manifest["status"]["execution"] == "complete" and manifest["status"]["plausibility_passed"] is True
-    assert {s["object_id"] for s in manifest["streams"] if s["layer"] == "final" and s["available"]} == {world["tissue"]}
-    model = feb_ranges(run["feb"])
-    assert model["nodes"] == list(range(1, len(model["nodes"]) + 1))
-    record = json.loads((run["folder"] / "build" / "build.json").read_text(encoding="utf-8"))
-    entry = tissue_numbering(record)[world["tissue"]]
-    ids, used = model["elements"][entry["domain"]]
-    assert set(ids) == span(entry["elements"], "elements") and set(used) == span(entry["nodes"], "nodes")
-    assert model["domains"][entry["domain"]] == entry["material"]
-    for row in bodies(record).values():
-        if row["material"] is None:
-            continue
-        ids, used = model["elements"][row["domain"]]
-        assert ids == [row["element"]] and used == row["stub"] and model["domains"][row["domain"]] == row["material"]
-        if row["anchors"]:
-            assert model["node_sets"][f"anchors_{row['name']}"] == row["anchors"]
-    assert record["numbering"]["node_count"] == len(model["nodes"])
 
 
-def test_the_run_copy_of_the_build_is_the_build(world, run):
-    built = {p.relative_to(world["build"]).as_posix(): p.read_bytes() for p in Path(world["build"]).rglob("*") if p.is_file()}
-    copied = {p.relative_to(run["folder"] / "build").as_posix(): p.read_bytes()
-              for p in (run["folder"] / "build").rglob("*") if p.is_file()}
-    assert built == copied
 
 
 # --- (4) a configurable start ID (ADR-63 point 3) -----------------------------------------------------------------------
@@ -243,34 +182,3 @@ def test_the_run_copy_of_the_build_is_the_build(world, run):
 SHIFT = 1000
 
 
-def test_a_build_from_start_id_1001_runs_to_the_same_arrays_with_every_id_shifted(world, run):
-    profile = json.loads((Path(__file__).resolve().parents[1] / "src/asrp_core/profiles/legacy-v1.json").read_text(encoding="utf-8"))
-    profile["start_id"] = START + SHIFT
-    # A profile file may not use the packaged lips rule; on this box (not the v1 lips) that rule means no seam anyway.
-    profile["mesh"]["default"]["seam"] = "none"
-    path = world["tmp"] / "start_1001.json"
-    path.write_text(json.dumps(profile), encoding="utf-8")
-    out = world["tmp"] / "build_1001"
-    c.ok(c.cli("build", world["rev"], "--store", world["store"], "--profile", path, "--out", out))
-    proc = t.candidate_run(out, world["motion"], world["tmp"] / "runs_1001", world["env"], store=world["store"],
-                           name="start1001")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    folder = t.run_folder(proc)
-    manifest = c.ok(c.cli("results", "inspect", folder))
-    for layer in ("physics", "final"):
-        shifted = t.load_array(folder, t.stream(manifest, world["tissue"], layer)["array"])
-        base = t.load_array(run["folder"], t.stream(run["manifest"], world["tissue"], layer)["array"])
-        assert shifted.shape == base.shape and np.array_equal(shifted, base), layer
-
-    record = json.loads((out / "build.json").read_text(encoding="utf-8"))
-    base_record = world["record"]
-    entry, base_entry = tissue_numbering(record)[world["tissue"]], tissue_numbering(base_record)[world["tissue"]]
-    assert entry["nodes"] == [START + SHIFT, START + SHIFT + NODES - 1]
-    assert entry["elements"] == [START + SHIFT, START + SHIFT + TETS - 1]
-    assert entry["nodes"] == [x + SHIFT for x in base_entry["nodes"]]
-    model = feb_ranges(ET.parse(folder / "model.feb").getroot())
-    assert model["nodes"] == list(range(START + SHIFT, START + SHIFT + len(model["nodes"])))
-    ids, used = model["elements"][entry["domain"]]
-    assert set(ids) == span(entry["elements"], "elements") and set(used) == span(entry["nodes"], "nodes")
-    for row, base_row in zip(bodies(record).values(), bodies(base_record).values(), strict=True):
-        assert row["stub"] == [x + SHIFT for x in base_row["stub"]] and row["anchors"] == [x + SHIFT for x in base_row["anchors"]]

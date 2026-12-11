@@ -16,8 +16,8 @@ import numpy as np
 import pytest
 
 from asrp_core import final_shape as fs
-from asrp_core import scene, skinning
-from asrp_core.asset import coords, lab
+from asrp_core import skinning
+from asrp_core.asset import coords
 
 # `load` warns that its base is not the lab's training base; one test asserts that, the others need not repeat it.
 pytestmark = pytest.mark.filterwarnings("ignore::asrp_core.final_shape.SettledBaseWarning")
@@ -171,96 +171,12 @@ def test_landmarks_that_are_not_numbers_are_an_error():
 # real lips run, see the T-31 report.
 
 
-def make_run(folder: Path, *, status="complete", settled=None, with_landmarks=True, sag=-0.7, passed=True,
-             scene_names=None, skin_mesh="lips", decoy=False) -> tuple[Path, fs.LipModel]:
-    """A tiny run folder: scene.json with 4 landmarks and a lip mesh of 6 vertices, its skin file, the report
-    and the settled shape. Returns the folder and the model that `load` should give back."""
-    rng = np.random.default_rng(11)
-    v, k = 6, 4
-    names = [f"oor_{i + 1:02d}" for i in range(k)]
-    w = rng.random((v, k))
-    w /= w.sum(axis=1, keepdims=True)
-    rest_mm = rng.normal(size=(v, 3)) * 10
-    rest_scene = rng.normal(size=(k, 3)) * 10
-    (folder / "landmarks").mkdir(parents=True)
-    (folder / "meshes").mkdir()
-    (folder / "physics").mkdir()
-    eye = [np.eye(4).ravel().tolist()] * k
-    skin = {"format": "asrp-skin/1", "units": "mm", "axes": coords.AXES, "convention": "column vectors, row by row",
-            "mesh": skin_mesh, "names": names, "rest_world": eye, "bind_pre": eye, "geom": np.eye(4).ravel().tolist(),
-            "weights": [[[i, float(w[r, i])] for i in range(k)] for r in range(v)]}
-    (folder / "landmarks" / "skin_mm.json").write_text(json.dumps(skin), encoding="utf-8", newline="\n")
-    (folder / "meshes" / "lips.obj").write_text(
-        "".join(f"v {float(x)!r} {float(y)!r} {float(z)!r}\n" for x, y, z in rest_mm) + "f 1 2 3\nf 4 5 6\n", encoding="ascii", newline="\n")
-    # scene.json: start from a valid scene so every other section is well formed, then add the landmarks.
-    import cube_scene as cs
-
-    cs.write(folder / "box")
-    model = scene.load(folder / "box" / "scene.json")
-    sha = lambda p: scene.FileRef(p, __import__("hashlib").sha256((folder / p).read_bytes()).hexdigest())  # noqa: E731
-    model.units.mm_per_scene_unit = scene.Param(SCALE, "ours", "test")
-    model.landmarks = scene.Landmarks(scene_names or names, coords.to_mm_zup(rest_scene, SCALE).tolist(),
-                                      sha("landmarks/skin_mm.json")) if with_landmarks else None
-    for name in ("tissue_tet.json", "skull.obj", "plate.obj"):
-        (folder / name).write_bytes((folder / "box" / name).read_bytes())
-    model.soft_tissues[0].mesh = sha("meshes/lips.obj")
-    model.soft_tissues[0].source_obj = scene.SourceObj("mesh_lips.obj", "0" * 64)
-    if decoy:  # another tissue with the same vertex count, listed FIRST: position and count cannot tell them apart
-        (folder / "meshes" / "decoy.obj").write_text(
-            "".join(f"v {float(x) + 5.0!r} {float(y)!r} {float(z)!r}\n" for x, y, z in rest_mm) + "f 1 2 3\nf 4 5 6\n",
-            encoding="ascii", newline="\n")
-        model.soft_tissues.insert(0, dataclasses.replace(
-            model.soft_tissues[0], name="decoy", mesh=sha("meshes/decoy.obj"),
-            source_obj=scene.SourceObj("mesh_decoy.obj", "0" * 64)))
-    scene.write(folder / "scene.json", model)
-    base = rest_mm + np.array([0.0, 0.0, sag])
-    (folder / "physics" / "settled_frame14.json").write_text(json.dumps({
-        "format": "asrp-settled/1", "units": "mm", "frame": 14, "time_s": 14 / 30, "note": "test",
-        "tet_nodes": [], "display": base.tolist()}), encoding="utf-8", newline="\n")
-    report = {"format": "asrp-run-report/1", "status": status, "passed": passed,
-              "checks": {"c": {"name": "gravity sag", "passed": passed, "message": "test"}},
-              "settled_shape": settled or {"available": True, "frame": 14, "tissue_settled": True}}
-    (folder / "run_report.json").write_text(json.dumps(report), encoding="utf-8", newline="\n")
-    return folder, fs.LipModel(names, w, rest_scene, base, "settled", SCALE)
 
 
-def test_load_reads_the_scene_the_skin_and_the_settled_shape(tmp_path):
-    folder, expected = make_run(tmp_path / "run")
-    model = fs.load(folder)
-    assert model.base == "settled" and list(model.names) == list(expected.names) and model.mm_per_scene_unit == SCALE
-    assert np.abs(model.weights - expected.weights).max() < 1e-12
-    assert np.abs(model.landmark_rest_scene - expected.landmark_rest_scene).max() < 1e-12
-    assert np.abs(model.base_mm - expected.base_mm).max() < 1e-12
-    positions = moved(expected)
-    assert np.abs(fs.final_shape(model, None, positions) - fs.final_shape(expected, None, positions)).max() < 1e-12
-    # rest landmarks give the settled base, not the rest mesh: here it sags by 0.7 mm
-    at_rest = coords.to_mm_zup(fs.final_shape(model, None, model.landmark_rest_scene), SCALE)
-    rest_mesh, _ = coords.read_obj(folder / "meshes" / "lips.obj")
-    assert abs(np.abs(at_rest - rest_mesh).max() - 0.7) < 1e-9
 
 
-def test_rest_model_takes_the_scene_mesh_as_the_base(tmp_path):
-    folder, expected = make_run(tmp_path / "run")
-    model = fs.rest_model(folder / "scene.json")
-    rest_mesh, _ = coords.read_obj(folder / "meshes" / "lips.obj")
-    assert model.base == "rest" and np.abs(model.base_mm - rest_mesh).max() < 1e-12
 
 
-def test_load_says_why_a_run_cannot_be_used(tmp_path):
-    folder, _ = make_run(tmp_path / "failed", status="failed")
-    with pytest.raises(fs.FinalShapeError, match="not 'complete'"):
-        fs.load(folder)
-    folder, _ = make_run(tmp_path / "nosettle", settled={"available": False, "frame": None,
-                                                         "reason": "the motion starts on or before frame 14"})
-    with pytest.raises(fs.FinalShapeError, match="the motion starts on or before frame 14"):
-        fs.load(folder)
-    folder, _ = make_run(tmp_path / "nolandmarks", with_landmarks=False)
-    with pytest.raises(fs.FinalShapeError, match="no landmarks"):
-        fs.load(folder)
-    with pytest.raises(fs.FinalShapeError, match="run_report.json"):
-        fs.load(tmp_path)
-    with pytest.raises(fs.FinalShapeError, match="not a folder"):
-        fs.load(tmp_path / "missing")
 
 
 # --- 3. the real asset and the lab's own files -------------------------------------------------------------
@@ -268,13 +184,12 @@ def test_load_says_why_a_run_cannot_be_used(tmp_path):
 
 @pytest.fixture(scope="module")
 def real(tmp_path_factory):
-    if not HAVE_EXPORT:
-        pytest.skip("needs data/lab_export and data/tetmesh/lips.json (the committed export)")
+    """The lab's rest lip model through the kept v2 path (tests/lab_v2.py): the frozen lips store, built, read back."""
     if not HAVE_LAB:
         pytest.skip("NOT VERIFIED: needs the lab's own files; " + local_paths.HOW_TO_SET)
-    out = tmp_path_factory.mktemp("asset")
-    result = lab.import_asset(REPO / "data" / "lab_export", out, REPO / "data" / "tetmesh" / "lips.json")
-    return fs.rest_model(result.scene_path)
+    import lab_v2
+
+    return lab_v2.rest_model(lab_v2.frozen_lips(tmp_path_factory.mktemp("real")))
 
 
 def lab_arrays():
@@ -329,26 +244,10 @@ def test_the_jaw_input_does_not_change_the_real_result(real):
 # --- review additions -------------------------------------------------------------------------------------------
 
 
-def test_a_run_whose_checks_failed_is_refused_unless_asked_for(tmp_path):
-    folder, _ = make_run(tmp_path / "bad", passed=False)
-    with pytest.raises(fs.FinalShapeError, match="plausibility checks did not all pass.*failed: c"):
-        fs.load(folder)
-    assert fs.load(folder, allow_failed_checks=True).base == "settled"
 
 
-def test_a_scene_and_a_skin_that_disagree_on_the_landmark_order_are_refused(tmp_path):
-    folder, _ = make_run(tmp_path / "order", scene_names=["oor_02", "oor_01", "oor_03", "oor_04"])
-    with pytest.raises(fs.FinalShapeError, match="names or order differ"):
-        fs.load(folder)
 
 
-def test_a_loaded_model_cannot_be_edited_in_place(tmp_path):
-    folder, _ = make_run(tmp_path / "run")
-    model = fs.load(folder)
-    for array in (model.base_mm, model.weights, model.landmark_rest_scene):
-        with pytest.raises(ValueError, match="read-only"):
-            array[0, 0] = 1.0
-    assert isinstance(model.names, tuple)
 
 
 def test_a_jaw_turn_changes_nothing_and_does_not_warn():
@@ -372,42 +271,9 @@ def test_importing_the_module_needs_neither_blender_nor_a_subprocess():
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-def test_a_base_whose_tissue_was_still_moving_is_refused_unless_asked_for(tmp_path):
-    moving = {"available": True, "frame": 14, "tissue_settled": False, "tissue_step_max_mm": 0.0054,
-              "tissue_settled_limit_mm": 0.001}
-    folder, _ = make_run(tmp_path / "moving", settled=moving)
-    with pytest.raises(fs.FinalShapeError, match="still moving.*0.0054"):
-        fs.load(folder)
-    assert fs.load(folder, allow_unsettled=True).base == "settled"
-    still, _ = make_run(tmp_path / "still", settled={**moving, "tissue_settled": True, "tissue_step_max_mm": 4e-7})
-    with pytest.warns(fs.SettledBaseWarning, match="REST shape"):  # load says it is not the lab's training base
-        assert fs.load(still).base == "settled"
 
 
-def test_a_run_report_that_does_not_say_whether_the_tissue_stopped_is_refused_unless_asked_for(tmp_path):
-    """T-37 item 11: an absent `tissue_settled` (an older report) is "not known", and a base that may still be moving
-    must not be taken on trust."""
-    folder, _ = make_run(tmp_path / "old", settled={"available": True, "frame": 14})
-    with pytest.raises(fs.FinalShapeError, match="does not say whether the tissue had stopped"):
-        fs.load(folder)
-    assert fs.load(folder, allow_unsettled=True).base == "settled"
 
 
-def test_rest_model_takes_the_lips_by_identity_not_by_position(tmp_path):
-    """T-37 item 11: a decoy tissue with the same vertex count, listed first, is not the lips."""
-    folder, _ = make_run(tmp_path / "decoy", decoy=True)
-    assert [t.name for t in scene.load(folder / "scene.json").soft_tissues] == ["decoy", "tissue"]
-    model = fs.rest_model(folder / "scene.json")
-    lips, _ = coords.read_obj(folder / "meshes" / "lips.obj")
-    assert np.abs(model.base_mm - lips).max() < 1e-12
 
 
-def test_rest_model_refuses_a_scene_whose_lips_it_cannot_identify(tmp_path):
-    folder, _ = make_run(tmp_path / "other", skin_mesh="some_other_mesh")  # the skin is for a mesh the scene lacks
-    with pytest.raises(fs.FinalShapeError, match="skin weights are for the mesh 'some_other_mesh'"):
-        fs.rest_model(folder / "scene.json")
-    folder, _ = make_run(tmp_path / "unnamed", skin_mesh="", decoy=True)  # an old skin file, two tissues that fit
-    with pytest.raises(fs.FinalShapeError, match="does not name its mesh, and 2 soft tissues"):
-        fs.rest_model(folder / "scene.json")
-    folder, _ = make_run(tmp_path / "unnamed_one", skin_mesh="")  # an old skin file, one tissue that fits: topology
-    assert fs.rest_model(folder / "scene.json").base == "rest"

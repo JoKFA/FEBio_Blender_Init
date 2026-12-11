@@ -322,13 +322,6 @@ def read_gif(path: Path) -> dict:
     return {"width": width, "images": images, "loops_forever": loops_forever}
 
 
-def tool_module():
-    spec = importlib.util.spec_from_file_location("render_comparison", REPO / "tools" / "render_comparison.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_every_gif_the_page_shows_is_an_animated_gif_of_the_expected_length_and_every_gif_made_is_shown():
     text = DOC.read_text(encoding="utf-8")
     shown = set(re.findall(r"\]\(\.\./data/preview/(prototype_[\w.-]+\.gif)\)", text))
@@ -340,18 +333,6 @@ def test_every_gif_the_page_shows_is_an_animated_gif_of_the_expected_length_and_
         assert info["width"] == width, (name, info)
         assert info["loops_forever"], f"{name} does not loop forever"
         assert 100_000 < (PREVIEW / name).stat().st_size <= GIF_LIMIT_BYTES, (name, (PREVIEW / name).stat().st_size)
-
-
-def test_the_picture_tool_and_the_archive_manifest_name_exactly_the_pictures_of_the_page():
-    tool = tool_module()
-    assert {name: tool.GIF_FRAMES[name] for name in tool.GIF_FRAMES} == {name: images for name, (images, _) in GIFS.items()}
-    assert sorted(tool.FRONT_STILLS) == sorted(p for p in PICTURES if "front" in p)
-    listed = json.loads((PREVIEW / "prototype_archive_manifest.json").read_text(encoding="utf-8"))["pictures"]
-    assert sorted(listed) == sorted(PICTURES + list(GIFS)), "the manifest does not list the pictures of the page"
-    text = DOC.read_text(encoding="utf-8")
-    assert all(name in text for name in listed)
-    for name in listed:
-        assert (PREVIEW / name).is_file(), name
 
 
 def test_the_gif_reader_counts_what_it_is_given(tmp_path):
@@ -370,21 +351,3 @@ def test_the_gif_reader_counts_what_it_is_given(tmp_path):
         read_gif(tmp_path / "cut.gif")
 
 
-def test_the_panel_labels_the_page_quotes_are_the_add_ons():
-    """The page quotes the panel's English text as it is on screen: each label is in the add-on's source, or is a
-    motion title the panel reads from the motion files."""
-    text = DOC.read_text(encoding="utf-8")
-    source = "\n".join(p.read_text(encoding="utf-8") for p in (REPO / "blender_addon").rglob("*.py"))
-    for label in ("1  Open the asset", "2  Choose a motion", "3  Run", "Open asset", "Run", "Cancel", "Results", "Checks",
-                  "Physics only", "Final shape", "Choose project folder", "Pause",
-                  "Choose the ASRP project folder.", "Computes the whole motion, then replays it. Not frame-by-frame.",
-                  "Open: ", "Material: ", "measured in Ziva", "Frame ",
-                  "Coarse lattice (Ziva's tet size)", "Fine (lips move separately)", "Asset details", "Physics setup",
-                  "Check setup", "Compare with Ziva", "Ziva reference folder", "Compare",
-                  "Reported only. There is no pass line.", "Show difference as colours", "Show Ziva's lips"):
-        assert label in text, f"the page no longer quotes {label!r}"
-        assert label in source, f"the add-on has no {label!r}"
-    assert "Read-only in this version." not in source, "Physics setup still says it is read-only (ruling 84)"
-    for name in ("jaw_open_12deg", "neutral_to_AA", "head_shake"):
-        title = json.loads((REPO / "data" / "lab_export" / "trajectories" / f"{name}.json").read_text(encoding="utf-8"))["title"]
-        assert title in text, title

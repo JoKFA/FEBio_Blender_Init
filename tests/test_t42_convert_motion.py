@@ -1,20 +1,23 @@
-"""T-42 item 2 (R5): `asrp convert-motion --starts-at-rest --transitions <table>` converts only a segment that the
-lab's transition table lists as starting at neutral.
+"""T-42 item 2 (R5), on the T-55 command (ADR-66 point 2, R-9): `asrp convert-motion MOTION REVISION OUT --store STORE
+--starts-at-rest --transitions TABLE` converts only a segment that the lab's transition table lists as starting at
+neutral.
 
-A lab motion file holds offsets from the start of its segment and does not say where that start is (trajectory.py,
-docs/03 section 7): the first step of every one of the lab's 84 files is (near) zero, whichever pose it starts from.
-What says where a segment starts is the lab's transition table, which names every transition "<from> to <to>" and
-points to the job and run folder of its motion file; the Ziva trip carries a copy (probes/inventory.json,
-"transitions" -> "deformation_paths"), which is where the card's count of 18 neutral starts out of 84 comes from.
+A lab motion file holds offsets from the start of its segment and does not say where that start is (docs/03 section 7):
+the first step of every one of the lab's 84 files is (near) zero, whichever pose it starts from. What says where a
+segment starts is the lab's transition table (the controller's deformation_path_db.json, R-3: "deformation_paths" maps
+"<from> to <to>" to the path of the job and run folder of the motion file), which is where the card's count of 18
+neutral starts out of 84 comes from.
 
-As the card rules: the table is given on the command line (`--transitions`, required); the core never looks for it
-by itself (no ASRP_ZIVA_TRIP, tools/local_paths.py or pointer file). The synthetic part builds a small trip folder
-of the real one's shape, with three files of IDENTICAL content: one listed as starting at neutral, one listed as
-starting at AA, one not listed. Only the first may be converted; the other two, a run without `--transitions`, and a
-run without `--transitions` while ASRP_ZIVA_TRIP points at a trip whose table lists the file as neutral, are refused.
+As the card rules: the table is given on the command line (`--transitions`); the core never looks for it by itself (no
+ASRP_ZIVA_TRIP, tools/local_paths.py or pointer file). The synthetic part builds a small trip folder of the real one's
+shape, with three files of IDENTICAL content: one listed as starting at neutral, one listed as starting at AA, one not
+listed, and a v2 revision with the lab's 300 lip landmarks and one hinge about world X. Only the first may be converted;
+the other two, a run without `--transitions`, and a run without `--transitions` while ASRP_ZIVA_TRIP points at a trip
+whose table lists the file as neutral, are refused.
 
-Real part (needs the trip data, else NOT VERIFIED; the TEST finds the trip's table through local_paths and passes
-it): every one of the 18 files that start at neutral converts, and every one of the other 66 is refused.
+Real part (needs the trip data, the lab's table and the frozen lips-ours revision, else NOT VERIFIED; the TEST finds the
+table under the trip or the lab data folder and passes it): every one of the 18 files that start at neutral converts,
+and every one of the other 66 is refused.
 """
 
 import json
@@ -25,24 +28,45 @@ import subprocess
 import sys
 from pathlib import Path
 
+import cube_scene as cs
 import local_paths
 import numpy as np
 import pytest
+import t47_session as ts
 
-from asrp_core import cli, trajectory
+from asrp_core import cli, lab_motion, segment
+from asrp_core.asset import coords
 
 REPO = Path(__file__).resolve().parents[1]
-NOT_AN_OPTION = "unrecognized arguments"  # argparse's words for an option the command does not have (today: --transitions)
+NOT_AN_OPTION = "unrecognized arguments"  # argparse's words for an option the command does not have
+LIPS = [f"oor_{i:03d}" for i in range(lab_motion.LAB_LIP_LANDMARKS)]
 
 
 def steps(n: int = 4) -> np.ndarray:
     """A made-up lab motion: the first step (near) zero as in the lab's files, the jaw closing to +4.36 degrees as the
     lab's AA-to-neutral file ends, the landmarks moving a little."""
-    out = np.zeros((n, trajectory.LAB_STEP_NUMBERS))
+    out = np.zeros((n, lab_motion.LAB_STEP_NUMBERS))
     for i in range(1, n):
         out[i, :900] = (np.arange(900) % 7) * 0.01 * i
         out[i, 900] = 4.36 * i / (n - 1)
     return out
+
+
+def lab_store(folder: Path, *, pivot=(0.0, 0.0, 0.0), mm=0.962, groups=(LIPS,)) -> tuple[Path, str]:
+    """A v2 revision shaped like the lab asset where convert-motion looks: the lab's source axes and unit, one hinge
+    `jaw` about world X through `pivot`, and one display binding per name group (the lab's 300 lip names by default)."""
+    store = folder / "store"
+    data = cs.cube_mesh(folder / "cube")
+    solver = dict(analysis="dynamic", fps=ts.FPS, damping=0.0, gravity_mm_per_s2=ts.GRAVITY)
+    fixture = cs.LegacyFixture(store, data, k=ts.K, solver=solver)
+    fixture.manifest["coordinates"].update(axes_from_source=coords.AXES, mm_per_scene_unit=cs.fixture_field(mm))
+    fixture.tissue(ts.TISSUE, data, E=ts.E_MPA, density=ts.DENSITY)
+    jaw = fixture.driver("jaw", pivot=list(pivot), axis=[1.0, 0.0, 0.0])
+    fixture.object("jawbone", "bone", 0, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [[0, 1, 2]], driver=jaw,
+                   motion="prescribed")
+    for names in groups:
+        fixture.binding(ts.TISSUE, list(names), [[1.0] + [0.0] * (len(names) - 1)] * len(data["display"]))
+    return store, fixture.publish()
 
 
 def cli_run(*args, trip_env: Path | None = None) -> subprocess.CompletedProcess:
@@ -55,10 +79,13 @@ def cli_run(*args, trip_env: Path | None = None) -> subprocess.CompletedProcess:
 
 
 @pytest.fixture(scope="module")
-def scene_path(tmp_path_factory) -> Path:
-    out = tmp_path_factory.mktemp("t42_convert") / "scene"
-    assert cli.main(["import-asset", str(REPO / "data" / "lab_export"), str(out)]) == 0
-    return out / "scene.json"
+def scene(tmp_path_factory) -> tuple[Path, str]:
+    return lab_store(tmp_path_factory.mktemp("t42_convert"))
+
+
+def convert_argv(motion_path, scene, out, *more):
+    store, revision = scene
+    return ["convert-motion", motion_path, revision, out, "--store", store, *more]
 
 
 NEUTRAL_START = ("job_000001-000001", "000001-000002")
@@ -70,16 +97,20 @@ LISTED = {  # job/run folder -> the transition's name in the table (the lab's ow
 }
 
 
+def write_table(path: Path, paths: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"deformation_paths": paths, "state_map": {"rest": "dataV22_AU0_neutral"}}),
+                    encoding="utf-8")
+    return path
+
+
 @pytest.fixture
 def trip(tmp_path) -> Path:
-    """A trip folder of the real one's shape: manifest.json, the transition table, the motion files."""
+    """A trip folder of the real one's shape: manifest.json, the lab's transition table, the motion files."""
     root = tmp_path / "trip"
     (root / "probes").mkdir(parents=True)
     (root / "manifest.json").write_text("{}", encoding="utf-8")
-    table = {name: {"path": f"//lab-server/share/results/{job}/{run}", "exists": True, "files": []}
-             for (job, run), name in LISTED.items()}
-    (root / "probes" / "inventory.json").write_text(json.dumps({"transitions": {"deformation_paths": table,
-                                                                                "state_map": {}}}), encoding="utf-8")
+    write_table(table_of(root), {name: f"//lab-server/share/results/{job}/{run}" for (job, run), name in LISTED.items()})
     data = pickle.dumps([row for row in steps()])
     for job, run in [*LISTED, UNLISTED]:
         folder = root / "lab_motions" / "results" / job / run
@@ -89,7 +120,7 @@ def trip(tmp_path) -> Path:
 
 
 def table_of(trip: Path) -> Path:
-    return trip / "probes" / "inventory.json"
+    return trip / "lab" / "deformation_path_db.json"
 
 
 def motion(trip: Path, job_run) -> Path:
@@ -103,57 +134,62 @@ def test_the_synthetic_trip_is_what_the_card_describes(trip, monkeypatch):
     assert local_paths.ziva_trip() == trip
     contents = {motion(trip, jr).read_bytes() for jr in [*LISTED, UNLISTED]}
     assert len(contents) == 1
-    assert trajectory.read_lab_motion(motion(trip, UNLISTED))[0].max() == 0.0
-    table = json.loads(table_of(trip).read_text(encoding="utf-8"))["transitions"]["deformation_paths"]
-    assert sorted(e["path"].split("/")[-1] for e in table.values()) == sorted([NEUTRAL_START[1], AA_START[1]])
+    assert lab_motion.read_lab_motion(motion(trip, UNLISTED))[0].max() == 0.0
+    table = json.loads(table_of(trip).read_text(encoding="utf-8"))["deformation_paths"]
+    assert sorted(p.split("/")[-1] for p in table.values()) == sorted([NEUTRAL_START[1], AA_START[1]])
 
 
 def refused(done: subprocess.CompletedProcess, out: Path) -> str:
     """The checks every refusal shares; returns the printed text for the case's own reason."""
     text = done.stdout + done.stderr
     assert done.returncode != 0, f"converted:\n{text}"
-    assert NOT_AN_OPTION not in text, f"refused only because --transitions is not an option yet:\n{text}"
-    assert "convert PASSED" not in text and not out.exists(), text
+    assert NOT_AN_OPTION not in text, f"refused only because an option is not known:\n{text}"
+    assert done.stdout == "" and not out.exists(), text
     return text
 
 
-def test_a_segment_listed_as_starting_at_neutral_converts(trip, scene_path, tmp_path):
+def converted(done: subprocess.CompletedProcess, out: Path) -> dict:
+    assert done.returncode == 0, done.stdout + done.stderr
+    receipt = json.loads(done.stdout)
+    assert receipt["segment"] == str(out.absolute())
+    return segment.outline(out.read_bytes(), out.name)
+
+
+def test_a_segment_listed_as_starting_at_neutral_converts(trip, scene, tmp_path):
     out = tmp_path / "aa.json"
-    done = cli_run("convert-motion", motion(trip, NEUTRAL_START), scene_path, out, "--starts-at-rest",
-                   "--transitions", table_of(trip))
-    assert done.returncode == 0 and "convert PASSED" in done.stdout, done.stdout + done.stderr
-    assert trajectory.read(out).frames == 15 + 4 + 10
+    done = cli_run(*convert_argv(motion(trip, NEUTRAL_START), scene, out, "--starts-at-rest",
+                                 "--transitions", table_of(trip)))
+    doc = converted(done, out)
+    assert doc["end_frame"] - doc["start_frame"] + 1 == 15 + 4 + 10
 
 
-def test_a_segment_listed_as_starting_elsewhere_is_refused_and_says_where_it_starts(trip, scene_path, tmp_path):
+def test_a_segment_listed_as_starting_elsewhere_is_refused_and_says_where_it_starts(trip, scene, tmp_path):
     out = tmp_path / "wrong.json"
-    done = cli_run("convert-motion", motion(trip, AA_START), scene_path, out, "--starts-at-rest",
-                   "--transitions", table_of(trip))
+    done = cli_run(*convert_argv(motion(trip, AA_START), scene, out, "--starts-at-rest", "--transitions", table_of(trip)))
     text = refused(done, out)
     assert "dataV22_phoneme_AA" in text, f"the reason does not say the segment starts at AA:\n{text}"
 
 
-def test_a_segment_not_in_the_table_is_refused_and_says_so(trip, scene_path, tmp_path):
+def test_a_segment_not_in_the_table_is_refused_and_says_so(trip, scene, tmp_path):
     out = tmp_path / "wrong.json"
-    done = cli_run("convert-motion", motion(trip, UNLISTED), scene_path, out, "--starts-at-rest",
-                   "--transitions", table_of(trip))
+    done = cli_run(*convert_argv(motion(trip, UNLISTED), scene, out, "--starts-at-rest", "--transitions", table_of(trip)))
     text = refused(done, out)
     assert re.search(r"not (listed|found|in)|no (entry|transition)|unknown|" + UNLISTED[0], text, re.IGNORECASE), \
         f"the reason does not say the file is not in the table:\n{text}"
 
 
-def test_without_transitions_the_conversion_is_refused(trip, scene_path, tmp_path):
+def test_without_transitions_the_conversion_is_refused(trip, scene, tmp_path):
     out = tmp_path / "wrong.json"
-    done = cli_run("convert-motion", motion(trip, NEUTRAL_START), scene_path, out, "--starts-at-rest")
+    done = cli_run(*convert_argv(motion(trip, NEUTRAL_START), scene, out, "--starts-at-rest"))
     text = refused(done, out)
     assert "--transitions" in text, f"the reason does not name the missing --transitions:\n{text}"
 
 
-def test_the_table_is_never_found_implicitly(trip, scene_path, tmp_path):
+def test_the_table_is_never_found_implicitly(trip, scene, tmp_path):
     """ASRP_ZIVA_TRIP points at a trip whose table lists this file as starting at neutral; without --transitions on
     the command line the command must still refuse: the core does not look for the table by itself."""
     out = tmp_path / "wrong.json"
-    done = cli_run("convert-motion", motion(trip, NEUTRAL_START), scene_path, out, "--starts-at-rest", trip_env=trip)
+    done = cli_run(*convert_argv(motion(trip, NEUTRAL_START), scene, out, "--starts-at-rest"), trip_env=trip)
     text = refused(done, out)
     assert "--transitions" in text, text
 
@@ -168,65 +204,65 @@ JOB_RUN = ("job_000009-000001", "000009-000002")
 
 def one_entry_trip(root: Path, name: str, path: str | None = None) -> tuple[Path, Path]:
     """A trip with one motion file at JOB_RUN and a table of one transition `name` (path: to that folder unless given)."""
-    (root / "probes").mkdir(parents=True)
-    table = {name: {"path": path if path is not None else f"//lab-server/share/results/{JOB_RUN[0]}/{JOB_RUN[1]}", "exists": True,
-                    "files": []}}
-    (root / "probes" / "inventory.json").write_text(json.dumps({"transitions": {"deformation_paths": table,
-                                                                                "state_map": {}}}), encoding="utf-8")
+    table = write_table(root / "lab" / "deformation_path_db.json", {
+        name: path if path is not None else f"//lab-server/share/results/{JOB_RUN[0]}/{JOB_RUN[1]}"})
     folder = root / "lab_motions" / "results" / JOB_RUN[0] / JOB_RUN[1]
     folder.mkdir(parents=True)
     (folder / "combined_checkpoints.pkl").write_bytes(pickle.dumps([row for row in steps()]))
-    return folder / "combined_checkpoints.pkl", root / "probes" / "inventory.json"
+    return folder / "combined_checkpoints.pkl", table
 
 
 @pytest.mark.parametrize("name", ["AA TO neutral", "AA_TO_neutral", "AA->neutral", "non_neutral to AA",
                                   "neutralish to AA"])
-def test_a_name_that_does_not_say_it_starts_at_neutral_is_refused(tmp_path, scene_path, name):
+def test_a_name_that_does_not_say_it_starts_at_neutral_is_refused(tmp_path, scene, name):
     path, table = one_entry_trip(tmp_path / "trip", name)
     out = tmp_path / "wrong.json"
-    done = cli_run("convert-motion", path, scene_path, out, "--starts-at-rest", "--transitions", table)
-    refused(done, out)
+    refused(cli_run(*convert_argv(path, scene, out, "--starts-at-rest", "--transitions", table)), out)
 
 
 @pytest.mark.parametrize("name", ["dataV22_AU0_neutral to dataV22_phoneme_AA", "dataV22_AU0_neutral TO dataV22_phoneme_AA",
                                   "dataV22_AU0_neutral_TO_dataV22_phoneme_AA"])
-def test_a_name_that_starts_at_neutral_converts_whatever_the_case_of_the_separator(tmp_path, scene_path, name):
+def test_a_name_that_starts_at_neutral_converts_whatever_the_case_of_the_separator(tmp_path, scene, name):
     path, table = one_entry_trip(tmp_path / "trip", name)
     out = tmp_path / "aa.json"
-    done = cli_run("convert-motion", path, scene_path, out, "--starts-at-rest", "--transitions", table)
-    assert done.returncode == 0 and "convert PASSED" in done.stdout, done.stdout + done.stderr
+    converted(cli_run(*convert_argv(path, scene, out, "--starts-at-rest", "--transitions", table)), out)
 
 
 @pytest.mark.parametrize("path", [f"//lab-server/share/results/{JOB_RUN[0]}//{JOB_RUN[1]}",  # an empty segment between
                                   f"//lab-server/share/results//{JOB_RUN[1]}",  # the job folder left empty
                                   "", "/", "//"])
-def test_a_table_path_with_empty_segments_does_not_match_the_file(tmp_path, scene_path, path):
+def test_a_table_path_with_empty_segments_does_not_match_the_file(tmp_path, scene, path):
     motion_path, table = one_entry_trip(tmp_path / "trip", "dataV22_AU0_neutral to dataV22_phoneme_AA", path)
     out = tmp_path / "wrong.json"
-    done = cli_run("convert-motion", motion_path, scene_path, out, "--starts-at-rest", "--transitions", table)
-    refused(done, out)
+    refused(cli_run(*convert_argv(motion_path, scene, out, "--starts-at-rest", "--transitions", table)), out)
 
 
 # --- the lab's 84 motion files ------------------------------------------------------------------------------------
 
 
 def lab_table() -> Path | None:
-    """The trip's copy of the lab's transition table, found by the TEST (the core is given it)."""
-    trip = local_paths.ziva_trip()
-    path = None if trip is None else trip / "probes" / "inventory.json"
-    return path if path is not None and path.is_file() else None
+    """The lab's own transition table (R-3), found by the TEST under the trip or the lab data folder (the core is given it)."""
+    roots = [r for r in (local_paths.ziva_trip(), local_paths.lab_data()) if r is not None and r.is_dir()]
+    found = [p for r in roots for p in r.rglob("deformation_path_db.json")]
+    return found[0] if found else None
+
+
+def lab_scene() -> tuple[Path, str] | None:
+    """The frozen lips-ours revision: the lab asset as a v2 scene."""
+    root = local_paths.baselines_v2()
+    if root is None or not (root / "lips-ours" / "pair.json").is_file():
+        return None
+    return root / "lips-ours" / "store", json.loads((root / "lips-ours" / "pair.json").read_bytes())["revision"]
 
 
 def lab_files() -> dict:
-    """{motion file: [transition names]} for every motion file of the trip's table that is in the trip data."""
-    table_path = lab_table()
-    if table_path is None:
+    """{motion file: [transition names]} for every motion file of the lab's table that is in the trip data."""
+    table_path, trip = lab_table(), local_paths.ziva_trip()
+    if table_path is None or trip is None:
         return {}
-    trip = table_path.parents[1]
-    table = json.loads(table_path.read_text(encoding="utf-8"))["transitions"]["deformation_paths"]
     files = {}
-    for name, entry in table.items():
-        parts = str(entry.get("path") or "").replace("\\", "/").split("/")
+    for name, text in json.loads(table_path.read_bytes())["deformation_paths"].items():
+        parts = text.replace("\\", "/").split("/")
         if len(parts) < 2:
             continue
         path = trip / "lab_motions" / "results" / parts[-2] / parts[-1] / "combined_checkpoints.pkl"
@@ -247,14 +283,15 @@ OTHER = sorted(p for p, n in LAB.items() if not starts_at_neutral(n))
 
 def test_the_lab_has_18_files_that_start_at_neutral_and_66_that_do_not():
     if not LAB:
-        pytest.skip("NOT VERIFIED: the Ziva trip data is not on this machine; " + local_paths.HOW_TO_SET)
+        pytest.skip("NOT VERIFIED: the Ziva trip data or the lab's table is not on this machine; " + local_paths.HOW_TO_SET)
     assert (len(NEUTRAL), len(OTHER)) == (18, 66)  # the card's numbers
 
 
-def convert(path: Path, scene_path: Path, out: Path, capsys) -> tuple[int, str]:
-    """In process, with the real table on the command line. An argparse refusal (SystemExit) is a nonzero code."""
+def convert(path: Path, out: Path, capsys) -> tuple[int, str]:
+    """In process, with the lab's table on the command line. An argparse refusal (SystemExit) is a nonzero code."""
+    store, revision = lab_scene()
     try:
-        code = cli.main(["convert-motion", str(path), str(scene_path), str(out), "--starts-at-rest",
+        code = cli.main(["convert-motion", str(path), revision, str(out), "--store", str(store), "--starts-at-rest",
                          "--transitions", str(lab_table())])
     except SystemExit as e:
         code = e.code if isinstance(e.code, int) else 2
@@ -262,19 +299,41 @@ def convert(path: Path, scene_path: Path, out: Path, capsys) -> tuple[int, str]:
     return code, captured.out + captured.err
 
 
+def need_lab(path):
+    if path is None or lab_scene() is None:
+        pytest.skip("NOT VERIFIED: the trip data, the lab's table or the frozen lips-ours revision is not on this machine")
+
+
+def moves_lips_or_jaw(path: Path) -> bool:
+    """From the raw file alone (the lab's layout: 300 lip landmarks x 3, then 3 jaw angles, then eyes and forehead):
+    does any lip or jaw number leave zero? The lips-ours scene binds only these; a motion that moves nothing it binds
+    is refused (page 2.1: "只动未绑定列 ... invalid"). Measured 2026-12-11: 13 of the 18 neutral starts move lips or
+    jaw; AU2L, AU2R, AU2, AU4 and AU7 move only the eyes and forehead."""
+    return bool(np.abs(lab_motion.read_lab_motion(path)[:, :903]).max() > 0)
+
+
+def test_13_neutral_starts_move_the_lips_or_jaw_and_5_only_the_eyes_and_forehead():
+    if not NEUTRAL:
+        pytest.skip("NOT VERIFIED: the Ziva trip data or the lab's table is not on this machine; " + local_paths.HOW_TO_SET)
+    assert sum(map(moves_lips_or_jaw, NEUTRAL)) == 13
+
+
 @pytest.mark.parametrize("path", NEUTRAL or [None], ids=lambda p: "none" if p is None else "/".join(p.parts[-3:-1]))
-def test_every_lab_file_that_starts_at_neutral_converts(path, scene_path, tmp_path, capsys):
-    if path is None:
-        pytest.skip("NOT VERIFIED: the Ziva trip data is not on this machine")
-    code, out = convert(path, scene_path, tmp_path / "m.json", capsys)
-    assert code == 0 and "convert PASSED" in out, (LAB[path], out)
+def test_every_lab_file_that_starts_at_neutral_converts_unless_it_moves_nothing_the_scene_binds(path, tmp_path, capsys):
+    need_lab(path)
+    out = tmp_path / "m.json"
+    code, text = convert(path, out, capsys)
+    if moves_lips_or_jaw(path):
+        assert code == 0 and json.loads(text)["segment"], (LAB[path], text)
+    else:
+        err = json.loads(text.strip().splitlines()[-1])
+        assert code == 1 and err["code"] == "invalid" and not out.exists(), (LAB[path], text)
 
 
 @pytest.mark.parametrize("path", OTHER or [None], ids=lambda p: "none" if p is None else "/".join(p.parts[-3:-1]))
-def test_every_lab_file_that_does_not_start_at_neutral_is_refused(path, scene_path, tmp_path, capsys):
-    if path is None:
-        pytest.skip("NOT VERIFIED: the Ziva trip data is not on this machine")
+def test_every_lab_file_that_does_not_start_at_neutral_is_refused(path, tmp_path, capsys):
+    need_lab(path)
     out = tmp_path / "m.json"
-    code, text = convert(path, scene_path, out, capsys)
-    assert code != 0 and NOT_AN_OPTION not in text and "convert PASSED" not in text, (LAB[path], text)
+    code, text = convert(path, out, capsys)
+    assert code != 0 and NOT_AN_OPTION not in text and '"segment"' not in text, (LAB[path], text)
     assert not out.exists()

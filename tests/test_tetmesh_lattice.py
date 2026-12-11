@@ -1,6 +1,5 @@
 """The regular-lattice tet mesh (ADR-44): its builder, its own checks, and the committed file."""
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -198,12 +197,5 @@ def test_the_lattice_builder_writes_the_same_mesh_twice_and_leaves_lips_json_alo
     assert SAVED_FINE.read_bytes() == before
 
 
-def test_the_product_imports_the_lattice(tmp_path):
-    if not LIPS.is_file():
-        pytest.skip("lab export missing")
-    from asrp_core.asset import lab
-
-    result = lab.import_asset(LIPS.parent, tmp_path / "scene", SAVED_LATTICE)
-    assert result.check.ok, result.check.errors
-    scene = json.loads((tmp_path / "scene" / "scene.json").read_text(encoding="utf-8"))
-    assert scene["soft_tissues"][0]["tet_mesh"]["content_sha256"] == tetmesh.load(SAVED_LATTICE)[1]["content_sha256"]
+# T-55 (ADR-63): test_the_product_imports_the_lattice imported a v1 scene through asset/lab.py, which is gone with
+# the v1 scene; a v2 import that meshes with the lattice is T-57's (ADR-64).

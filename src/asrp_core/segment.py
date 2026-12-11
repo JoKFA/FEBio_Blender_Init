@@ -1,6 +1,7 @@
 """Resolve a dense segment against a verified build and its parent's sealed endpoints."""
 
 import math
+import unicodedata
 
 import numpy as np
 
@@ -97,13 +98,94 @@ def _tracks(doc, field, declared, forbidden, size, prior, at, undrivable=()):
     return tracks, sorted(ignored)
 
 
+FORMAT = "asrp-segment/1"
+KEYS = {"format", "fps", "start_frame", "end_frame", "initialization", "drivers", "landmarks", "interpolation", "title",
+        "source"}
+SOURCE_KEYS = {"motion_sha256", "table_sha256", "motion_hint", "transitions", "source_unit", "bound_columns",
+               "unused_columns"}
+
+
+def valid_title(title) -> bool:
+    """One line of at most trajectory.TITLE_MAX characters, no control or separator characters."""
+    return (isinstance(title, str) and 0 < len(title) <= trajectory.TITLE_MAX and bool(title.strip())
+            and not any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in title))
+
+
+def _columns(entry, at, key, used):
+    """Add the entry's columns to `used`, a list of [first, last] intervals: a group's range is never expanded."""
+    columns = entry.get("columns")
+    v2.require(isinstance(columns, list) and columns and all(v2.count(c) for c in columns), at + "/columns",
+               "Expected column numbers from 0")
+    if key == "group":
+        v2.require(len(columns) == 2 and columns[0] <= columns[1], at + "/columns", "Expected [first, last]")
+        spans = [(columns[0], columns[1])]
+    else:
+        spans = [(c, c) for c in columns]
+    for first, last in spans:
+        clash = next((max(first, a) for a, b in used if first <= b and a <= last), None)
+        v2.require(clash is None, at + "/columns", "A column is named twice", actual=clash)
+        used.append((first, last))
+
+
+def _metadata(doc, at):
+    """The optional title and converter source (3.1): checked here, never part of the effective input."""
+    if "title" in doc:
+        v2.require(valid_title(doc["title"]), at + "/title", "A title is one line of at most 34 characters")
+    if "source" not in doc:
+        return
+    source, loc = doc["source"], at + "/source"
+    v2.require(isinstance(source, dict) and set(source) == SOURCE_KEYS, loc, "Expected the converter's source keys")
+    for key in ("motion_sha256", "table_sha256"):
+        v2.require(v2.digest(source[key]), loc + "/" + key, "Expected a SHA-256")
+    v2.require(isinstance(source["motion_hint"], str), loc + "/motion_hint")
+    v2.require(isinstance(source["transitions"], list) and source["transitions"]
+               and all(isinstance(n, str) for n in source["transitions"]), loc + "/transitions")
+    unit = source["source_unit"]
+    v2.require(isinstance(unit, dict) and set(unit) == {"mm_per_scene_unit", "axes_from_source"}
+               and v2.number(unit["mm_per_scene_unit"]) and unit["mm_per_scene_unit"] > 0
+               and isinstance(unit["axes_from_source"], str), loc + "/source_unit")
+    used = []
+    for field, key in (("bound_columns", "channel"), ("unused_columns", "group")):
+        entries = source[field]
+        v2.require(isinstance(entries, list), loc + "/" + field)
+        for i, entry in enumerate(entries):
+            where = f"{loc}/{field}/{i}"
+            v2.require(isinstance(entry, dict) and set(entry) == {key, "columns"} and v2.valid_channel(entry[key]),
+                       where, "Bad column entry")
+            _columns(entry, where, key, used)
+
+
+def outline(raw, filename) -> dict:
+    """A segment checked without a build (list-motions, set-motion-title): format, keys, frames, metadata and the shape of
+    every track. The build-bound checks stay with `resolve`."""
+    doc = strict_json(raw, filename)
+    at = filename + "#"
+    v2.require(isinstance(doc, dict), at, "Expected an object")
+    if doc.get("format") != FORMAT:
+        raise RevisionError("unsupported_format", "Expected asrp-segment/1", at + "/format", FORMAT, doc.get("format"))
+    _keys(doc, KEYS, at)
+    _metadata(doc, at)
+    first, last = doc.get("start_frame"), doc.get("end_frame")
+    v2.require(v2.number(doc.get("fps")) and doc["fps"] > 0, at + "/fps")
+    v2.require(v2.count(first), at + "/start_frame")
+    v2.require(v2.count(last) and last > first, at + "/end_frame")
+    for field, width in (("drivers", 16), ("landmarks", 3)):
+        group = doc.get(field)
+        v2.require(isinstance(group, dict), at + "/" + field, "Expected a channel object")
+        for key, rows in group.items():
+            v2.require(isinstance(rows, list) and len(rows) == last - first + 1 and all(
+                isinstance(r, list) and len(r) == width and all(v2.number(v) for v in r) for r in rows),
+                at + v2.pointer(field, key), "Wrong samples")
+    return doc
+
+
 def resolve(raw, filename, snapshot, parent):
     doc = strict_json(raw, filename)
     at = filename + "#"
-    _keys(doc, {"format", "fps", "start_frame", "end_frame", "initialization", "drivers", "landmarks",
-                "interpolation"}, at)
-    if doc.get("format") != "asrp-segment/1":
+    _keys(doc, KEYS, at)
+    if doc.get("format") != FORMAT:
         raise RevisionError("unsupported_format", "Expected asrp-segment/1", at + "/format")
+    _metadata(doc, at)
     fps = snapshot.record["physical"]["values"]["fps"]
     v2.require(v2.number(doc.get("fps")) and doc["fps"] > 0 and abs(doc["fps"] - fps) <= 1e-9,
                at + "/fps", "Frame rate differs from the build")

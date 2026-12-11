@@ -1,24 +1,21 @@
-"""T-45 acceptance 3: the source-to-ID table, rename, independent identity, and the lips-style migration of a v1 scene.
+"""T-45 acceptance 3: the source-to-ID table, rename, independent identity and the recorded source directory.
 
-The migration is checked on tests/fixtures/s1 (a synthetic v1 scene) against its own scene.json read with `json`;
-`t45_bundle.check_migration` does the comparison and the heavy test (tests/test_t45_real.py) reuses it on the lab's
-two lips folders. Expected IDs-by-key come from the interface draft, section 3.
+Expected IDs-by-key come from the interface draft, section 3.
+
+T-55 (ADR-63): the v1 scene is gone, so the two cases whose subject was the migration of a v1 scene (S1 and its
+reordered variant) are deleted, and with them S1_KEYS and S1_TISSUE_REFERENCE. The history-event case keeps
+`import-bundle` only; the driver source-key case now runs on a v2 revision made by tests/t47_session.make_v2.
 """
 
 import json
 from pathlib import Path
 
 import c02_support as c
-import pytest
 import t45_bundle as t
+import t47_session as ts
 
 MINIMAL_KEYS = {"object/zGeoSkin", "object/zGeoBone", "surface/zGeoSkin", "surface/zGeoBone", "material/zMat",
                 "attachment/zAttach1"}
-S1_KEYS = {f"{kind}/{group}/{name}" for kind in ("object", "surface") for group, name in
-           (("soft_tissues", "tissue"), ("bones", "skull"), ("bones", "jaw"))} | {
-    "material/soft_tissues/tissue", "attachment/attachments/tissue_on_jaw", "attachment/attachments/tissue_on_skull",
-    "driver/drivers/jaw_hinge"}
-S1_TISSUE_REFERENCE = "b2a2dfd932a121cd1f3c0a3a4c65e2ae16dfe9f97e63db58b0f8b5b2ab96e680"  # as in test_c02_scene_view
 
 
 def entity_ids(m: dict) -> list[str]:
@@ -81,58 +78,23 @@ def test_two_geos_of_identical_shape_under_different_names_keep_two_identities(t
     assert a["reference_sha256"] == other["reference_sha256"] == t.reference_sha256(*b.shapes["zGeoA"])
 
 
-def reordered_s1(dst):
-    """S1 with the jaw attachment's pairs reversed and the skull attachment a spring with partial, unordered pairs."""
-    c.copy_s1(dst)
-    scene = t.load(dst / "scene.json")
-    jaw, skull = scene["attachments"]
-    jaw["weights"].reverse()
-    skull.update(kind="spring", stiffness={"value": 2.5, "source": "ours"}, weights=[[57, 1.0], [49, 0.5], [50, 0.0], [53, 0.25]])
-    (dst / "scene.json").write_text(json.dumps(scene, indent=2), encoding="utf-8")
-    return dst
-
-
-@pytest.mark.parametrize("variant", ["s1", "reordered"])
-def test_a_v1_scene_migrates_with_its_order_tet_and_attachments(tmp_path, variant):
-    folder = c.S1 if variant == "s1" else reordered_s1(tmp_path / "src")
+def test_the_importer_records_its_source_directory_in_the_history_event(tmp_path):
+    source = t.Bundle.minimal(tmp_path / "b").root
     store = tmp_path / "store"
-    out = c.imported(c.cli("scene", "migrate-v1", folder, "--store", store))
-    m = t.manifest(store, out["revision"])
-    assert (m["format_version"], m["origin"]["kind"]) == ("asrp-scene/2", "scene_v1")
-    assert set(m["source_to_id"]) == S1_KEYS and sorted(m["source_to_id"].values()) == sorted(entity_ids(m))
-    t.check_migration(folder, store, out["revision"])
-    tet = m["objects"][0]["preferred_tet"]["blob"]["sha256"]
-    assert (store / "blobs" / tet).read_bytes() == (folder / "tissue_tet.json").read_bytes(), "the original tet bytes"
-    tissue = next(s for s in t.view(store, out["revision"])["surfaces"] if s["id"] == m["source_to_id"]["surface/soft_tissues/tissue"])
-    assert tissue["reference_sha256"] == S1_TISSUE_REFERENCE, "v1 geometry is already mm, Z up: nothing is converted"
-    if variant == "s1":  # the v1 archive command keeps its contract next to the migration
-        assert c.imported(c.cli("scene", "import-v1", folder, "--store", store))["revision"] == c.S1_REVISION
-    else:
-        assert [a["fields"]["kind"]["value"] for a in m["attachments"]] == ["hard", "spring"]
-
-
-@pytest.mark.parametrize("command", ["import-bundle", "migrate-v1"])
-def test_both_importers_record_their_source_directory_in_the_history_event(tmp_path, command):
-    source = t.Bundle.minimal(tmp_path / "b").root if command == "import-bundle" else c.copy_s1(tmp_path / "s1")
-    store = tmp_path / "store"
-    args = ("import-bundle",) if command == "import-bundle" else ("scene", "migrate-v1")
-    out = c.imported(c.cli(*args, source, "--store", store))
+    out = c.imported(c.cli("import-bundle", source, "--store", store))
     assert c.events(store)[out["event_id"]]["source_hint"] == str(Path(source).resolve())
 
 
 def test_driver_source_keys_are_checked_like_the_other_tables(tmp_path):
-    src, store = c.copy_s1(tmp_path / "src"), tmp_path / "store"
-    scene = t.load(src / "scene.json")
-    scene["drivers"].append({"name": "second", "hinge": None})
-    (src / "scene.json").write_text(json.dumps(scene, indent=2), encoding="utf-8")
-    revision = c.imported(c.cli("scene", "migrate-v1", src, "--store", store))["revision"]
+    store = tmp_path / "store"
+    revision = ts.make_v2(tmp_path / "cube", store)["revision"]  # drivers `head`, `plate_drive`, `corner_drive`
 
     def swap(m):
         ids = m["source_to_id"]
-        ids["driver/drivers/jaw_hinge"], ids["driver/drivers/second"] = ids["driver/drivers/second"], ids["driver/drivers/jaw_hinge"]
+        ids["driver/drivers/head"], ids["driver/drivers/plate_drive"] = ids["driver/drivers/plate_drive"], ids["driver/drivers/head"]
     err = c.error(t.inspect(store, t.hand_edit(store, revision, swap)))
-    assert err["code"] == "invalid" and err["at"] in ("scene.json#/source_to_id/driver~1drivers~1jaw_hinge",
-                                                      "scene.json#/source_to_id/driver~1drivers~1second"), err
+    assert err["code"] == "invalid" and err["at"] in ("scene.json#/source_to_id/driver~1drivers~1head",
+                                                      "scene.json#/source_to_id/driver~1drivers~1plate_drive"), err
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "architecture" / "examples" / "t45"

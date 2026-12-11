@@ -1,15 +1,14 @@
 """Synthetic scene, segment files, hand arithmetic and readers for the T-47 judge tests (nothing here is a lab value).
 
 Expected values come from the segment files written here and arithmetic on them (store-and-results-interface.md 3.1, 3.2;
-RULINGS R-7, R-15; spike.md), never from the code under test. The v1 scene folder is built with the helpers of
-tests/t46_scene.py and migrated with `asrp scene migrate-v1`; it looks nothing like the lips: a 10 mm cube of 4x4x4 hexes
+RULINGS R-7, R-15; spike.md), never from the code under test. The session fixture writes the v2 store directly. It is a
+10 mm cube of 4x4x4 hexes
 (125 nodes), K = 0.5, tissue `orbicularis`, three prescribed rigid bodies (`skull` on `head`, pivot (2, 3, -4); `plate` on
 `plate_drive`, the tissue top held HARD; `corner` on the derived `corner_drive`, half of the plate seen from the head),
 springs to each body, three landmarks with a dense skin, 30 fps, TWO substeps, rhoi 0.25 (neither a project default), FEBio
 node ids from START_ID = 1001 so the ids an ordinary session writes are not contiguous.
 """
 
-import dataclasses
 import hashlib
 import json
 import math
@@ -20,9 +19,6 @@ from pathlib import Path
 import c02_support as c
 import cube_scene as cs
 import numpy as np
-
-from asrp_core import scene as sc
-from asrp_core import skinning, tetmesh
 
 K = 0.5
 FPS = 30
@@ -87,66 +83,6 @@ HOLDS = {
 }
 
 
-def make_v1(folder: Path, *, solver: dict | None = None, holds: str = "boxed", E: float | None = None,
-            extra_bone: bool = False, corner: bool = True) -> dict:
-    """The v1 scene folder. Returns the display vertices (rest, geometric mm), the tet nodes (geometric mm) and their
-    tets, the skin weights W (display vertex x landmark), which display vertices each attachment takes, and the path.
-    `extra_bone`: add the unattached prescribed `lid` with its direct driver `lid_drive` (slice 3).
-    `corner=False`: leave out the `corner` body, its derived driver and its attachment, so no blend scales a rotation
-    of the plate or the head (the outside review's half-turn tests: a blend cannot scale a half turn)."""
-    table = {k: v for k, v in HOLDS[holds].items() if corner or k != "tissue_on_corner"}
-    attachments = [(name, target, kind, stiff, lambda d, sel=sel: [i for i, p in enumerate(d) if sel(p)])
-                   for name, (target, kind, stiff, sel) in table.items() if target != "corner"]
-    out = cs.write(folder, k=K, E=E or E_MPA, density=DENSITY, gravity=GRAVITY, attachments=attachments,
-                   hinge=(PLATE_PIVOT, (1.0, 0.0, 0.0)))
-    display = out["display"]
-    if corner:
-        corner_target, _, corner_stiff, corner_sel = table["tissue_on_corner"]
-        corner_rows = [i for i, p in enumerate(display) if corner_sel(p)]
-    for bone in ("skull", "plate") + (("corner",) if corner else ()) + (("lid",) if extra_bone else ()):
-        rest = BONE_REST[bone]
-        cs._obj(folder / f"{bone}.obj", rest, [[0, 1, 2]])
-    s = sc.load(out["scene"])
-
-    def ours(v, note="declared by tests/t47_session.py"):
-        return sc.Param(v, "ours", note)
-
-    def ref(name):
-        return sc.FileRef(name, tetmesh.file_sha256(folder / name))
-
-    bones = [sc.Bone("skull", ref("skull.obj"), sc.SourceObj("skull.obj", "0"), ours(None), "prescribed", "head"),
-             sc.Bone("plate", ref("plate.obj"), sc.SourceObj("plate.obj", "0"), ours(None), "prescribed", "plate_drive")]
-    drivers = [sc.Driver("head", sc.Hinge(list(HEAD_PIVOT), [0.0, 0.0, 1.0], "ours"), absent_means_rest=True),
-               sc.Driver("plate_drive", sc.Hinge(list(PLATE_PIVOT), [1.0, 0.0, 0.0], "ours"))]
-    if corner:
-        bones.append(sc.Bone("corner", ref("corner.obj"), sc.SourceObj("corner.obj", "0"), ours(None), "prescribed",
-                             "corner_drive"))
-        drivers.append(sc.Driver("corner_drive", None, sc.Blend("plate_drive", ours(CORNER_FACTOR), "head")))
-    if extra_bone:
-        bones.append(sc.Bone("lid", ref("lid.obj"), sc.SourceObj("lid.obj", "0"), ours(None), "prescribed", "lid_drive"))
-        drivers.append(sc.Driver("lid_drive", sc.Hinge(list(LID_PIVOT), [1.0, 0.0, 0.0], "ours")))
-    atts = [dataclasses.replace(a, source=TISSUE) for a in s.attachments]
-    if corner:
-        atts.append(sc.Attachment("tissue_on_corner", TISSUE, corner_target, "spring", ours(corner_stiff),
-                                  [[int(v), 1.0] for v in corner_rows]))
-    w = skin_weights(len(display))
-    skin = {"format": skinning.FORMAT, "units": "mm", "axes": "test", "convention": "column vectors, row by row",
-            "mesh": TISSUE, "names": LM, "rest_world": [EYE] * 3, "bind_pre": [EYE] * 3, "geom": EYE,
-            "weights": [[[k, float(w[i, k])] for k in range(3) if w[i, k] != 0.0] for i in range(len(w))]}
-    (folder / "skin_mm.json").write_text(json.dumps(skin), encoding="utf-8", newline="\n")
-    tissue = s.soft_tissues[0]
-    # the migration ties a landmark binding to its tissue by the source file's name (mesh_<mesh>.obj)
-    tissue = dataclasses.replace(tissue, name=TISSUE,
-                                 source_obj=sc.SourceObj(f"mesh_{TISSUE}.obj", tissue.source_obj.sha256))
-    declared = {"substeps_per_frame": SUBSTEPS, "numerical_damping_rhoi": RHOI, **(solver or {})}
-    solver_fields = {key: ours(value) for key, value in declared.items()}
-    s = dataclasses.replace(s, soft_tissues=[tissue], bones=bones, drivers=drivers, attachments=atts,
-                            landmarks=sc.Landmarks(list(LM), [[0.0, 0.0, 0.0]] * 3, ref("skin_mm.json")),
-                            solver=dataclasses.replace(s.solver, **solver_fields))
-    sc.write(out["scene"], s)
-    selected = {name: [i for i, p in enumerate(display) if sel(p)] for name, (_, _, _, sel) in table.items()}
-    assert all(selected.values()), selected
-    return {**out, "W": w, "folder": folder, "attached": selected, "holds": holds}
 
 
 def expected_sag_mm(v: dict) -> float:
@@ -161,6 +97,32 @@ def expected_sag_mm(v: dict) -> float:
     return DENSITY * g * K * length ** 2 / (2 * (v.get("E") or E_MPA))
 
 
+def make_v2(folder: Path, store: Path, *, solver=None, holds="boxed", E=None, extra_bone=False, corner=True):
+    data = cs.cube_mesh(folder)
+    declared = dict(analysis="dynamic", fps=FPS, damping=0.0, gravity_mm_per_s2=GRAVITY,
+                    substeps_per_frame=SUBSTEPS, numerical_damping_rhoi=RHOI) | (solver or {})
+    fixture = cs.LegacyFixture(store, data, k=K, solver=declared)
+    fixture.tissue(TISSUE, data, E=E or E_MPA, density=DENSITY)
+    head = fixture.driver("head", pivot=HEAD_PIVOT, axis=[0.0, 0.0, 1.0], rest=True)
+    plate = fixture.driver("plate_drive", pivot=PLATE_PIVOT, axis=[1.0, 0.0, 0.0])
+    bones = {"skull": head, "plate": plate}
+    if corner:
+        bones["corner"] = fixture.driver("corner_drive", blend=dict(of=plate, relative_to=head,
+                                                                   factor=cs.fixture_field(CORNER_FACTOR)))
+    if extra_bone:
+        bones["lid"] = fixture.driver("lid_drive", pivot=LID_PIVOT, axis=[1.0, 0.0, 0.0])
+    for i, (name, driver) in enumerate(bones.items()):
+        fixture.object(name, "bone", i, BONE_REST[name], [[0, 1, 2]], driver=driver, motion="prescribed")
+    attached = {}
+    for name, (target, kind, stiffness, select) in HOLDS[holds].items():
+        if target in bones:
+            attached[name] = [i for i, p in enumerate(data["display"]) if select(p)]
+            fixture.attachment(name, TISSUE, target, kind, stiffness, attached[name])
+    W = skin_weights(len(data["display"]))
+    fixture.binding(TISSUE, LM, W)
+    return dict(data, W=W, folder=folder, holds=holds, attached=attached, revision=fixture.publish())
+
+
 PROFILE = {"format": "asrp-build-profile/1", "implementation": "legacy-v1", "start_id": START_ID,
            "mesh": {"default": {"source": "scene_preferred", "seam": "none"}, "overrides": {}}}
 
@@ -172,8 +134,6 @@ def write_profile(folder: Path) -> Path:
     return path
 
 
-def migrate(v1: Path, store: Path) -> str:
-    return c.imported(c.cli("scene", "migrate-v1", v1, "--store", store))["revision"]
 
 
 def objects(revision: str, store: Path) -> dict:
@@ -729,64 +689,12 @@ def run_febio(folder: Path, args: list[str], *, timeout: float = 1800):
 # --- slice 4: return to neutral against a cold start (card acceptance 6; the cold reference is `--candidate-build`) ---
 
 
-def trajectory_of_root(doc: dict, landmark_names: list[str]) -> dict:
-    """The asrp-trajectory/1 a cold start gets for the same input as a root segment (3.1): every frame 0..end_frame,
-    the segment's driver channels as given (an omitted one is absent and means rest, as at a root), the landmarks per
-    name in `landmark_names` order (an omitted one is zero at every frame, as at a root), and the gravity window as
-    the trajectory's settle_until_frame. Written from the two pages, not from either command's code."""
-    frames = doc["end_frame"] - doc["start_frame"] + 1
-    assert doc["start_frame"] == 0 and doc["initialization"]["kind"] == "gravity", "a gravity root only"
-    zero = [[0.0, 0.0, 0.0]] * frames
-    per_name = [doc["landmarks"].get(name, zero) for name in landmark_names]
-    return {"format_version": "asrp-trajectory/1", "fps": doc["fps"], "frames": frames,
-            "drivers": {k: [list(map(float, r)) for r in v] for k, v in doc["drivers"].items()},
-            "landmarks": {"names": list(landmark_names),
-                          "translations_mm": [[list(map(float, rows[f])) for rows in per_name] for f in range(frames)]},
-            "settle_until_frame": doc["initialization"]["settle_until_frame"], "source": "tests/t47_session.py"}
 
 
-def results_arrays(results: Path) -> dict[tuple[str, str, str], np.ndarray]:
-    """{(object_id, surface_id, layer): array} of every available stream of a results.json (live state or run)."""
-    m = json.loads(Path(results).read_bytes())
-    return {(s["object_id"], s["surface_id"], s["layer"]): np.load(Path(results).parent / s["array"]["path"],
-                                                                     allow_pickle=False)
-            for s in m["streams"] if s["available"]}
 
 
-def worst_against_cold(session_results: Path, cold_results: Path, frames: int) -> tuple[float, tuple]:
-    """The largest coordinate difference (mm) between a session root and a cold start over frames 0..frames-1 of every
-    stream both publish; both must publish the same available streams, each with at least `frames` rows."""
-    a, b = results_arrays(session_results), results_arrays(cold_results)
-    assert set(a) == set(b), (sorted(set(a) - set(b)), sorted(set(b) - set(a)))
-    assert any(k[2] == "final" for k in a) and any(k[2] == "physics" for k in a), sorted(a)
-    worst, where = 0.0, None
-    for key in a:
-        assert a[key].shape[0] >= frames and b[key].shape[0] >= frames, (key, a[key].shape, b[key].shape)
-        d = float(np.abs(a[key][:frames] - b[key][:frames]).max())
-        if d > worst or where is None:
-            worst, where = max(worst, d), key
-    return worst, where
 
 
-def cold_start(revision: str, store: Path, profile, trajectory_doc: dict, folder: Path, env: dict, *,
-               settings: dict | None = None, timeout: float = 600) -> Path:
-    """`asrp build` then `asrp run BUILD MOTION --candidate-build` (2.4) on `trajectory_doc`; returns the run's
-    results.json. The old run command prints no JSON, so only its exit code is checked."""
-    build = folder / "build"
-    c.ok(c.cli("build", revision, "--store", store, "--profile", profile, "--out", build, extra_env=env,
-               timeout=timeout))
-    motion = folder / "motion.json"
-    motion.write_text(json.dumps(trajectory_doc), encoding="utf-8")
-    more = []
-    if settings is not None:
-        path = folder / "settings.json"
-        path.write_bytes(c.canonical({"format": "asrp-session-settings/1", **settings}))
-        more = ["--settings", path]
-    proc = c.cli("run", build, motion, "--candidate-build", "--store", store, "--runs-dir", folder / "runs", "--name",
-                 "cold", "--threads", "1", *more, extra_env=env, timeout=timeout)
-    assert proc.returncode == 0, proc.stdout[-800:] + proc.stderr[-800:]
-    (results,) = (folder / "runs").rglob("results.json")
-    return results
 
 
 
@@ -871,16 +779,18 @@ class Session:
 
 
 def make_world(tmp: Path, **v1) -> World:
-    """The hanging cube (`v1` passes on to make_v1), its store, profile and stand-in, and the chain's segment files."""
+    """The hanging cube, its v2 store, profile, stand-in and the chain's segment files."""
     w = World()
     w.tmp, w.counter = tmp, 0
-    w.v1 = make_v1(tmp / "v1", holds="hanging", **v1)
     w.store = tmp / "store"
-    w.revision = migrate(w.v1["folder"], w.store)
+    w.v1 = make_v2(tmp / "cube", w.store, holds="hanging", **v1)
+    w.revision = w.v1["revision"]
     w.profile = write_profile(tmp)
     w.env = standin(tmp / "standin")
     w.sag_mm = expected_sag_mm(w.v1)
     w.sag = w.sag_mm * K  # febio length: the stand-in sags the free tissue by exactly what check (c) expects
+    # a command given w.env as it is (plain `asrp run`) solves under the same gravity sag as a journalled advance
+    w.env = spec_env(w.env, tmp / "specs", {"sag": w.sag}, "default")
     w.ids = objects(w.revision, w.store)
     w.seg = {name: write_segment(tmp / "segments", f"{name}.json", doc)
              for name, doc in zip(("root", "a", "b"), CHAIN, strict=True)}
@@ -997,7 +907,7 @@ _WORLDS: dict = {}
 
 def shared_world(factory, **v1) -> World:
     """One scene per pytest run for the same `make_world` arguments: modules that only add sessions under their own
-    folder names and never change the store share it instead of each paying the migrate and the object listing."""
+    folder names and never change the store share it instead of each writing and inspecting a store."""
     key = tuple(sorted(v1.items()))
     if key not in _WORLDS:
         _WORLDS[key] = make_world(factory.mktemp(f"t47w{len(_WORLDS)}"), **v1)

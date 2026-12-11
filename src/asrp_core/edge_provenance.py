@@ -22,18 +22,8 @@ def _raw(manifest, edge, source_root):
         require(name in capture.attrs and name in capture.maps, "scene.json#/source_to_id" + pointer(key))
         return capture.raw_edge(name)
 
-    from asrp_core import scene_migration
-
-    frozen, tree = scene_migration.read(source_root)
-    _origin(expected, scene_migration.origin(frozen), "scene.json#")
-    name = key.removeprefix("attachment/attachments/")
-    ref = edge["source"][0]
-    row = next((row for i, row in enumerate(tree["attachments"])
-                if row["name"] == name and ref["pointer"] == pointer("attachments", i)), None)
-    require(row is not None, "scene.json#/source_to_id" + pointer(key))
-    return dict(attributes={k: v for k, v in row.items() if k != "weights"}, source_weights=row["weights"],
-                connections_in=None, target_weights=None, envelope_weights=None, map_error=None)
-
+    raise RevisionError("unsupported_format", "Edge evidence is read only from a Ziva static capture",
+                        "scene.json#/origin/kind", "ziva_static", kind)
 
 def query(root, manifest, store_id, revision, edge_id, source_root):
     verified = v2.verified_blobs(root, manifest)

@@ -471,6 +471,9 @@ def verify_live(folder, manifest, snapshot=None):
                "results.json#/subject/state_id")
     session = folder.parent.parent
     meta = results.read_json_member(session, "session.json")
+    if not isinstance(meta, dict) or meta.get("format") != WRITER:  # the same code as every session command (2.9)
+        raise RevisionError("unsupported_format", "Unsupported session", "session.json#/format", WRITER,
+                            meta.get("format") if isinstance(meta, dict) else None)
     identity = read_identity(folder)
     if digest(identity) != folder.name:
         raise RevisionError("digest_mismatch", "State identity differs from the state the results name",
@@ -496,6 +499,13 @@ def verify_live(folder, manifest, snapshot=None):
             return snapshot.rests[sid]["vertices_mm"]
     else:
         record = results.read_json_member(build, "build.json")
+        from asrp_core import (
+            build as builds,  # the module: `build` here is the session's build folder
+        )
+
+        if not isinstance(record, dict) or record.get("format") != builds.FORMAT:
+            raise RevisionError("unsupported_format", "Unsupported build", "build.json#/format", builds.FORMAT,
+                                record.get("format") if isinstance(record, dict) else None)
 
         def rest_vertices(sid):
             row = next(row for row in surfaces_of(record) if row["surface_id"] == sid)

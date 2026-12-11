@@ -1,7 +1,7 @@
 """`asrp results export-playback`: one stream of a verified results manifest as a PC2 cache with a receipt
 (SPEC section 6, first part).
 
-The manifest is the one `results.inspect` returns, for a results.json, a complete old run or a stand-alone package;
+The manifest is the one `results.inspect` returns, for a results.json, a live session state or an exported one;
 nothing here derives a manifest of its own. The receipt carries what that manifest says about the selection; the
 source array and the rest surface are read once from the root, checked against their File entries, and the PC2 is
 the float32 rounding of the array (a float32 source is copied value for value). Both files are built in memory,
@@ -12,24 +12,84 @@ are exactly the ones this request produces.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import stat
 from contextlib import suppress
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
 
-from asrp_core import playback, results, results_bundle, revision_store, scene_view
+from asrp_core import playback, results, revision_store, scene_view
+from asrp_core.playback import PC2_HEAD, PC2_MAGIC
 from asrp_core.revision_store import RevisionError, canonical, sha256, strict_json
 
 RECEIPT_FORMAT = "asrp-playback/2"
 RECEIPT_NAME = "playback.json"
 CACHE_NAME = "playback.pc2"
-LAYERS = results_bundle.LAYERS
+LAYERS = ("physics", "final")
 # evenly spaced seconds: each stays within this fraction of a frame of frame/fps
 SECONDS_TOLERANCE = 1e-6
+
+
+def finite_number(value) -> bool:
+    """A JSON number that is a finite float; a huge integer that no float can hold is not one."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def read_npy(data: bytes, at: str, shape: tuple[int, int, int]) -> np.ndarray:
+    """A .npy file strictly: the npy format only, no pickle, no trailing bytes, little-endian float64 of the given
+    shape, finite."""
+    stream = BytesIO(data)
+    try:
+        array = np.lib.format.read_array(stream, allow_pickle=False)
+    except (ValueError, EOFError) as exc:
+        raise RevisionError("invalid", f"Not a readable .npy array: {exc}", at) from exc
+    if stream.read(1):
+        raise RevisionError("invalid", "Bytes follow the array", at)
+    if array.dtype != np.dtype("<f8"):
+        raise RevisionError("invalid", "The array is not float64", at, "float64", str(array.dtype))
+    if array.shape != shape:
+        raise RevisionError("invalid", "The array's shape differs from the trajectory and the display mesh", at, list(shape),
+                       list(array.shape))
+    if not np.isfinite(array).all():
+        raise RevisionError("invalid", "The array holds a NaN or infinite value", at)
+    return array
+
+
+def read_pc2(data: bytes, name: str) -> np.ndarray:
+    """The one strict, read-only PC2 check: magic, version 1, positive counts, start 0, rate 1, exact length, finite
+    values. Returns the float32 values (samples, points, 3)."""
+    if len(data) < PC2_HEAD.size:
+        raise RevisionError("invalid", "Shorter than a PC2 header", name, actual=len(data))
+    magic, version, points, start, rate, samples = PC2_HEAD.unpack_from(data)
+    if magic != PC2_MAGIC:
+        raise RevisionError("invalid", "Not a PC2 file", name)
+    if version != 1:
+        raise RevisionError("invalid", "Unknown PC2 version", name, 1, version)
+    if points <= 0 or samples <= 0:
+        raise RevisionError("invalid", "A PC2 file holds at least one point and one sample", name,
+                            actual={"points": points, "samples": samples})
+    if not start == 0.0 or not rate == 1.0:
+        # a NaN or infinite header value is reported as text: a JSON error object cannot hold it as a number
+        found = {key: value if math.isfinite(value) else repr(value) for key, value in (("start", start), ("rate", rate))}
+        raise RevisionError("invalid", "A cache starts at 0.0 with sample rate 1.0", name, {"start": 0.0, "rate": 1.0},
+                            found)
+    length = PC2_HEAD.size + 12 * points * samples
+    if len(data) != length:
+        raise RevisionError("invalid", "The length does not fit the header", name, length, len(data))
+    values = np.frombuffer(data, dtype="<f4", offset=PC2_HEAD.size).reshape(samples, points, 3)
+    if not np.isfinite(values).all():
+        raise RevisionError("invalid", "The cache holds a NaN or infinite value", name)
+    return values
 
 
 def _invalid(message: str, at=None, expected=None, actual=None) -> RevisionError:
@@ -64,7 +124,7 @@ def _timeline(manifest: dict) -> tuple[float, list[int], list[float]]:
     timeline = manifest["timeline"]
     fps, frames, seconds = timeline["fps"], timeline["absolute_frames"], timeline["seconds"]
     at = "timeline"
-    if not results_bundle.finite_number(fps) or fps <= 0:
+    if not finite_number(fps) or fps <= 0:
         raise _invalid("fps must be finite and above zero", f"{at}/fps", actual=fps)
     if not frames or len(frames) != len(seconds):
         raise _invalid("The timeline has no frames or its seconds do not match its frames", at)
@@ -96,12 +156,9 @@ def _rest(root: Path, surface: dict) -> tuple[list, list]:
     elif ref["format"] == "asrp-rest-mesh/1":
         data = strict_json(data, ref["path"])
         vertices, faces = data["vertices_mm"], data["faces"]
-    elif ref["format"] == results_bundle.PLAYBACK_FORMAT:
-        package = strict_json(data, ref["path"])
-        vertices, faces = package["vertices"], package["faces"]
     else:
         raise RevisionError("unsupported_format", "The rest surface is in a format this export does not read",
-                            ref["path"], ["obj", "asrp-rest-mesh/1", results_bundle.PLAYBACK_FORMAT], ref["format"])
+                            ref["path"], ["obj", "asrp-rest-mesh/1"], ref["format"])
     actual = scene_view.reference_sha256(vertices, faces)
     if actual != surface["reference_sha256"]:
         raise RevisionError("digest_mismatch", "The rest surface differs from its reference fingerprint", ref["path"],
@@ -121,14 +178,14 @@ def _pc2(root: Path, stream: dict, points: int, frames: int) -> bytes:
         raise _invalid("The stream's shape does not fit the timeline and the rest surface", ref["path"], list(shape),
                        stream["shape"])
     if stream["dtype"] == "float32":
-        values = results_bundle.read_pc2(data, ref["path"])
+        values = read_pc2(data, ref["path"])
         if values.shape != shape:
             raise _invalid("The cache does not fit the timeline and the rest surface", ref["path"], list(shape),
                            list(values.shape))
         return data
     if stream["dtype"] != "float64":
         raise _invalid("The stream is neither float32 nor float64", ref["path"], ["float32", "float64"], stream["dtype"])
-    array = results_bundle.read_npy(data, ref["path"], shape)
+    array = read_npy(data, ref["path"], shape)
     with np.errstate(over="ignore"):
         rounded = array.astype("<f4")
     if not np.isfinite(rounded).all():
@@ -136,7 +193,64 @@ def _pc2(root: Path, stream: dict, points: int, frames: int) -> bytes:
     return playback.pack_pc2(rounded)
 
 
-def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256: str | None) -> tuple[bytes, bytes]:
+def _lineage(root: Path, manifest: dict, digest: str, selection: tuple, surface: dict, stream: dict, fps: float,
+             timeline: tuple, cache: bytes, points: int) -> tuple:
+    """(frames, seconds, cache, lineage) of a live state joined with its parents, root first (2.6 --with-ancestors).
+    Each state keeps only the frames it publishes, so a seam frame is the parent's, once. Every parent is read through
+    `results.inspect` like the leaf; a parent that is gone is named, never skipped."""
+    from asrp_core import session_results, session_store  # session_results imports this module
+
+    if manifest["subject"]["kind"] != "session_state" or root.parent.name != "states":
+        raise RevisionError("unsupported", "--with-ancestors joins a live session state with its parents",
+                            "--with-ancestors", "session_state", manifest["subject"]["kind"])
+    session = root.parent.parent
+
+    def entry(state_id, sha, array_stream, frames):
+        return dict(state_id=state_id, results_sha256=sha, source_array_sha256=array_stream["array"]["sha256"],
+                    start_frame=frames[0], end_frame=frames[-1])
+
+    chain = [(entry(root.name, digest, stream, timeline[0]), *timeline, cache)]
+    identity = session_results.read_identity(root)
+    seen, child = {root.name}, root.name
+    while (parent := identity["parent_state_id"]) is not None:
+        if not (isinstance(parent, str) and revision_store.HEX64.fullmatch(parent)):  # before it names a folder
+            raise _invalid("A parent state id is not 64 hex digits", f"states/{child}/state.json#/identity/"
+                           "parent_state_id", None, parent if isinstance(parent, str) else repr(parent))
+        if parent in seen:
+            raise _invalid("The states' parents form a cycle", f"states/{parent}")
+        seen.add(parent)
+        folder = session_store.state_folder(session, parent)
+        if not os.path.lexists(folder / results.RESULTS_NAME):
+            raise RevisionError("missing", f"Parent state {parent} is not in the session", f"states/{parent}")
+        def named(call, *args):  # every ancestor error names the ancestor, not the leaf
+            try:
+                return call(*args)
+            except RevisionError as exc:
+                exc.details["at"] = f"states/{parent}/" + (exc.details.get("at") or "")
+                raise
+
+        read = named(results.inspect, folder / results.RESULTS_NAME)
+        parent_surface, parent_stream = named(_select, read.manifest, *selection)
+        parent_fps, frames, seconds = named(_timeline, read.manifest)
+        if parent_surface["reference_sha256"] != surface["reference_sha256"] or abs(parent_fps - fps) > 1e-9:
+            raise _invalid("A parent state's surface or frame rate differs from the child's", f"states/{parent}")
+        chain.append((entry(parent, read.sha256, parent_stream, frames), frames, seconds,
+                      named(_pc2, folder, parent_stream, points, len(frames))))
+        parent_identity = session_results.read_identity(folder)
+        if parent_identity["session_id"] != identity["session_id"]:
+            raise _invalid("A parent state belongs to another session", f"states/{parent}")
+        identity, child = parent_identity, parent
+    chain.reverse()
+    frames = [f for _, fr, _, _ in chain for f in fr]
+    if any(frame != frames[0] + i for i, frame in enumerate(frames)):
+        raise _invalid("The lineage's frames are not consecutive", "lineage")
+    values = np.concatenate([np.frombuffer(data[playback.PC2_HEAD.size:], "<f4") for *_, data in chain])
+    return (frames, [s for _, _, sec, _ in chain for s in sec],
+            playback.pack_pc2(values.reshape(len(frames), points, 3)), [e for e, *_ in chain])
+
+
+def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256: str | None,
+           with_ancestors: bool = False) -> tuple[bytes, bytes]:
     """(receipt bytes, cache bytes) of the request, or the error that refuses it."""
     read = results.inspect(src)
     if expect_sha256 is not None and read.sha256 != expect_sha256:
@@ -148,6 +262,11 @@ def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256
     fps, frames, seconds = _timeline(manifest)
     vertices, faces = _rest(results.rest_root(root, surface), surface)
     cache = _pc2(root, stream, len(vertices), len(frames))
+    shape, extra = stream["shape"], {}
+    if with_ancestors:
+        frames, seconds, cache, lineage = _lineage(root, manifest, read.sha256, (object_id, surface_id, layer), surface,
+                                                   stream, fps, (frames, seconds), cache, len(vertices))
+        shape, extra = [len(frames), len(vertices), 3], {"lineage": lineage}
     receipt = {
         "format": RECEIPT_FORMAT, "results_sha256": read.sha256, "subject_kind": manifest["subject"]["kind"],
         "subject_id": manifest["subject"]["id"], "store_id": manifest["scene"]["store_id"],
@@ -155,8 +274,8 @@ def _build(src: Path, object_id: str, surface_id: str, layer: str, expect_sha256
         "producer": stream["producer"], "order_scope": surface["order_scope"],
         "reference_sha256": surface["reference_sha256"], "vertices_mm": vertices, "faces": faces,
         "coordinates": manifest["coordinates"], "fps": fps, "absolute_frames": frames, "seconds": seconds,
-        "source_array_sha256": stream["array"]["sha256"], "shape": stream["shape"],
-        "cache": {"path": CACHE_NAME, "format": "pc2/1", "bytes": len(cache), "sha256": sha256(cache)},
+        "source_array_sha256": stream["array"]["sha256"], "shape": shape,
+        "cache": {"path": CACHE_NAME, "format": "pc2/1", "bytes": len(cache), "sha256": sha256(cache)}, **extra,
     }
     return canonical(receipt), cache
 
@@ -199,10 +318,10 @@ def _existing(out: Path, receipt: bytes, cache: bytes) -> dict:
 
 
 def export(src: Path, object_id: str, surface_id: str, layer: str, out: Path,
-           expect_sha256: str | None = None) -> dict:
+           expect_sha256: str | None = None, with_ancestors: bool = False) -> dict:
     """Export one stream; returns {manifest, receipt_sha256, results_sha256}. D is created by one rename, or an
     identical one is reused."""
-    receipt, cache = _build(src, object_id, surface_id, layer, expect_sha256)
+    receipt, cache = _build(src, object_id, surface_id, layer, expect_sha256, with_ancestors)
     if os.path.lexists(out):
         return _existing(out, receipt, cache)
     revision_store.logical_path(out.name)  # D itself must be a plain name (no stream or device name)

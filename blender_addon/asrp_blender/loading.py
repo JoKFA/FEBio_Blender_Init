@@ -1,203 +1,275 @@
-"""Every hand-driven way of getting a result onto the scene: Advanced "Load result" and "Load run folder", a finished run, the layer
-buttons. Each is one call of `cache_binding.attach` (the one attach check of spec section 6) with the object and the layer chosen
-here from the results manifest; nothing in this module puts a cache on a mesh itself.
+"""The thin bridge to session results (ADR-66; DESIGN 4.6): standard library and bpy only, every check by the core.
 
-It also holds the re-check the later users of an attached cache make before they touch anything that follows it (the highlight,
-the heat map, Ziva's lips): `verified_playing` finds the attached instance again and proves, from the receipt whose digest the
-attach recorded, that the cache the modifier reads and the mesh under it are still the ones that were checked.
+The core verifies the manifest and writes a strict playback export into a private temporary folder; the preview is a
+mesh of its own built from the receipt's rest rows and faces, never an existing object. The scene is changed only after
+every check passed; a refusal leaves the scene and no temporary folder. A preview's folder is removed once its object
+is gone (at the next load) and when Blender exits.
 """
 
-import array
+import atexit
 import json
+import math
 import os
+import shutil
+import struct
+import subprocess
+import tempfile
 from pathlib import Path
 
-from . import asset, attach_panel, cache_binding, scene_view
+import bpy
+
+from . import cache_binding
 from .cache_binding import AttachRefused
 
-RECORDS = ("provenance.json", "run_report.json", "results.json", "results-required.json", "scene-binding.json")
+PREVIEW_MARK = "asrp_preview"
+RECEIPT_FORMAT = "asrp-playback/2"
+CACHE_FORMAT = "pc2/1"
+PC2_MAGIC = b"POINTCACHE2\0"
+PC2_HEAD = struct.Struct("<12siiffi")
+FOLDERS: set[Path] = set()  # the temporary folders this Blender made (resolved), each kept while its preview exists
+atexit.register(lambda: [shutil.rmtree(folder, ignore_errors=True) for folder in FOLDERS])
 
 
-# --- what is selected ----------------------------------------------------------------------------------------------------
+def core_project() -> str:
+    """The asrp repository whose venv runs the core: $ASRP_PROJECT, else the folder chosen in the add-on's
+    preferences, else the repository this add-on was loaded from. An add-on installed from disk lives in Blender's
+    extensions folder, so without a choice it has no project: say where to choose one."""
+    override = os.environ.get("ASRP_PROJECT")
+    if override:
+        return override
+    addon = bpy.context.preferences.addons.get(__package__)
+    chosen = bpy.path.abspath(addon.preferences.project_dir) if addon is not None else ""
+    for folder in [chosen] if chosen else [str(Path(__file__).resolve().parents[2])]:
+        if (Path(folder) / "pyproject.toml").is_file():
+            return folder
+    where = f"{chosen!r} holds no pyproject.toml" if chosen else "none is chosen"
+    raise AttachRefused(f"Cannot find the ASRP project ({where}): choose the asrp repository folder in "
+                        "Edit > Preferences > Add-ons > ASRP > ASRP project folder")
 
 
-def selection(scene):
-    """The result attached through the attach check (the dict `cache_binding.prepare` made), or None."""
-    return attach_panel.attached_selection(scene)
+class ASRP_Preferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    project_dir: bpy.props.StringProperty(
+        name="ASRP project folder", subtype="DIR_PATH",
+        description="The asrp repository (the folder with pyproject.toml) whose environment runs the core")
+
+    def draw(self, context):
+        self.layout.prop(self, "project_dir")
+        self.layout.operator("asrp.check_backend")
 
 
-def results_folder(results: str) -> Path:
-    path = Path(results)
-    return path.parent if path.name.casefold() == "results.json" else path
+def core_process(*args: str) -> subprocess.CompletedProcess:
+    """One core command through the project's venv."""
+    project = core_project()
+    uv = shutil.which("uv")
+    if uv is None:
+        raise AttachRefused("Cannot find uv on PATH")
+    return subprocess.run([uv, "run", "--no-sync", "--project", project, "asrp", *args], capture_output=True,
+                          text=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=3600)
 
 
-def selected_run(scene):
-    """(folder, layer) of the result the panels talk about: the attached one, else the one the old path left on the asset (its
-    run folder and layer), else None."""
-    sel = selection(scene)
-    if sel is not None:
-        return results_folder(sel["results"]), sel["layer"]
-    run = scene.asrp_asset_run
-    if run and _entry().asset_open(scene):
-        return Path(run), scene.asrp_asset_layer or None
-    return None
-
-
-def _entry():
-    import sys
-
-    return sys.modules[__package__]
-
-
-# --- choosing what to attach ---------------------------------------------------------------------------------------------
-
-
-def pick(manifest: dict, layer: str | None) -> tuple[str, str, str]:
-    """(object id, surface id, layer) of the one surface of these results that has something to show; the layer asked for, else
-    the final shape when there is one. ValueError that says why when there is none, or more than one."""
+def core_json(*args: str) -> dict:
+    """One core command; its JSON object, or AttachRefused with the core's own refusal."""
+    proc = core_process(*args)
+    if proc.returncode != 0:
+        lines = [line for line in proc.stderr.splitlines() if line.strip()]
+        try:
+            err = json.loads(lines[-1])
+            why = f"{err['code']}: {err['message']}" + (f" ({err['at']})" if err.get("at") else "")
+        except (IndexError, ValueError, KeyError, TypeError, AttributeError):
+            why = lines[-1] if lines else f"exit code {proc.returncode}"
+        raise AttachRefused(f"The core refused `{' '.join(args[:2])}`: {why}")
     try:
-        streams = [s for s in manifest["streams"] if s["available"]]
-        surfaces = list(dict.fromkeys((s["object_id"], s["surface_id"]) for s in streams))
-        why = sorted({str(s["reason"]) for s in manifest["streams"] if not s["available"]})
-    except (KeyError, TypeError):
-        raise AttachRefused("The results manifest is not shaped as this add-on reads it") from None
-    if not surfaces:
-        raise AttachRefused("These results have no layer that can be shown" + (f" ({', '.join(why)})" if why else ""))
-    if len(surfaces) > 1:
-        raise AttachRefused(f"These results hold {len(surfaces)} surfaces with a layer to show; "
-                            "only results with one such surface can be loaded here")
-    oid, sid = surfaces[0]
-    have = [s["layer"] for s in streams]
-    return oid, sid, layer or ("final" if "final" in have else "physics")
+        answer = json.loads(proc.stdout)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        raise AttachRefused(f"`{' '.join(args[:2])}` did not answer with a JSON object")
+    return answer
 
 
-def package_like(folder: Path) -> bool:
-    """A folder with a playback.json and none of the records a run leaves: what the old package reader was meant for."""
-    return (folder / "playback.json").is_file() and not any((folder / name).exists() for name in RECORDS)
+def checked_export(folder: Path, done: dict, want: dict) -> tuple[dict, Path]:
+    """The receipt and cache the core wrote, checked against its answer, the request and each other (docs/06-ui.md
+    section 1; store-and-results-interface.md 2.6) before anything is built. Every file here is untrusted."""
+    raw = (folder / "playback.json").read_bytes()
+    receipt = cache_binding.strict_loads(raw, "playback.json")
+    if not isinstance(receipt, dict) or receipt.get("format") != RECEIPT_FORMAT:
+        raise AttachRefused(f"playback.json is not an {RECEIPT_FORMAT} receipt")
+    if cache_binding.sha256(raw) != done.get("receipt_sha256") or receipt.get("results_sha256") != done.get("results_sha256"):
+        raise AttachRefused("The playback receipt is not the one the core reported")
+    for key, value in want.items():
+        if receipt.get(key) != value:
+            raise AttachRefused(f"The playback receipt is for another {key}: {receipt.get(key)!r}")
+    rows = cache_binding.rows_of(receipt.get("vertices_mm"), "the receipt")
+    faces = cache_binding.faces_of(receipt.get("faces"), len(rows), "the receipt")
+    if cache_binding.reference_sha256(rows, faces) != receipt.get("reference_sha256"):
+        raise AttachRefused("The receipt's rest rows and faces are not the reference surface it names")
+    frames = receipt.get("absolute_frames")
+    if (not isinstance(frames, list) or not frames or any(type(f) is not int for f in frames)
+            or frames != list(range(frames[0], frames[0] + len(frames)))):
+        raise AttachRefused("The playback receipt's absolute frames are not consecutive whole numbers")
+    cache = receipt.get("cache")
+    if not isinstance(cache, dict) or cache.get("format") != CACHE_FORMAT or not isinstance(cache.get("path"), str):
+        raise AttachRefused(f"The playback receipt names no {CACHE_FORMAT} cache")
+    path = (folder / cache["path"]).resolve()
+    if not path.is_relative_to(folder.resolve()):
+        raise AttachRefused("The playback cache lies outside the export folder")
+    data = path.read_bytes()
+    if len(data) < PC2_HEAD.size or cache.get("bytes") != len(data) or cache_binding.sha256(data) != cache.get("sha256"):
+        raise AttachRefused("The playback cache is not the file its receipt records")
+    magic, version, points, start, rate, samples = PC2_HEAD.unpack_from(data)
+    if (magic != PC2_MAGIC or version != 1 or points != len(rows) or samples != len(frames)
+            or start != 0.0 or rate != 1.0 or len(data) != PC2_HEAD.size + 12 * points * samples):
+        raise AttachRefused("The playback cache's header does not match its receipt (PC2 version 1, start 0.0, "
+                            "rate 1.0, one point per rest row, one sample per frame)")
+    if not all(map(math.isfinite, memoryview(data)[PC2_HEAD.size:].cast("f"))):
+        raise AttachRefused("The playback cache holds a NaN or infinite coordinate")
+    return receipt, path
 
 
-def check_package(folder: Path, layer: str | None) -> dict:
-    """The add-on's own reading of an old package before the core is asked: the readable error of a damaged playback.json or a
-    cut-off cache. Returns what the preview needs of it (name, materials)."""
-    from . import playback_cache, read_manifest
-
-    manifest = read_manifest(folder)  # ValueError: "playback.json in ... is damaged ..."
-    versions = [layer] if layer else (["physics"] + (["final"] if "final" in (manifest.get("versions") or {}) else []))
-    for version in versions:
-        cache_file = playback_cache(manifest, version)  # ValueError: the package has no such version
-        _entry().check_point_cache(folder, manifest, cache_file)
-    return {"name": folder.name, "key": str(folder.resolve()), "materials": manifest["materials"],
-            "face_materials": manifest["face_materials"], "reference": "topology" in manifest,
-            "layers": list(manifest.get("versions") or ["physics"]), "frames": manifest["frame_count"], "fps": manifest["fps"]}
-
-
-def load_reference(context, info: dict, layer: str | None):
-    """An external reference package (Ziva's lips, written by `asrp compare`): it is not an ASRP result and has no scene behind
-    it, so it plays on a private mesh of its own with its own point cache check (spec section 5.2: its identity domain is apart
-    from ASRP results)."""
-    chosen = layer or ("final" if "final" in info["layers"] else "physics")
-    _entry().add_run_folder(context, Path(info["key"]), versions=[chosen])
-    return cache_binding.Plan(want={"layer": chosen, "object_id": "reference package", "frames": list(range(info["frames"])),
-                                    "fps": info["fps"]})
-
-
-def load_results(context, directory: str, layer: str | None = None):
-    """Advanced "Load result" / "Load run folder": a run goes onto the bound instance of its object in the open scene, a package
-    onto its own preview. `layer` None: the final shape when there is one. Returns the plan; AttachRefused (a ValueError) says
-    why not, and nothing changed."""
-    folder = results_folder(directory)
-    if not folder.is_dir():
-        raise AttachRefused(f"{directory} is not a folder of results")
-    info = check_package(folder, layer) if package_like(folder) else {"name": folder.name, "key": str(folder.resolve())}
-    if info.get("reference"):
-        return load_reference(context, info, layer)
-    results = str(Path(directory))
-    manifest, digest = cache_binding.results_manifest(results)
-    oid, sid, chosen = pick(manifest, layer)
-    return cache_binding.attach(context, results, oid, sid, chosen, read=(manifest, digest), preview=info)
-
-
-def deliver_run(context, run_dir) -> cache_binding.Plan:
-    """A finished run onto the asset (step 3's result): its default layer on the bound instance of its object. A folder that holds
-    only an old package is not a run: it is refused here and is loaded with Load result."""
-    results = str(run_dir)
-    manifest, digest = cache_binding.results_manifest(results)
-    if manifest.get("subject", {}).get("kind") == "legacy_bundle":
-        raise AttachRefused("This folder holds a playback package, not a finished run. Use Load result in Advanced to preview it.")
-    oid, sid, layer = pick(manifest, None)
-    return cache_binding.attach(context, results, oid, sid, layer, read=(manifest, digest))
-
-
-def switch_layer(context, layer: str) -> None:
-    """The layer buttons: the selected result again, in the other layer, through every check; the old layer stays when one fails."""
-    sel = selection(context.scene)
-    if sel is None:
-        raise AttachRefused("There is no result on the asset yet")
-    cache_binding.attach(context, sel["results"], sel["object_id"], sel["surface_id"], layer)
-
-
-# --- the re-check -------------------------------------------------------------------------------------------------------
-
-_FILES: dict = {}  # (cache path, size, modified) -> receipt digest it was verified for: the last cache the fast re-check read in full
-_EXPECTED: dict = {}  # receipt digest -> the mesh signature the receipt's rest surface should give (the last two)
-
-
-def signature(mesh) -> tuple:
-    """The rows (float32 bytes), the corner counts, the first corner of each face and the corners of a mesh, read in a few bulk calls."""
-    n, polygons, loops = len(mesh.vertices), len(mesh.polygons), len(mesh.loops)
-    co, starts, totals, corners = (array.array("f", bytes(12 * n)), array.array("i", bytes(4 * polygons)),
-                                   array.array("i", bytes(4 * polygons)), array.array("i", bytes(4 * loops)))
-    mesh.vertices.foreach_get("co", co)
-    mesh.polygons.foreach_get("loop_start", starts)
-    mesh.polygons.foreach_get("loop_total", totals)
-    mesh.loops.foreach_get("vertex_index", corners)
-    return co.tobytes(), starts.tobytes(), totals.tobytes(), corners.tobytes()
-
-
-def expected_signature(receipt: dict, digest: str) -> tuple:
-    if digest not in _EXPECTED:
-        faces = receipt["faces"]
-        totals, starts, run = [len(f) for f in faces], [], 0
-        for t in totals:
-            starts.append(run)
-            run += t
-        pack = lambda values: array.array("i", values).tobytes()  # noqa: E731
-        if len(_EXPECTED) >= 2:
-            _EXPECTED.pop(next(iter(_EXPECTED)))
-        _EXPECTED[digest] = (cache_binding.f32_bytes(receipt["vertices_mm"], "the receipt"), pack(starts), pack(totals),
-                             pack([c for f in faces for c in f]))
-    return _EXPECTED[digest]
-
-
-def verified_playing(scene, object_id: str, fast: bool = False):
-    """(object, its cache modifier, what its attach recorded) when `object_id` is an instance an attach put a result on and
-    everything it plays is still what that attach checked: the object found by its marks and the record the attach left on its
-    mesh, the one modifier on the cache file of the attach's export, that file whole (its bytes against the receipt), the receipt
-    against the digest the attach recorded, the mesh against the receipt's rest surface (bit for bit, faces with their first
-    corner and winding). None otherwise: a hand-made modifier, a file pointed at by hand, a mesh changed since. `fast`: a cache
-    file already read in full whose size and time have not changed is not read again (the frame-change handler)."""
+def preview(context, receipt: dict, cache: Path, folder: Path):
+    """An independent mesh of the receipt's rest rows (row order kept), playing the cache from local frame 0, mm -> m.
+    It is marked with `folder`, the export folder this load made; any failure removes both the mesh and the object."""
+    rows = cache_binding.rows_of(receipt["vertices_mm"], "the receipt")
+    faces = cache_binding.faces_of(receipt["faces"], len(rows), "the receipt")
+    fps, base = cache_binding.display_rate(receipt.get("fps"))
+    frames = receipt["absolute_frames"]
+    mesh = bpy.data.meshes.new(f"ASRP {receipt['layer']} preview")
+    obj = None
     try:
-        obj = scene_view.verified_instance(scene, object_id, asset.open_binding(scene))
-        sel = json.loads(obj.data.get(cache_binding.MARK_ATTACH) or "null")
-        if not isinstance(sel, dict) or sel["object_id"] != object_id:
-            return None  # nothing was attached to this instance
-        folder = cache_binding.export_folder(Path(os.path.abspath(asset.runs_folder())), sel["results_sha256"], object_id,
-                                             sel["surface_id"], sel["layer"])
-        path = folder / cache_binding.CACHE_NAME
-        mod = cache_binding.verified_modifier(obj, path, sel["first"])  # the one cache modifier, whatever its name, as installed
-        if mod is None:
-            return None
-        receipt = cache_binding.strict_loads((folder / cache_binding.RECEIPT_NAME).read_bytes(), cache_binding.RECEIPT_NAME)
-        if cache_binding.sha256(cache_binding.canonical(receipt)) != sel["receipt_sha256"]:
-            return None
-        stat = path.stat()
-        key = (str(path), stat.st_size, stat.st_mtime_ns)
-        if not (fast and _FILES.get(key) == sel["receipt_sha256"]):
-            cache_binding.read_cache(path, receipt, {"shape": receipt["shape"], "frames": receipt["absolute_frames"]})
-            _FILES.clear()
-            _FILES[key] = sel["receipt_sha256"]
-        if signature(obj.data) != expected_signature(receipt, sel["receipt_sha256"]):
-            return None
-    except (ValueError, TypeError, KeyError, OSError, RuntimeError, ReferenceError, AttributeError):
-        return None  # fail closed: whatever could not be proven is not followed
-    return obj, mod, sel
+        mesh.from_pydata(rows, [], faces)
+        obj = bpy.data.objects.new(mesh.name, mesh)
+        obj.scale = (0.001, 0.001, 0.001)
+        for key in ("results_sha256", "object_id", "surface_id", "layer"):
+            obj[f"asrp_{key}"] = receipt[key]
+        obj["asrp_first_frame"] = frames[0]
+        obj[PREVIEW_MARK] = str(folder)
+        mod = obj.modifiers.new("ASRP result", "MESH_CACHE")
+        mod.cache_format, mod.filepath, mod.deform_mode = "PC2", str(cache), "OVERWRITE"
+        mod.time_mode, mod.play_mode, mod.frame_start, mod.frame_scale = "FRAME", "SCENE", 0.0, 1.0
+        mod.forward_axis, mod.up_axis = "POS_Y", "POS_Z"
+        scene = context.scene
+        scene.collection.objects.link(obj)
+        context.view_layer.objects.active = obj
+        scene.frame_start, scene.frame_end = 0, len(frames) - 1
+        scene.render.fps, scene.render.fps_base = fps, base
+    except BaseException:
+        if obj is not None:
+            bpy.data.objects.remove(obj)
+        bpy.data.meshes.remove(mesh)
+        raise
+    return obj
+
+
+def _same_path(path) -> str | None:
+    """One spelling of a folder for comparison (long names, case), or None when it is no usable path."""
+    try:
+        return os.path.normcase(str(Path(path).resolve()))
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _sweep() -> None:
+    """Remove this Blender's temporary folders whose preview object is gone: an object marks the export folder made in
+    its temporary folder, compared in one spelling. A mark that is not a string is ignored."""
+    kept = {_same_path(mark) for obj in bpy.data.objects if isinstance(mark := obj.get(PREVIEW_MARK), str)}
+    for stale in [f for f in FOLDERS if _same_path(f / "export") not in kept]:
+        shutil.rmtree(stale, ignore_errors=True)
+        FOLDERS.discard(stale)
+
+
+def load_manifest(context, results: str, object_id: str, surface_id: str, layer: str, expect: str = "",
+                  with_ancestors: bool = False):
+    """`results inspect`, then a strict `results export-playback` pinned to the manifest just inspected, into a
+    private temporary folder, then the preview."""
+    inspected = core_json("results", "inspect", results, *(["--expect-sha256", expect] if expect else []))
+    digest = cache_binding.sha256(cache_binding.canonical(inspected))  # the digest `--expect-sha256` checks
+    _sweep()
+    folder = Path(tempfile.mkdtemp(prefix="asrp_preview_")).resolve()
+    FOLDERS.add(folder)
+    try:
+        done = core_json("results", "export-playback", results, "--object", object_id, "--surface", surface_id,
+                         "--layer", layer, "--out", str(folder / "export"), "--expect-sha256", digest,
+                         *(["--with-ancestors"] if with_ancestors else []))
+        receipt, cache = checked_export(folder / "export", done, {"results_sha256": digest, "object_id": object_id,
+                                                                  "surface_id": surface_id, "layer": layer})
+        return preview(context, receipt, cache, folder / "export")  # the mark: the export folder this load made
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        FOLDERS.discard(folder)
+        raise
+
+
+class ASRP_OT_load_result_manifest(bpy.types.Operator):
+    """Verify a results manifest through the core and preview one layer of one surface on a mesh of its own"""
+
+    bl_idname = "asrp.load_result_manifest"
+    bl_label = "Load result manifest"
+    bl_options = {"REGISTER"}
+
+    filepath: bpy.props.StringProperty(name="Results", subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.json", options={"HIDDEN"})
+    object_id: bpy.props.StringProperty(name="Object")
+    surface_id: bpy.props.StringProperty(name="Surface")
+    layer: bpy.props.EnumProperty(name="Layer", items=[("physics", "Physics", ""), ("final", "Final", "")])
+    expect_sha256: bpy.props.StringProperty(name="Expected manifest SHA-256")
+    with_ancestors: bpy.props.BoolProperty(name="With ancestors", default=False)
+
+    def invoke(self, context, event):  # File > Import: pick results.json, fill the rest beside the file list
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        try:
+            obj = load_manifest(context, self.filepath, self.object_id, self.surface_id, self.layer,
+                                self.expect_sha256, self.with_ancestors)
+        except subprocess.TimeoutExpired as exc:
+            self.report({"ERROR"}, f"The core did not answer within {exc.timeout:g} s")
+            return {"CANCELLED"}
+        except (AttachRefused, OSError, KeyError, IndexError, TypeError, ValueError, struct.error,
+                subprocess.SubprocessError) as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        # the preview alone is selected and framed: lips a few cm across sit unseen inside Blender's 2 m start-up cube
+        for other in context.view_layer.objects.selected:
+            other.select_set(False)
+        obj.select_set(True)
+        for area in context.screen.areas if context.screen is not None else ():
+            region = next((r for r in area.regions if r.type == "WINDOW"), None)
+            if area.type == "VIEW_3D" and region is not None:
+                with context.temp_override(area=area, region=region):
+                    bpy.ops.view3d.view_selected()
+        self.report({"INFO"}, f"Loaded {obj.name}: press Space in the 3D view to play")
+        return {"FINISHED"}
+
+
+class ASRP_OT_check_backend(bpy.types.Operator):
+    """Run `asrp doctor` in the solver core and show what it finds"""
+
+    bl_idname = "asrp.check_backend"
+    bl_label = "Check backend"
+
+    def execute(self, context):
+        try:
+            proc = core_process("doctor", "--json")
+            checks = json.loads(proc.stdout)
+            if not isinstance(checks, list) or not checks or not all(isinstance(c, dict) for c in checks):
+                raise ValueError(f"expected a non-empty list of checks, got {proc.stdout[:80]!r}")
+            problems = [c["name"] for c in checks if c["status"] != "ok"]
+        except subprocess.TimeoutExpired as exc:
+            self.report({"ERROR"}, f"`asrp doctor` did not answer within {exc.timeout:g} s")
+            return {"CANCELLED"}
+        except AttachRefused as exc:  # no project or no uv: the bridge's own words, not "doctor did not answer"
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        except (OSError, ValueError, subprocess.SubprocessError, TypeError, KeyError) as exc:
+            self.report({"ERROR"}, f"`asrp doctor` did not answer with its list of checks: {exc!r}")
+            return {"CANCELLED"}
+        context.window_manager.asrp_status = proc.stdout
+        self.report({"WARNING" if problems else "INFO"}, f"Backend checks not ok: {problems}" if problems else "Backend ready")
+        return {"FINISHED"}
+
+
+def menu_import(self, context):
+    self.layout.operator(ASRP_OT_load_result_manifest.bl_idname, text="ASRP result manifest (results.json)")

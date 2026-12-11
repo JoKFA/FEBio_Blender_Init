@@ -27,7 +27,6 @@ matter here: the G-27 tests require the refusal before any solver starts.
 """
 
 import copy
-import dataclasses
 import json
 import math
 import os
@@ -39,11 +38,10 @@ from pathlib import Path
 import c02_support as c
 import numpy as np
 import pytest
-import t46_scene as t46
 import t47_session as ts
 import test_t47_session as s2
 
-from asrp_core import segment, session_records, trajectory
+from asrp_core import segment, session_records
 from asrp_core.revision_store import RevisionError
 
 PI = math.pi
@@ -233,29 +231,6 @@ def test_g23_a_half_turn_in_one_frame_from_rest_is_refused_at_its_row(plain):
     refused(proc, "invalid", f"{name}#/drivers/plate_drive/1")
 
 
-def test_g23_the_candidate_cold_start_sends_the_rounded_turn_as_179_9_degrees(tmp_path):
-    """G-23: the candidate path shares the conversion. The T-46 cube's plate turns by the rounded 179.9-degree pose
-    about x from frame 1 on; the written model.feb carries (atan2(s, c), 0, 0) for the plate."""
-    v1 = t46.make_v1(tmp_path / "v1")
-    store = tmp_path / "store"
-    revision = t46.migrate(v1["folder"], store)["revision"]
-    build = tmp_path / "build"
-    t46.build(revision, store, build)
-    motion = t46.make_motion(tmp_path)
-    doc = trajectory.read(motion)
-    m = about_pivot(rx(CO, SI), (0.0, 0.0, 0.0))
-    doc = dataclasses.replace(doc, drivers={**doc.drivers, "plate_drive": [ts.EYE] + [m] * (t46.FRAMES - 1)})
-    trajectory.write(motion, doc)
-    proc = t46.candidate_run(build, motion, tmp_path / "runs", t46.standin(tmp_path), store=store)
-    feb = sorted((tmp_path / "runs").rglob("*.feb"))
-    assert feb, (proc.returncode, proc.stdout[-400:], proc.stderr[-400:])
-    sent = ts.Input(feb[0])
-    rb = [k for k in sent.rigid_bcs() if k[1] == "Ru" and "plate" in k[0]]
-    assert len(rb) == 1, sent.rigid_bcs()
-    curve = sent.curves[sent.rigid_bcs()[rb[0]]]
-    for f in range(1, t46.FRAMES):
-        got = ts.evaluate(curve, f / t46.FPS)
-        assert abs(got - TURN) <= 1e-9, (f, math.degrees(got), math.degrees(TURN))
 
 
 R2 = math.sqrt(0.5)  # cos and sin of 45 degrees
@@ -334,6 +309,8 @@ def test_g23_a_child_of_a_half_turn_continues_from_the_sign_its_parent_sent(plai
     for f, angle in ((2, -PI), (3, want)):
         w = rotation_at(sent, "plate", f, root.rigid_bcs())
         assert abs(w[0] - angle) <= 1e-9 and abs(w[1]) <= 1e-9 and abs(w[2]) <= 1e-9, (label, f, w.tolist())
+    result = s.path / out["results"]
+    assert c.ok(c.cli("results", "inspect", result, "--deep")) == c.ok(c.cli("results", "inspect", result))
 
 
 def test_g23_a_child_that_turns_to_the_other_side_of_its_parents_half_turn_is_refused(plain, minus_half):
@@ -360,10 +337,6 @@ def kept(world, tmp_path_factory):
     return s, live, package
 
 
-def _tissue_final(m: dict, world) -> dict:
-    (row,) = [r for r in m["streams"] if r["available"] and r["layer"] == "final"
-              and r["object_id"] == world.ids[ts.TISSUE]]
-    return row
 
 
 def _same_size_bones(m: dict) -> tuple[dict, dict]:
