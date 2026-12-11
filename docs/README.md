@@ -77,8 +77,8 @@
 asrp/
 ├─ README.md                  仓库首页：原型动图、安装、运行、自动检查与插件回放
 ├─ pyproject.toml  uv.lock    Python 3.13 依赖与工具配置
-├─ .gitattributes             data/、tests/fixtures/ 按字节检出，避免换行符破坏哈希
-├─ .github/                   合并请求模板
+├─ .gitattributes             data/、tests/fixtures/ 按字节检出，避免换行符破坏哈希；.gitignore 固定 LF
+├─ .github/                   合并请求模板；GitHub 上的检查 workflows/verify.yml（08 第 5 节）
 ├─ AGENTS.md  CLAUDE.md  .claude/   🚫 本机开发工具配置，每机自管（验证门拒绝被跟踪）
 ├─ .local/                    🚫 本机路径指针（如 ziva_trip_pointer.json 指向仓库外 Ziva 数据）
 │

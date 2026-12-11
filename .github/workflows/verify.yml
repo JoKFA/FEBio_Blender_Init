@@ -1,24 +1,29 @@
-# The repository's own checks (tools/verify.py), run on GitHub's Windows machine for every push to a task branch
-# and every pull request to main. The workflow keeps no test list and no level rule of its own: tools/verify.py
-# picks the level from what the branch changed, and tests/tiers.py says which heavy tests guard a change
-# (docs/08, section 5).
+# The repository's own checks (tools/verify.py), run on GitHub's Windows machine for every push to a branch, every
+# pull request to main, every merge into main, and by hand (Actions > verify > Run workflow). The workflow keeps no
+# test list and no level rule of its own: tools/verify.py picks the level from what the branch changed, and
+# tests/tiers.py says which heavy tests guard a change (docs/08, section 5).
 #
 #   gate    a push to a branch that already has an open pull request to main is left to the pull request run,
 #           so one commit is not checked twice
 #   verify  the docs level when only documents changed, the fast level otherwise. Red means a real failure.
-#   heavy   informational for now and never blocks: the heavy tests that guard the change, or every heavy test on
-#           a pull request. This machine has no FEBio and no Blender: tests that need them skip, and the Blender
-#           steps of the merge level are not run here.
+#   heavy   the heavy tests that guard the change on a push to a task branch; every heavy test on a pull request,
+#           on main and when run by hand. This machine has no FEBio, no Blender and no lab data from outside the
+#           repository: tests that need them skip and say why, and the Blender steps of the merge level are not run
+#           here, so this does not replace the merge level or the release level on the development machine.
 #
-# No secrets, a read-only token, every action pinned to a commit. Not a required check.
+# Both test jobs use the runner's short temp folder: a session path may be at most 100 characters
+# (asrp_core.sessions.MAX_OUT_PATH), and the default temp folder of this machine takes 30 characters more.
+#
+# No secrets, a read-only token, every action pinned to a commit. Not a required check, but red means a real failure.
 
 name: verify
 
 on:
   push:
-    branches-ignore: [main]
+    branches: ["**"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -90,6 +95,9 @@ jobs:
       - name: Run the level this change needs
         id: verify
         shell: uv run --locked python {0}
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           import os
           import subprocess
@@ -173,11 +181,10 @@ jobs:
           sys.exit(code)
 
   heavy:
-    name: heavy tests, informational (${{ github.event_name }})
+    name: heavy tests (${{ github.event_name }})
     needs: verify
-    # Also when the fast level is red: this job only informs, and its result is worth having either way.
+    # Also when the fast level is red: the heavy tests' own result is worth having either way.
     if: ${{ !cancelled() && needs.verify.outputs.level == 'fast' }}
-    continue-on-error: true  # informational for now: a failure here never fails the run
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -193,8 +200,11 @@ jobs:
           enable-cache: false
       - name: Install exactly what uv.lock lists
         run: uv sync --locked
-      - name: Run the heavy tests that guard this change (every heavy test on a pull request)
+      - name: Run the heavy tests that guard this change (every heavy test on a pull request, on main, by hand)
         shell: uv run --locked python {0}
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           import os
           import subprocess
@@ -217,22 +227,26 @@ jobs:
 
           files = verify.changed_files()
           every = verify.heavy_for(None)
-          on_pull_request = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
-          picked = every if on_pull_request else verify.heavy_for(files)
+          # a task branch's push runs what guards its change; a pull request, main (where nothing differs from main)
+          # and a run by hand run every heavy test
+          run_all = os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] == "refs/heads/main"
+          picked = every if run_all else verify.heavy_for(files)
           changed = ("an unknown number of files (no merge base with main)" if files is None
                      else f"{len(files)} changed file{'' if len(files) == 1 else 's'}")
-          if on_pull_request:
-              selection = f"all {len(every)} heavy tests (a pull request runs every one)"
+          if run_all:
+              where = f"{os.environ['GITHUB_EVENT_NAME']} on {os.environ['GITHUB_REF_NAME']}"
+              selection = f"all {len(every)} heavy tests ({where})"
           else:
               selection = f"{len(picked)} of {len(every)} heavy tests: those that guard the {changed}"
-          page = ["- This job is informational for now and never blocks a merge. This machine has no FEBio and no "
-                  "Blender: tests that need them skip.",
+          page = ["- This machine has no FEBio, no Blender and no lab data from outside the repository: tests that "
+                  "need them skip and say why below.",
                   f"- Selection: {selection}, by `verify.heavy_for` from `tests/tiers.py`."]
-          if not on_pull_request and verify.unguarded(files):
+          if not run_all and verify.unguarded(files):
               page.append(f"- No heavy test guards `{', '.join(verify.unguarded(files))}`, so every heavy test was "
                           "selected; add it to `tests/tiers.py`.")
           page.append("- Not run here: the Blender add-on and playback checks of the merge level. "
-                      + ("This change touches the Blender bridge, so run `uv run python tools/verify.py` on the "
+                      + ("The release level on the development machine runs them." if run_all else
+                         "This change touches the Blender bridge, so run `uv run python tools/verify.py` on the "
                          "development machine." if verify.needs_bridge(files) else
                          "This change does not touch the Blender bridge, so the merge level would not run them "
                          "either."))
@@ -284,5 +298,5 @@ jobs:
                   page += ["", "Slowest test files, in seconds:", ""]
                   page += [f"- {name}: {spent:.0f}" for name, spent in seconds.most_common(10)]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write("\n".join([f"## heavy tests (informational): {verdict}", "", *page]) + "\n")
+              summary.write("\n".join([f"## heavy tests: {verdict}", "", *page]) + "\n")
           sys.exit(code)

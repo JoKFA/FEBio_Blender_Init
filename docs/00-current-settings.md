@@ -174,6 +174,7 @@
 | Blender / FEBio | **Blender `5.2.x LTS`**（插件 manifest 最低写 `4.2.0`，未在 4.2 实测）；**FEBio `4.13.0`** | [08](08-engineering-standards.md) §2 · `blender_manifest.toml` |
 | 版本号同步位置 | `pyproject.toml`、`blender_manifest.toml`、`src/asrp_core/__init__.py` 三处保持一致（现 `0.0.1`） | [08](08-engineering-standards.md) §8 |
 | 验证门分级 | `docs`、`fast`、`merge`（默认）、`release`、`panel`；`auto` 在 `docs` 与 `fast` 中选 | `tools/verify.py` · [08](08-engineering-standards.md) §5 |
+| GitHub 检查 | 推送分支、指向 `main` 的合并请求、合进 `main` 和手动触发时，在 GitHub 的 Windows 机器上（`core.autocrlf=true` 签出、按 `uv.lock` 装依赖）跑 `verify`（`verify.py` 选的 `docs` 或 `fast`）和 `heavy`（推送只跑守着改动的重测试，其余跑全部）；那台机器没有 FEBio、Blender 和仓库外实验室数据，相关测试跳过并写明原因，Blender 冒烟不跑，所以**不替代本机的 `merge` 和收卡的 `release`**；不是必过检查 | `.github/workflows/verify.yml` |
 
 ---
 
@@ -182,6 +183,6 @@
 | 类别 | 策略 | 范围与出处 |
 |---|---|---|
 | 产品、测试、文档与派生数据 | ✅ **提交私有仓库**（`JoKFA/FEBio_Blender_Init`） | `src/`、`blender_addon/`、`tests/`、`tools/`、`docs/`、`data/lab_export/`、`data/preview/`、`data/tetmesh/`（`data/briefing/` 已在 `T-38` 移出，[ADR-19](decisions/ADR-19.md)） |
-| 哈希文件检出保护 | ✅ **`.gitattributes` `-text`** | `data/` 与 `tests/fixtures/` 按字节检出，防 `core.autocrlf` 破坏哈希（[08](08-engineering-standards.md) §8） |
+| 哈希文件检出保护 | ✅ **`.gitattributes` `-text`** | `data/` 与 `tests/fixtures/` 按字节检出，防 `core.autocrlf` 破坏哈希（[08](08-engineering-standards.md) §8）；`.gitignore` 固定 `eol=lf`，否则 CRLF 的空行会让 git 把仓库根当成被忽略，Ziva 对比的输出目录守卫就放过仓库根 |
 | 实验室原始材料与保密件 | ❌ **绝不提交，不外发** | `assets/`（`.mb`/`.ma`）、`runs/`、`.pkl`/`.abc`/`.f32`/`.zbuilder`/`.mll`/`.lic`、实验室论文与录像、实验室控制器源码（只读不拷，[ADR-28](decisions/ADR-28.md)）、FEBio 安装包 |
 | 本机配置与过程文件 | ❌ **绝不提交** | `.local/`、`ziva_trip_pointer.json`、`AGENTS.md`、`CLAUDE.md`、`.claude/`（由 `tools/check_no_lab_files.py` 拦）；`spike/`、`spikes/` 与已移出的一次性文件（由 `tests/test_one_off_files_gone.py` 拦）；带日期工作计划（靠规矩，没有检查） |
