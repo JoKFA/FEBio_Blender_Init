@@ -132,19 +132,27 @@ def cmd_motion(args: argparse.Namespace) -> int:
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
-    """One run of ours against a Ziva export folder (T-11): report, heat-map data, Ziva's lips as a playback package."""
+    """One surface of a results manifest against a Ziva export (2.7): one JSON object, or a JSON refusal."""
+    from pathlib import Path
+
     from asrp_core import compare, ziva_compare
+    from asrp_core.cli_common import error_exit, write_json
+    from asrp_core.revision_store import RevisionError
 
     try:
-        report = ziva_compare.compare_run(args.run, args.ziva, args.out, args.target)
-    except (ziva_compare.CompareRunError, compare.CompareError) as e:
-        print(f"ERROR  {e}")
-        print("compare FAILED: nothing compared")
-        return 1
-    for line in ziva_compare.summary_lines(report):
-        print(line)
-    print(f"report     {args.out}/{ziva_compare.REPORT}")
-    print("compare DONE: the differences are reported, not judged (no pass line, ADR-17)")
+        report = ziva_compare.compare_results(Path(args.results), Path(args.ziva), Path(args.out), args.object,
+                                              args.surface, physics=args.ziva_physics, final=args.ziva_final,
+                                              driver=args.ziva_driver, target=args.target)
+    except RevisionError as exc:
+        return error_exit(exc)
+    except OSError as exc:
+        return error_exit(RevisionError("io", str(exc), exc.filename))
+    except (ziva_compare.CompareRunError, compare.CompareError, ValueError, ArithmeticError, LookupError) as exc:
+        return error_exit(RevisionError("invalid", str(exc)))
+    layers = {name: ({"max_mm": max(layer["max_mm"]), "mean_mm": max(layer["mean_mm"])} if "max_mm" in layer
+                     else {"available": False, "reason": layer["reason"]}) for name, layer in report["layers"].items()}
+    write_json(sys.stdout, dict(out=str(Path(args.out).resolve()), report=ziva_compare.REPORT,
+                                pairing=report["pairing"], layers=layers))
     return 0
 
 
@@ -413,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
         arg.split("=", 1)[0] in ("--store", "--expect-store-id", "--job", "--candidate-build") for arg in argv[1:option_end]
     )
     parser_class = (JsonArgumentParser if group in (["scene"], ["results"], ["jobs"], ["import-bundle"], ["build"], ["session"],
-                                                  ["convert-motion"], ["list-motions"], ["set-motion-title"]) or store_run
+                                                  ["convert-motion"], ["list-motions"], ["set-motion-title"], ["compare"]) or store_run
                     else argparse.ArgumentParser)
     parser = parser_class(prog="asrp")
     parser.add_argument("--version", action="version", version=f"asrp {__version__}")
@@ -509,10 +517,15 @@ def main(argv: list[str] | None = None) -> int:
     listing.add_argument("--owner-file", required=True, metavar="PATH", help="resolved absolute path or - if unnamed")
     listing.set_defaults(func=cmd_list_jobs)
 
-    cmp = sub.add_parser("compare", help="compare a run of ours with a Ziva export folder: report, heat maps, "
-                                         "Ziva's lips as a playback package")
-    cmp.add_argument("run", help="our run folder (made by asrp run)")
+    cmp = sub.add_parser("compare", help="compare one surface of a results manifest with a Ziva export: report, "
+                                         "heat maps, Ziva's surface as a playback package")
+    cmp.add_argument("results", help="a results manifest (a session state's results.json) or its folder")
     cmp.add_argument("ziva", help="a Ziva export folder (the lab's data, outside the repository)")
+    cmp.add_argument("--object", required=True, help="the object ID of the compared surface")
+    cmp.add_argument("--surface", required=True, help="the surface ID; results are keyed by (object, surface)")
+    cmp.add_argument("--ziva-physics", help="the Ziva stream paired with the physics layer")
+    cmp.add_argument("--ziva-final", help="the Ziva stream paired with the final layer")
+    cmp.add_argument("--ziva-driver", help="the Ziva joint whose motion must equal the scene's driver frame by frame")
     cmp.add_argument("--out", required=True,
                      help="where to write the report, the heat-map data and Ziva's playback package. It holds Ziva's "
                           "shapes, so it must be outside the repository, or under its git-ignored runs/")

@@ -20,11 +20,9 @@ Ziva's AA export, and our AA trajectory against Ziva's EH export. Before the fix
 
 import hashlib
 import json
-import re
 import shutil
 from pathlib import Path
 
-import local_paths
 import numpy as np
 import pytest
 
@@ -153,27 +151,6 @@ def test_the_helpers_write_the_jaw_the_reader_reads(tmp_path, asset):
 # --- item 1: the same motion on both sides -------------------------------------------------------------------------
 
 
-def test_the_same_jaw_motion_on_both_sides_is_compared(tmp_path, asset, capsys):  # guard
-    code, out = compare(capsys, make_run(tmp_path / "run", asset, 10.0), make_export(tmp_path / "e", asset, 10.0),
-                        tmp_path / "out")
-    assert code == 0 and "compare DONE" in out, out
-    assert (tmp_path / "out" / "compare_report.json").is_file()
-
-
-@pytest.mark.parametrize("ours, theirs", [
-    (10.0, 0.0),  # our jaw opens, Ziva's stays shut (as AU12 against AA)
-    (-5.0, 5.0),  # the jaw turns the other way
-    (10.0, 9.9),  # 0.1 degree apart at the end: the smallest difference the test says must be refused
-])
-def test_a_different_jaw_motion_is_refused(tmp_path, asset, capsys, ours, theirs):
-    out_dir = tmp_path / "out"
-    code, out = compare(capsys, make_run(tmp_path / "run", asset, ours), make_export(tmp_path / "e", asset, theirs),
-                        out_dir)
-    assert code == 1, f"two different jaw motions ({ours} and {theirs} degrees) were compared:\n{out}"
-    assert "compare DONE" not in out and re.search("jaw", out, re.IGNORECASE), out
-    assert not (out_dir / "compare_report.json").exists()
-
-
 # --- item 9: the seal ----------------------------------------------------------------------------------------------
 
 
@@ -205,14 +182,6 @@ def test_an_export_without_a_complete_seal_is_not_complete_and_says_why(tmp_path
         assert other["complete"] is True, other["why_not_complete"]
 
 
-def test_the_command_refuses_an_export_without_seal(tmp_path, asset, capsys):
-    out_dir = tmp_path / "out"
-    code, out = compare(capsys, make_run(tmp_path / "run", asset, 10.0),
-                        make_export(tmp_path / "e", asset, 10.0, seal="none"), out_dir)
-    assert code == 1 and "compare DONE" not in out and "seal.json" in out, out
-    assert not (out_dir / "compare_report.json").exists()
-
-
 # --- round 2, B3: the seal must vouch for motion.json --------------------------------------------------------------
 
 
@@ -236,43 +205,7 @@ def test_an_export_whose_seal_does_not_vouch_for_motion_json_is_not_complete(tmp
         assert word in why, (seal, why)
 
 
-@pytest.mark.parametrize("seal", ["no_motion_entry", "motion_bad_bytes", "motion_bad_sha"])
-def test_the_command_refuses_an_export_whose_motion_json_is_not_sealed(tmp_path, asset, capsys, seal):
-    out_dir = tmp_path / "out"
-    code, out = compare(capsys, make_run(tmp_path / "run", asset, 10.0),
-                        make_export(tmp_path / "e", asset, 10.0, seal=seal), out_dir)
-    assert code == 1 and "compare DONE" not in out and "motion.json" in out, out
-    assert not (out_dir / "compare_report.json").exists()
-
-
-def test_a_seal_json_that_is_an_array_is_reported_not_a_crash(tmp_path, asset, capsys):
-    export = make_export(tmp_path / "e", asset, 10.0, seal="array")
-    try:
-        ident = ziva_export.identity(export, "lips_physics")
-    except ziva_export.ZivaExportError as e:  # reported as an error of the export: allowed
-        assert "seal.json" in str(e), str(e)
-    else:  # or reported as the reason the stream is not complete
-        assert ident["complete"] is False and "seal.json" in " ".join(ident["why_not_complete"]), ident
-    code, out = compare(capsys, make_run(tmp_path / "run", asset, 10.0), export, tmp_path / "out")
-    assert code == 1 and "compare DONE" not in out and "seal.json" in out, out
-
-
 # --- round 2, B4: bad numbers in a jaw -----------------------------------------------------------------------------
-
-
-def test_a_non_finite_jaw_frame_is_refused_as_non_finite_and_named(tmp_path, asset, capsys):
-    rows = maya_rows(asset, jaw_matrices(asset, 10.0))
-    rows[3] = list(rows[3])
-    rows[3][5] = float("nan")  # one entry of frame 3 of Ziva's jaw (json writes NaN, Python's json reads it back)
-    export = make_export(tmp_path / "e", asset, 10.0, jaw_rows=rows)
-    assert np.isnan(ziva_export.body_transforms(export, "jaw01", asset["mm"], list(range(FRAMES)))[3]).any()  # helper
-    code, out = compare(capsys, make_run(tmp_path / "run", asset, 10.0), export, tmp_path / "out")
-    assert code == 1 and "compare DONE" not in out, out
-    line = next((s for s in out.splitlines() if s.startswith("ERROR")), "")
-    assert re.search(r"finite|nan", line, re.IGNORECASE), f"not refused as non-finite: {line!r}"
-    assert re.search(r"\bframe 3\b", line), f"the frame is not named: {line!r}"
-    assert re.search(r"ziva|export", line, re.IGNORECASE), f"the side is not named: {line!r}"
-    assert not re.search(r"differs by 0(\.0+)?\b", line), line
 
 
 @pytest.mark.parametrize("shape", [(0, 4, 4), (FRAMES, 3, 3)])
@@ -294,75 +227,57 @@ def test_a_jaw_array_of_the_wrong_shape_is_the_commands_own_error(asset, shape):
 AA_JOB = "lab_motions/results/job_251205-190350/251205-190358"
 
 
-def need_trip() -> Path:
-    trip = local_paths.ziva_trip()
-    if trip is None:
-        pytest.skip("NOT VERIFIED: the Ziva trip data is not on this machine; " + local_paths.HOW_TO_SET)
-    return trip
+# --- the command on a made-up cube state: jaw and seal ------------------------------------------------------------
 
-
-def motion_of(trip: Path, transition: str) -> Path:
-    """The lab's motion file of one transition, found through the trip's copy of the lab's transition table."""
-    inventory = json.loads((trip / "probes" / "inventory.json").read_text(encoding="utf-8"))
-    entry = inventory["transitions"]["deformation_paths"].get(transition)
-    if not entry:
-        pytest.skip(f"NOT VERIFIED: no transition {transition!r} in the trip's table")
-    job, run_id = entry["path"].replace("\\", "/").split("/")[-2:]
-    path = trip / "lab_motions" / "results" / job / run_id / "combined_checkpoints.pkl"
-    if not path.is_file():
-        pytest.skip(f"NOT VERIFIED: {path.name} of {transition!r} is not in the trip data")
-    return path
-
-
-def export_of(trip: Path, pattern: str) -> Path:
-    found = sorted((trip / "ziva_reference").glob(pattern))
-    if not found:
-        pytest.skip(f"NOT VERIFIED: no Ziva export matches {pattern}")
-    return found[-1]
+import t47_session as ts  # noqa: E402
+import test_t55_support as sup  # noqa: E402
+from test_t55_compare import FRAMES as T55_FRAMES  # noqa: E402
+from test_t55_compare import compare as compare_state  # noqa: E402
+from test_t55_compare import sha, shifted  # noqa: E402
+from test_t55_compare import ziva_export as write_export  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def lab(tmp_path_factory) -> dict:
-    trip = need_trip()
-    work = tmp_path_factory.mktemp("t42_compare_lab")
-    scene = work / "scene"
-    assert cli.main(["import-asset", str(REPO / "data" / "lab_export"), str(scene), "--tissue-settings", "lab"]) == 0
-    motions = {}
-    for name, path in (("AA", trip / AA_JOB / "combined_checkpoints.pkl"),
-                       ("AU12", motion_of(trip, "dataV22_AU0_neutral to AU12"))):
-        motions[name] = work / f"{name}.json"
-        assert cli.main(["convert-motion", str(path), str(scene / "scene.json"), str(motions[name]),
-                         "--starts-at-rest", "--transitions", str(trip / "probes" / "inventory.json")]) == 0, name
-    return {"trip": trip, "scene": scene, "motions": motions}
+def cube(tmp_path_factory):
+    """A still root state of the cube, as tests/test_t55_compare.py's `ours`: (world, session, physics, surface)."""
+    w = sup.world(tmp_path_factory)
+    s = ts.session(w, "t42cmp", chain=())
+    doc = ts.segment(0, T55_FRAMES - 1, initialization={"kind": "gravity", "settle_until_frame": T55_FRAMES - 1})
+    out, _ = ts.advance_ok(w, s, "root", ts.seg(w, "still", doc), "still")
+    s.states["root"] = out["state_id"]
+    arr, surface = sup.array_of(s, "root", w.ids[ts.TISSUE], "physics")
+    assert arr.shape[0] == T55_FRAMES
+    return w, s, arr, surface
 
 
-def fake_run(folder: Path, lab: dict, motion: str, export: Path) -> Path:
-    """A run folder of ours with the given trajectory whose physics IS the export's own points (mm, Z up)."""
-    from asrp_core import ziva_compare
-
-    shutil.copytree(lab["scene"], folder)
-    shutil.copy(lab["motions"][motion], folder / "trajectory.json")
-    frames = trajectory.read(folder / "trajectory.json").frames
-    z = ziva_compare.read_ziva(export, 0.962, frames)
-    (folder / "run_report.json").write_text(json.dumps({"run_id": folder.name, "status": "complete", "frames": frames}),
-                                            encoding="utf-8")
-    header = {"format": "asrp-display/2", "units": "mm", "fps": 30.0, "frames": frames, "vertex_count": VERTICES,
-              "mesh": "meshes/lips.obj", "note": "Ziva's points, for a T-42 test"}
-    run.save_array(folder / "physics" / "display.json", header, z.side.physics, "display.npy")
-    return folder
+@pytest.mark.parametrize("shift", [1e-6, 5.0])  # mm; the gate is 1e-9 per element, the same motion agrees to 1e-13
+def test_a_different_jaw_motion_is_refused_through_the_command(cube, tmp_path, shift):
+    w, s, arr, surface = cube
+    z = write_export(tmp_path / "z", shifted(arr), jaw_shift=shift)
+    err = sup.refusal(compare_state(w, s, surface, z, tmp_path / "out"), "invalid")
+    assert "same jaw motion" in err["message"] and not (tmp_path / "out").exists()
 
 
-def test_the_lab_aa_run_against_zivas_aa_export_is_compared(tmp_path, lab, capsys):  # guard
-    aa = export_of(lab["trip"], "neutral_to_AA_export_*")
-    code, out = compare(capsys, fake_run(tmp_path / "run", lab, "AA", aa), aa, tmp_path / "out")
-    assert code == 0 and "compare DONE" in out, out
+def test_a_non_finite_jaw_frame_of_the_export_is_refused_and_named(cube, tmp_path):
+    w, s, arr, surface = cube
+    z = write_export(tmp_path / "z", shifted(arr))
+    motion = json.loads((z / "motion.json").read_text(encoding="utf-8"))
+    motion["frames"][2]["|head|jaw01"][12] = float("nan")
+    (z / "motion.json").write_text(json.dumps(motion), encoding="utf-8", newline="\n")
+    seal = json.loads((z / "seal.json").read_text(encoding="utf-8"))
+    seal["files"]["motion.json"] = {"bytes": (z / "motion.json").stat().st_size, "sha256": sha((z / "motion.json").read_bytes())}
+    (z / "seal.json").write_text(json.dumps(seal), encoding="utf-8", newline="\n")
+    err = sup.refusal(compare_state(w, s, surface, z, tmp_path / "out"), "invalid")
+    assert "frame 2" in err["message"] and not (tmp_path / "out").exists(), err
 
 
-@pytest.mark.parametrize("motion, pattern", [("AU12", "neutral_to_AA_export_*"), ("AA", "neutral_to_EH_export_*")])
-def test_a_lab_run_against_zivas_export_of_another_motion_is_refused(tmp_path, lab, capsys, motion, pattern):
-    export = export_of(lab["trip"], pattern)
-    out_dir = tmp_path / "out"
-    code, out = compare(capsys, fake_run(tmp_path / "run", lab, motion, export), export, out_dir)
-    assert code == 1, f"our {motion} run was compared with {export.name}:\n{out}"
-    assert "compare DONE" not in out and re.search("jaw", out, re.IGNORECASE), out
-    assert not (out_dir / "compare_report.json").exists()
+@pytest.mark.parametrize("damage", ["no_seal", "motion_not_sealed", "seal_is_an_array"])
+def test_an_export_without_a_whole_seal_is_refused_through_the_command(cube, tmp_path, damage):
+    w, s, arr, surface = cube
+    z = write_export(tmp_path / "z", shifted(arr))
+    seal = json.loads((z / "seal.json").read_text(encoding="utf-8"))
+    seal["files"].pop("motion.json")
+    text = {"no_seal": None, "motion_not_sealed": json.dumps(seal), "seal_is_an_array": "[]"}[damage]
+    (z / "seal.json").unlink() if text is None else (z / "seal.json").write_text(text, encoding="utf-8")
+    err = sup.refusal(compare_state(w, s, surface, z, tmp_path / "out"), "invalid")
+    assert not (tmp_path / "out").exists(), err

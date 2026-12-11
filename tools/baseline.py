@@ -436,6 +436,78 @@ def verdicts(args: argparse.Namespace, record: dict) -> dict:
             "environment": compare_environment(record, prov)}
 
 
+PAIR_VERDICTS = ("identity", "drive", "environment", "geometry")
+
+
+def live_manifest(live: Path) -> dict:
+    """The live results manifest, read and verified by the real CLI (this tool imports nothing from asrp_core)."""
+    proc = subprocess.run([sys.executable, "-B", "-m", "asrp_core.cli", "results", "inspect", str(live)],
+                          capture_output=True, text=True, encoding="utf-8", timeout=600, cwd=REPO)
+    if proc.returncode:
+        raise ValueError(f"asrp results inspect refused {live}: {proc.stderr.strip()[-400:]}")
+    return json.loads(proc.stdout)
+
+
+def agreement(pairs: dict) -> dict:
+    """Each item as (the pair's value, the value found); passed when every one is present and equal."""
+    rows = {name: {"pair": want, "found": got} for name, (want, got) in pairs.items()}
+    return {"passed": all(want is not None and want == got for want, got in pairs.values()), "items": rows}
+
+
+def pair_verdicts(args: argparse.Namespace, record: dict) -> dict:
+    """A session state against the seal through `pair.json` (DESIGN 4.7): the sealed inputs and the frozen revision
+    are the ones the pair names, the state ran the pair's segment, and the paired object's display layers match the
+    sealed arrays within the tolerance."""
+    try:
+        pair = read_object(args.pair)
+        live = args.run_dir.parent if args.run_dir.name == "results.json" else args.run_dir
+        manifest = live_manifest(live)
+        (tissue,) = [row for row in pair["objects"] if row.get("role") == "tissue"]
+        scene = manifest["scene"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return {name: {"passed": False, "error": str(e)} for name in PAIR_VERDICTS}
+    identity = agreement({
+        "tag": (pair.get("tag"), args.baseline.name),
+        "sealed_manifest_sha256": (pair.get("sealed_manifest_sha256"), sha256(args.baseline / MANIFEST)),
+        "sealed_motion_sha256": ((pair.get("sealed_motion") or {}).get("sha256"),
+                                 sha256(inside(args.baseline, INPUTS) / "trajectory.json")),
+        "revision": (pair.get("revision"), scene.get("revision")),
+        "store_id": (pair.get("store_id"), scene.get("store_id"))})
+    segment = live / "segment.json"
+    drive = agreement({"segment_sha256": ((pair.get("segment") or {}).get("sha256"),
+                                          sha256(segment) if segment.is_file() else None)})
+    try:
+        attempt = read_object(live / "attempt.json")
+        solver = (attempt.get("settings") or {}).get("solver_settings") or {}
+        threads = (solver.get("environment") or {}).get("thread_env")
+        environment = agreement({"febio": ((pair.get("sealed_software") or {}).get("febio"), attempt.get("febio_version")),
+                                 "thread_environment": (pair.get("thread_environment"), threads)})
+    except (OSError, ValueError) as e:
+        environment = {"passed": False, "error": str(e)}
+    environment["reported"] = {"sealed": {k: v for k, v in (pair.get("sealed_software") or {}).items() if k != "febio"},
+                               "this_python": sys.version.split()[0], "this_numpy": np.__version__}
+    geometry = {"passed": True, "object_id": tissue.get("id"), "surface_id": tissue.get("surface_id"), "layers": {}}
+    for layer in LAYERS:
+        if display_path(layer) not in record["results"]:
+            continue
+        found = [s for s in manifest["streams"] if (s["object_id"], s["surface_id"], s["layer"])
+                 == (tissue.get("id"), tissue.get("surface_id"), layer) and s["available"]]
+        if len(found) != 1:
+            row = {"passed": False, "error": f"{len(found)} available {layer} streams for the paired surface"}
+        else:
+            sealed = read_display(args.baseline / display_path(layer))
+            new = read_display(inside(live, found[0]["array"]["path"]))
+            if sealed.shape != new.shape:
+                row = {"passed": False, **shape_difference(sealed.shape, new.shape)}
+            else:
+                maximum, worst = worst_difference(sealed, new)
+                row = {"passed": maximum <= args.tolerance_mm, "max_mm": maximum, "worst": worst}
+        geometry["layers"][layer] = row
+        geometry["passed"] = geometry["passed"] and row["passed"]
+    geometry["passed"] = geometry["passed"] and bool(geometry["layers"])
+    return {"identity": identity, "drive": drive, "environment": environment, "geometry": geometry}
+
+
 def compare(args: argparse.Namespace) -> int:
     try:
         record = load_seal(args.baseline)
@@ -443,8 +515,12 @@ def compare(args: argparse.Namespace) -> int:
         checks = failed_verdicts(e)
         generated = {"file": GENERATED_SOLVER_INPUT, "status": "unavailable", "error": str(e)}
     else:
-        checks = verdicts(args, record)
-        generated = compare_generated(args.run_dir, record["inputs"].get(GENERATED_SOLVER_INPUT))
+        if args.pair is not None:
+            checks = pair_verdicts(args, record)
+            generated = {"file": GENERATED_SOLVER_INPUT, "status": "not applicable: a session state"}
+        else:
+            checks = verdicts(args, record)
+            generated = compare_generated(args.run_dir, record["inputs"].get(GENERATED_SOLVER_INPUT))
     passed = all(result["passed"] for result in checks.values())
     if args.report is not None:
         args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -478,6 +554,8 @@ def main() -> int:
     match.add_argument("run_dir", type=Path)
     match.add_argument("--tolerance-mm", type=tolerance_mm, default=1e-9)
     match.add_argument("--report", type=Path)
+    match.add_argument("--pair", type=Path, help="pair.json: compare a session state (RUN_DIR is its results.json "
+                                                  "or folder) read through the asrp CLI")
     match.set_defaults(handler=compare)
     args = parser.parse_args()
     try:

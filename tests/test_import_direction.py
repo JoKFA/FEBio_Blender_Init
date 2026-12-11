@@ -34,8 +34,6 @@ ALLOWED = {
     ("cli", "simulate"): "T-55: plain `asrp run` on a v1 scene",
     ("cli", "jobs"): "T-55: plain `asrp run` jobs",
     ("cli", "run_revision"): "T-55: plain `asrp run` on a revision",
-    ("ziva_compare", "scene"): "T-55: compare reads the new results manifest",
-    ("ziva_compare", "simulate"): "T-55: compare reads the new results manifest",
     ("asset.lab", "scene"): "T-55: the prototype's lab asset loader",
     ("final_shape", "scene"): "T-55: the landmark geometry it shares with compare leaves the v1 scene",
 }

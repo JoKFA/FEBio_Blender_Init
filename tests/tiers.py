@@ -18,7 +18,8 @@ SOLVE = ("src/asrp_core/generate.py", "src/asrp_core/simulate.py", "src/asrp_cor
          "src/asrp_core/playback.py", "src/asrp_core/provenance.py", *CLI, *DOCTOR)
 # The lips asset and the code that imports it.
 ASSET = ("src/asrp_core/asset/", "data/lab_export/", "data/tetmesh/", "tools/build_tetmesh.py")
-COMPARE = ("src/asrp_core/compare.py", "src/asrp_core/ziva_compare.py", "src/asrp_core/ziva_export.py")
+COMPARE = ("src/asrp_core/compare.py", "src/asrp_core/ziva_compare.py", "src/asrp_core/ziva_export.py",
+           "src/asrp_core/export_playback.py", "src/asrp_core/results.py")
 STORE = ("src/asrp_core/revision_store.py", "src/asrp_core/v1_revision.py")
 SCENE_CLI = (*CLI, *STORE, "src/asrp_core/scene_cli.py")
 # The T-45 modules and everything they import from the core, plus the test helpers that build their inputs.
@@ -36,7 +37,8 @@ T46 = (*T45, *RESULTS_CLI, "src/asrp_core/build", "src/asrp_core/profiles/", "sr
        "src/asrp_core/run.py", "src/asrp_core/generate.py", "tests/t46_scene.py", "tests/t46_standin.py")
 REAL_SKINNING = (*ASSET, "src/asrp_core/skinning.py", "src/asrp_core/scene.py", "src/asrp_core/tetmesh.py",
                  "tests/landmark_layer_check.py", "tools/local_paths.py")
-REAL_FINAL_SHAPE = (*ASSET, "src/asrp_core/final_shape.py", "src/asrp_core/skinning.py", "src/asrp_core/scene.py",
+REAL_FINAL_SHAPE = (*ASSET, "src/asrp_core/final_shape.py", "src/asrp_core/landmark_geometry.py", "src/asrp_core/skinning.py",
+                    "src/asrp_core/scene.py",
                     "src/asrp_core/tetmesh.py", "tools/local_paths.py")
 REAL_LIP_ATTACHMENTS = ("data/lab_export/", "data/asset_inventory.json", "src/asrp_core/asset/coords.py",
                         "tools/lip_attachments.py", "tools/asset_report.py")
@@ -65,7 +67,7 @@ HEAVY = {
     "tests/test_tetmesh_lattice.py": ("src/asrp_core/tetmesh.py", "src/asrp_core/asset/", "data/tetmesh/"),  # 8 s
     "tests/test_asset.py": (*ASSET, "src/asrp_core/scene.py", "src/asrp_core/tetmesh.py", "src/asrp_core/generate.py",
                             "src/asrp_core/skinning.py", "src/asrp_core/cli.py"),  # 20 s
-    "tests/test_lab_facts.py": (*ASSET, "docs/", "src/asrp_core/final_shape.py", "src/asrp_core/trajectory.py",
+    "tests/test_lab_facts.py": (*ASSET, "docs/", "src/asrp_core/final_shape.py", "src/asrp_core/landmark_geometry.py", "src/asrp_core/trajectory.py",
                                 "src/asrp_core/lab_motion.py",
                                 "src/asrp_core/febio.py", "src/asrp_core/plausibility.py", "src/asrp_core/cli.py",
                                 "tools/local_paths.py"),                      # 76 s
@@ -74,8 +76,8 @@ HEAVY = {
     "tests/test_t42_convert_motion.py": ("src/asrp_core/trajectory.py", "src/asrp_core/cli.py",
                                          "src/asrp_core/asset/", "src/asrp_core/lab_motion.py", "src/asrp_core/segment.py", "src/asrp_core/revision_store.py", "tests/cube_scene.py",
                                          "tests/t47_session.py", "tools/local_paths.py"),             # 8 s
-    "tests/test_compare_command.py": (*COMPARE, *SOLVE, "src/asrp_core/asset/"),  # 30 s
-    "tests/test_t42_compare.py": (*COMPARE, *SOLVE),                          # 16 s
+    "tests/test_compare_command.py": (*COMPARE, *SOLVE, "tests/test_t55_compare.py", "tests/test_t55_support.py", "src/asrp_core/asset/"),  # 30 s
+    "tests/test_t42_compare.py": (*COMPARE, *SOLVE, "tests/test_t55_compare.py", "tests/test_t55_support.py"),                          # 16 s
     "tests/test_skinning.py::test_the_converted_matrices_put_the_rest_lips_back_within_a_thousandth_of_a_millimetre":
         REAL_SKINNING,
     "tests/test_skinning.py::test_the_fast_formula_equals_the_general_matrix_skinning_when_landmarks_move": REAL_SKINNING,
