@@ -49,6 +49,11 @@ SESSION = ("src/asrp_core/session", "src/asrp_core/segment.py")
 T47_SLOW = (*T46, *SOLVE, *SESSION, "src/asrp_core/results", "tests/t47_session.py",
             "tests/t47_standin.py")
 
+# The T-55 session tree, compare, motion and audit tests: each starts the CLI and the stand-in solver many times.
+T55 = (*T47_SLOW, *COMPARE, "src/asrp_core/motions.py", "src/asrp_core/lab_motion.py", "tests/c02_support.py",
+       "tests/test_t55_support.py", "tests/test_lab_motion.py", "tests/test_t55_review_fixes.py",
+       "tests/test_t55_audit.py", "tests/test_t55_run.py")
+
 T57 = ("src/asrp_core/tetgen.py", "src/asrp_core/tetmesh.py", "src/asrp_core/scene_view.py", "tests/t57_support.py",
        "tests/fixtures/t57/", "tools/local_paths.py")
 
@@ -143,6 +148,16 @@ HEAVY = {
     "tests/test_t57_synth.py": T57,
     "tests/test_t57_lab.py": T57,
     "tests/test_t57_generator.py": T57,
+    # T-55: about 98 s together in the everyday level on 2026-12-11 (fix2 24 s, review_fixes 19 s, audit 11 s, compare,
+    # tree, motion, run 9 to 10 s each, tools 5 s), which took that level to 126 s against its 60 s budget.
+    "tests/test_t55_fix2.py": T55,
+    "tests/test_t55_review_fixes.py": T55,
+    "tests/test_t55_audit.py": T55,
+    "tests/test_t55_compare.py": T55,
+    "tests/test_t55_tree.py": T55,
+    "tests/test_t55_motion.py": T55,
+    "tests/test_t55_run.py": T55,
+    "tests/test_t55_tools.py": T55,
 }
 
 # The release level runs these two at a time and every other file three at a time (docs/08, section 5): they start
@@ -179,8 +194,12 @@ SECONDS = {
     "tests/test_t47_baseline_root.py": 64, "tests/test_t47_settings.py": 29, "tests/test_t47_bindings.py": 19,
     "tests/test_t47_continuation_real.py": 14, "tests/test_t47_session.py": 5, "tests/test_t47_harness_real.py": 4,
     "tests/test_t47_examples.py": 3,
-    # T-57 S2: rough, from S1's reference runs (about 9 min a mode for the 41 tissues; the synthetic set is a few minutes). Measure after S3.
-    "tests/test_t57_lab.py": 1100, "tests/test_t57_synth.py": 200,
+    # T-57 S2, measured 2026-12-11 with the product generator (one process, ASRP_HEAVY=1).
+    "tests/test_t57_lab.py": 330, "tests/test_t57_synth.py": 35, "tests/test_t57_generator.py": 15,
+    # T-55, the everyday-level times of 2026-12-11.
+    "tests/test_t55_fix2.py": 24, "tests/test_t55_review_fixes.py": 19, "tests/test_t55_audit.py": 11,
+    "tests/test_t55_compare.py": 10, "tests/test_t55_tree.py": 10, "tests/test_t55_motion.py": 10,
+    "tests/test_t55_run.py": 9, "tests/test_t55_tools.py": 5,
 }
 
 
