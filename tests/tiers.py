@@ -49,6 +49,9 @@ SESSION = ("src/asrp_core/session", "src/asrp_core/segment.py")
 T47_SLOW = (*T46, *SOLVE, *SESSION, "src/asrp_core/results", "tests/t47_session.py",
             "tests/t47_standin.py")
 
+T57 = ("src/asrp_core/tetgen.py", "src/asrp_core/tetmesh.py", "src/asrp_core/scene_view.py", "tests/t57_support.py",
+       "tests/fixtures/t57/", "tools/local_paths.py")
+
 HEAVY = {
     # Real solver runs.
     "tests/test_baseline.py": (*SOLVE, *ASSET, "tools/baseline.py"),         # 112 s; the sealed lips baselines C01
@@ -133,6 +136,11 @@ HEAVY = {
     "tests/test_t47_review.py": T47_SLOW,
     "tests/test_t47_settings.py": T47_SLOW,
     "tests/test_t47_examples.py::test_export_state_accepts_a_relative_out_folder": T47_SLOW,  # 3 s, stand-in session
+    # T-57 S2: the product generator against the S1 reference arrays, bit for bit: 15 synthetic shapes (22 mirror runs) in both modes,
+    # and the 41 lab tissues in both modes (NOT VERIFIED without the Ziva capture). The cheap API, document and layout tests stay
+    # in the everyday level (tests/test_t57_generator.py, test_t57_document.py).
+    "tests/test_t57_synth.py": T57,
+    "tests/test_t57_lab.py": T57,
 }
 
 # The release level runs these two at a time and every other file three at a time (docs/08, section 5): they start
@@ -146,6 +154,7 @@ RESOURCE_HEAVY = (
     "tests/test_tetmesh.py",                 # the saved lip mesh settling in FEBio
     "tests/test_t47_lips_real.py",           # a real lip session chain, its one-go input and a cold start
     "tests/test_t47_baseline_root.py",       # the sealed lips-ours trajectory as one real session root
+    "tests/test_t57_lab.py",                 # the generator on the 41 lab tissues, both modes (S1: about 9 min a mode, sequential)
 )
 
 # Seconds each file took in a release run on the development machine (main c79f99a, 2026-12-08, one process).
@@ -168,6 +177,8 @@ SECONDS = {
     "tests/test_t47_baseline_root.py": 64, "tests/test_t47_settings.py": 29, "tests/test_t47_bindings.py": 19,
     "tests/test_t47_continuation_real.py": 14, "tests/test_t47_session.py": 5, "tests/test_t47_harness_real.py": 4,
     "tests/test_t47_examples.py": 3,
+    # T-57 S2: rough, from S1's reference runs (about 9 min a mode for the 41 tissues; the synthetic set is a few minutes). Measure after S3.
+    "tests/test_t57_lab.py": 1100, "tests/test_t57_synth.py": 200,
 }
 
 

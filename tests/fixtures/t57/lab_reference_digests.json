@@ -1,0 +1,987 @@
+{
+ "_source": "spike/cc_lattice/t57/ref_{split,welded}/digests.json and inputs/*.npz (reference_sha256, cell_mm), S1",
+ "zGeo1": {
+  "surface_reference_sha256": "b373011b306b9316ce7e0ea2da86a54c11daf4d4d2ca0e87b22cc72e2793f1a6",
+  "cell_mm": 25.370841735839843,
+  "vertex_count": 10240,
+  "face_count": 10240,
+  "split": {
+   "content_sha256": "aadda0d4ab09f55d98320b031fe5d7c4a20d835186cec0196ca6723847a9129d",
+   "ownership_sha256": "4147c03e38b5080a703de7f781e8b57e367171c30239d72fa42053704ddb1da5",
+   "tip_sha256": "ed2d4caee58c8620c43066cb77ea26338a14b6e0f0f69311b17dbdd889997627",
+   "tets": 1006,
+   "nodes": 349,
+   "tip_tets": 111,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "7ea00c9b22904f4b3b484ef742719b9096b3986b50d87c02c7633e09246ea6ef",
+   "ownership_sha256": "6a894793825c6bec0e5772c789d5faf5f827753d78ca070d73091ccf656d6245",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 114,
+   "nodes": 49,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo4": {
+  "surface_reference_sha256": "68cb7c9911fa63e365365ae2911e78eacfa840996ea166e272eae64bdd1c8b34",
+  "cell_mm": 15.911016658782959,
+  "vertex_count": 1364,
+  "face_count": 1391,
+  "split": {
+   "content_sha256": "49e35771af0f05052b2c714ab93f65973ff2b8fe91810c994b1a804ada802c4d",
+   "ownership_sha256": "019269bb9791397ff747d5fa25942e4164a3df901f6b06f676b15916ead8fdf2",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 101,
+   "nodes": 48,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "49e35771af0f05052b2c714ab93f65973ff2b8fe91810c994b1a804ada802c4d",
+   "ownership_sha256": "019269bb9791397ff747d5fa25942e4164a3df901f6b06f676b15916ead8fdf2",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 101,
+   "nodes": 48,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo5": {
+  "surface_reference_sha256": "7d17fb5348e9e809d4b100264c5b0e5bd6fcfa0a0bf709259377a057f0564216",
+  "cell_mm": 15.911447853088378,
+  "vertex_count": 1364,
+  "face_count": 1391,
+  "split": {
+   "content_sha256": "caf0479217e2040212041330c365407f2082d321702b6c3f3f0ca34d8cc79c66",
+   "ownership_sha256": "c014159e59ac57a1cde0e0f0d61344a533da354b11bf0bc1a7889322f322e61d",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 101,
+   "nodes": 48,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "caf0479217e2040212041330c365407f2082d321702b6c3f3f0ca34d8cc79c66",
+   "ownership_sha256": "c014159e59ac57a1cde0e0f0d61344a533da354b11bf0bc1a7889322f322e61d",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 101,
+   "nodes": 48,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo6": {
+  "surface_reference_sha256": "5a84faa929c4a8d3c28216b1742b1979f96cf52361eb89601b817be6b1f9ed83",
+  "cell_mm": 4.306637529373169,
+  "vertex_count": 254,
+  "face_count": 265,
+  "split": {
+   "content_sha256": "e5c7bd571f704c274ecf25820a37b2ca819e75460cf29433393fae45291369c3",
+   "ownership_sha256": "2573caef17f9255faba8192e34985e181e4e6064b7b5bd134d407d86cc8fc51a",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 151,
+   "nodes": 62,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "c7ce5e7acbe49013796411029dd3962b7127838c7a710c92698f6aca7a55f512",
+   "ownership_sha256": "8507ef667a15ac7a0f28d960b51f573abc798625d23b952e91a1b3035643478f",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 149,
+   "nodes": 60,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo7": {
+  "surface_reference_sha256": "9036e15b21ca9c9deb18511ef1ba105443794a24540a89c1519edac110407999",
+  "cell_mm": 4.306360922813416,
+  "vertex_count": 254,
+  "face_count": 265,
+  "split": {
+   "content_sha256": "cc2e0d6143706d872fbfc103ff0f9a8ced3b8166d4951453688380e32497f22a",
+   "ownership_sha256": "50a0a49526e5014b4e14147c47873b138ac7361c64afa7e7e5a80febf457c312",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 150,
+   "nodes": 61,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "2fa22deb2baf2707179daf9d013890cd38fba8aefde81e60caf14efe323131f2",
+   "ownership_sha256": "72b77177cc2e456e394fbd99685d68f131269fee19fb9e1986c94c73c395214d",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 149,
+   "nodes": 60,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo8": {
+  "surface_reference_sha256": "6a2720b23a1d32e6ad74737d4053ac98d652c94233ee0c89e9af2fac1fddfbf6",
+  "cell_mm": 18.99042840576172,
+  "vertex_count": 1186,
+  "face_count": 1240,
+  "split": {
+   "content_sha256": "5baf3abccd1512ee849b698835a5ac6f4b4acf4f16c3c1483312942b4ad52533",
+   "ownership_sha256": "edeea1c5dee5e67d821fd79ff4ca000b4a6984d4bd8346ab74af3c51e92fec65",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 60,
+   "nodes": 40,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "56220ee18b795f0bc97aef1388fdd6f7b1f341a394b24ebc36d6b7a615795937",
+   "ownership_sha256": "8e0bb5ce8c8940ebca0c849bc8b433b8d09af73b6433672b1e9c402a9a5523a5",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 50,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo9": {
+  "surface_reference_sha256": "23dc2b631cead8f9cb88c0b9120d94f496d4904cd641b935bcfb61656c70ca26",
+  "cell_mm": 18.990158679962157,
+  "vertex_count": 1186,
+  "face_count": 1240,
+  "split": {
+   "content_sha256": "ac9e02308510f30ba7f1f68a4a3dc846068461c03945cdb064a267c71f8c2853",
+   "ownership_sha256": "7b996116127a5b2f25e62abb5a2b01a780f3662cc99d6affb5b831dd345b197b",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 59,
+   "nodes": 39,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "cabab4a364365b6b3bc2f958b356d1c03ed6af65daa4dbda242b627312f81b7d",
+   "ownership_sha256": "d746d74b6da837f408eaa61fe67e4f4b8b7bfa77d9a121cd06a6200738f3a1fb",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 50,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo10": {
+  "surface_reference_sha256": "f56efb052ae8def0c667ca1989934cf09588572960f1e73ef72da48cac8e8241",
+  "cell_mm": 13.261084531784057,
+  "vertex_count": 3248,
+  "face_count": 3290,
+  "split": {
+   "content_sha256": "eeed6ac06b61d98b4037f11e4d7ebd162f3c4b33f87401f90dac60ec55fc7d4a",
+   "ownership_sha256": "ff64892dde1c2e4c5ea523b17732f1b149e7745e58b5224c388087e13f7cc8ad",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 52,
+   "nodes": 33,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "eeed6ac06b61d98b4037f11e4d7ebd162f3c4b33f87401f90dac60ec55fc7d4a",
+   "ownership_sha256": "869dc0d4147d36a517c4c4b781fbbf2a83e9c0ac4b706c215ed3b818eac56b56",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 52,
+   "nodes": 33,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo11": {
+  "surface_reference_sha256": "9ec627297f710e7db23b43b566c46c08096441c551ace489192f5e010cba0b27",
+  "cell_mm": 13.262084535598754,
+  "vertex_count": 3248,
+  "face_count": 3290,
+  "split": {
+   "content_sha256": "db666c9e2f59e1ba865a9bd010a804fdd47b703abb1838af7874dcee69a5913c",
+   "ownership_sha256": "6570d3e6334fd67c0af99a3a3101a617c1d842d20c5c3dbadffd5b60b74e6ece",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 53,
+   "nodes": 34,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "9c7dbd5f1098dac6fc3d2e728d8fa2908691bc412b89b8b38896338129937021",
+   "ownership_sha256": "edfb05970e85d90f1e6434218a109b205338dc17702bf5dbe4d381c1c41d52fb",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 52,
+   "nodes": 33,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo12": {
+  "surface_reference_sha256": "e475ca556302e44f246a0502d4a2be5cb1d86d5968655d6bd863d56d6a37b673",
+  "cell_mm": 12.147299549102783,
+  "vertex_count": 1240,
+  "face_count": 1266,
+  "split": {
+   "content_sha256": "453f84cf103c221940467d3c55eb37eb2bec8e89640e45e17a69ebb0535c3256",
+   "ownership_sha256": "084e410007d65f04e9cecc098571462d9669236c6b964dd6655ebcdf5ce789f8",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 51,
+   "nodes": 30,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "c90caa7ab35441cb1af3bfb96de3a51aef17aa699e7be379f298b8130a1c1ddd",
+   "ownership_sha256": "7682286a83d2e374d875cf627cbbf189d7f8138af74b545c524c62b1ba8332ec",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 50,
+   "nodes": 29,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo13": {
+  "surface_reference_sha256": "d92f9bcbf3039d52d302d49dd48b2b1c46477e3ed6ccb02f51187de56f88210f",
+  "cell_mm": 12.147294044494629,
+  "vertex_count": 1240,
+  "face_count": 1266,
+  "split": {
+   "content_sha256": "fb9ac30ba168f723bc9c80e5c0287b530e4536794d5eaeeb6a006e20447f01fd",
+   "ownership_sha256": "ebe6012e36bc8650f1ad0a347cca3ff6dfa0405cd755b419f278afd4f5f8aa4f",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 50,
+   "nodes": 29,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "71e7a69436f2665f5d08a34ddb8663e93654fbb1267d908f447f12023e69f799",
+   "ownership_sha256": "9f8a8d7dd2894523667d38272673c7d16360c59aa260552c16759dc9a44257b9",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 49,
+   "nodes": 28,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo14": {
+  "surface_reference_sha256": "c13adf9f8bdec7d9905cb1bf357b2fcdc454e97d5b431c87ff7e040b9a6d9c34",
+  "cell_mm": 16.245742706298827,
+  "vertex_count": 1186,
+  "face_count": 1240,
+  "split": {
+   "content_sha256": "4809893ed94460518bc564744d1002e313056843fc1536b952d703f880fe0514",
+   "ownership_sha256": "9d6b10284defa3222d72b2f08cc0e0c7c24cb1a1a975c68721ddc4d5320760e9",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 47,
+   "nodes": 32,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "6fc36b544406e247ede9f48fc2a894671a4f88c22da19be85dca9e1f248a95a9",
+   "ownership_sha256": "9d121fd8d3d80524f8531e08d7e4ffff7ac9b2a8ebebfe9e9caf0545e55fbea4",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 46,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo15": {
+  "surface_reference_sha256": "51e3a7e1f4e1e726db32cc426a2dd47283719b224869c93420d987f216dbaf96",
+  "cell_mm": 16.246100505828856,
+  "vertex_count": 1186,
+  "face_count": 1240,
+  "split": {
+   "content_sha256": "3d71689b86b5b6f0572fc75da34b04521f93ea2056e7a75c4035f312f9e003c7",
+   "ownership_sha256": "3658b781d0ff705f16aa89dccc418ea9eda12b160e8de1616adcf4a3f790ad83",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 46,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "3d71689b86b5b6f0572fc75da34b04521f93ea2056e7a75c4035f312f9e003c7",
+   "ownership_sha256": "3658b781d0ff705f16aa89dccc418ea9eda12b160e8de1616adcf4a3f790ad83",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 46,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo16": {
+  "surface_reference_sha256": "f5fa4c21a18fb4b0f51002fabb6939f9b58e175ad73b3e332a5c35d1b41d4b9a",
+  "cell_mm": 15.290495943069457,
+  "vertex_count": 1186,
+  "face_count": 1240,
+  "split": {
+   "content_sha256": "fd34e996e9a04872985ba9add2e41e099bb5de0ae23b210737fc839279dbd8a7",
+   "ownership_sha256": "3f173fc1aa46471711342132e78cec651fef01684a62111aa6f6a4f44b025f87",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 74,
+   "nodes": 49,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "c9a3a6ae4d62866f2ef5c3c0be2f4a1d215c46f66477024e315ed486e5b7be6a",
+   "ownership_sha256": "de2e7ce0a02cd1b078cf4386e6551eafe0fdd595f3bcf955f6ec7f9be40d99ca",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 64,
+   "nodes": 39,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo17": {
+  "surface_reference_sha256": "f503e7dade613a9b3694152c225e1d2aae5d6d203b9484a77409f67eaa5934d3",
+  "cell_mm": 15.290352823257447,
+  "vertex_count": 1186,
+  "face_count": 1240,
+  "split": {
+   "content_sha256": "8c77cecd9b6fc4ed7eafb7f4b607acd5d8537f79d73aa3f95823edcae8296eb2",
+   "ownership_sha256": "338bd5d6381879bd9f8bddd0d21830ae9feaa62faeccb50a9bfd930c2fdc4e18",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 72,
+   "nodes": 47,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "d1317332ffa971162437b861a323561c0ed8061decf27c607c82c46c1edecd1c",
+   "ownership_sha256": "5b1ea3083d7daf5e6f181e0bb50ea167aef2f5595444eb833a0d9b7d36e91bf1",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 64,
+   "nodes": 39,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo18": {
+  "surface_reference_sha256": "2c2f1ac4f1417f99ad50938593045c8bd8335690cf8415234f15dec97aec106c",
+  "cell_mm": 13.207335702896117,
+  "vertex_count": 702,
+  "face_count": 729,
+  "split": {
+   "content_sha256": "a678f3237566338349189effcafe3ca64bafd727e3354d65ec2b0f060248eb86",
+   "ownership_sha256": "04b4cb7a2ee12373263c2447e1306f52ab622a5592d0b05af9dbf1b942545a87",
+   "tip_sha256": "2ae4e801cbe96b7837c4c7ad026762b01a2b9400167aabb91f9a3815bb2bea00",
+   "tets": 112,
+   "nodes": 64,
+   "tip_tets": 2,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "88d8290bc42c4d906a9bdc7f89eecca199a1ca30f739ad05f32ee972b398b4b8",
+   "ownership_sha256": "696e626fbd88e21d32f0bc23be37c0eaae464b72fb453254d10100bbcbfd5af1",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 79,
+   "nodes": 45,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo19": {
+  "surface_reference_sha256": "d182a0ca67e58f94146305896f258085be74a221848e9283c8345b9758f6f2f7",
+  "cell_mm": 13.207997173309325,
+  "vertex_count": 702,
+  "face_count": 729,
+  "split": {
+   "content_sha256": "63d07e55dd08990852934866dda964fb03619e6ba05f5bf4ea5a428f0f1720ca",
+   "ownership_sha256": "c3731a76e7d560956b5dc37f9e72dd4efe0dc29161b83ad0061aee7204208fd1",
+   "tip_sha256": "ae4bf7d91f61ea4b99ba0ce1e1ae9837bff20d375d4e5a5985fcaa09141b84c9",
+   "tets": 114,
+   "nodes": 66,
+   "tip_tets": 2,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "8de44f7da5a5bf1a9ba654d4e62b9f3a4fb6e7fb6cbfd26d9a14551ee1463b11",
+   "ownership_sha256": "57499116bdb702919699148ee2640b79b0dbeea9070d8305c433ca7fb94d78c5",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 79,
+   "nodes": 45,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo20": {
+  "surface_reference_sha256": "bb26a409a010d3e1618f472534a3d10816b5b79c4edb0a652174ecec9bb3f691",
+  "cell_mm": 41.72070960998535,
+  "vertex_count": 13448,
+  "face_count": 13522,
+  "split": {
+   "content_sha256": "8c58ce717c9d2046fa98450a4474add43e80cef16d269d64a8b74e793c3cbbc0",
+   "ownership_sha256": "8b8d3116b9c92f0defdf06ea46a318d2b1063faca69f3d65bcc5382c2cd8943f",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 90,
+   "nodes": 50,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "9688acfb780047874003341afe2c0cec571e5e42ec2288a94b4661b82f403972",
+   "ownership_sha256": "e67a0432dd1444d19f9afefec0c1fdc83ffeaa9d7be4eea3b75ebff09409495b",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 88,
+   "nodes": 46,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo21": {
+  "surface_reference_sha256": "0c71256ad3bcc1036bf620d16957ff3bc9100556321af07a103914d4da83f7ba",
+  "cell_mm": 26.939033039093015,
+  "vertex_count": 8064,
+  "face_count": 8064,
+  "split": {
+   "content_sha256": "cf49a16d45903a699b78d50f1cbd2004d47cf5759cb27bcf0cac2f87e6b91d65",
+   "ownership_sha256": "b148179340fb84b3e5aafdda926633bfa86f0d46b773aafee36c87c601bc35de",
+   "tip_sha256": "f1dfdca45efbf9856f87bff0c92316c86e893a38ba75355bb7090fbb148253d7",
+   "tets": 293,
+   "nodes": 125,
+   "tip_tets": 13,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "c7d321bb908371d4ccc465a8fa9f5e6d191471c0c6b8b40604eb5ff14cdcde33",
+   "ownership_sha256": "fccc2f1f7464848d00a9496a543d4df03bab6f94b9a91fb193fffcb91f0eb7d3",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 101,
+   "nodes": 51,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo22": {
+  "surface_reference_sha256": "8403281299e5d04cebd9f02c8b78eb82eabe05d1f7365fc0c403b6fafa67a921",
+  "cell_mm": 26.939091754913328,
+  "vertex_count": 8064,
+  "face_count": 8064,
+  "split": {
+   "content_sha256": "082ffb1ddd72866b7ac5e059a53afac8157e55a05b11cb6319a8ffa0f1a664e1",
+   "ownership_sha256": "6770392aaa70b209633d729e3f0af87cf380f1135d0c42a8043612c5011fb995",
+   "tip_sha256": "19202a9e4e6bf1e19e0694de533d26bff7e1783bd2a77c8b20d8a2e82d6e37d8",
+   "tets": 293,
+   "nodes": 125,
+   "tip_tets": 13,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "66151ee0197e4468244c124688bec9ab385a7c7ff3ea36df3c4d5b979224a45b",
+   "ownership_sha256": "09c19be063af473f9ab0d3ca96fc2192c8e511cfa3690d9d37af6c8864667c40",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 101,
+   "nodes": 51,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo23": {
+  "surface_reference_sha256": "b3e5709fb6860d10dfcd224904e1be6dabf025a8093f946ec2f749d8f311cfaa",
+  "cell_mm": 49.8219808807373,
+  "vertex_count": 10038,
+  "face_count": 10124,
+  "split": {
+   "content_sha256": "5d083d75064a71a370cacf0380b5766123dd9739608f4a7471a085575da7ce90",
+   "ownership_sha256": "ff2bfc6a47e4b055ed23b2f62aab8e97c85a27d335948a856e24af3a5cc519cb",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 89,
+   "nodes": 44,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "41ffd24850a83ef32dbf94a058283c3c4d3188d73602da19cd80690e4fc13809",
+   "ownership_sha256": "6895798834148c59760cfafcd376cab99244287e20e39ddbe2bf1e25768e70f0",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 87,
+   "nodes": 42,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo24": {
+  "surface_reference_sha256": "9120a0f26407c0eb25a535722b0aa75c473541614c01b247ab025183402336f9",
+  "cell_mm": 49.8219808807373,
+  "vertex_count": 10038,
+  "face_count": 10124,
+  "split": {
+   "content_sha256": "2ee0fb3133a5f4f3a43f842cc9fb356fd11fcee9fe79b0b63eb82b2e690ea31a",
+   "ownership_sha256": "94a90959344f0b1463a7296e826a13a526a95a73600a9dacce9984c068ccb33b",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 89,
+   "nodes": 44,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "f1cdacb159ab8ac652e1b04dd11d21dcfc6538a4e8b861da817085ed917624bb",
+   "ownership_sha256": "d7fa8cfbd8c5bfb2f0ffc4a4a0784d8715db3a98bc7ddd8de80c67f23b8af27a",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 87,
+   "nodes": 42,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo25": {
+  "surface_reference_sha256": "b0b5bf58770daf900947c140244c34c945786f7a33da08e7dd2b948ef47f2a6b",
+  "cell_mm": 13.687287992477417,
+  "vertex_count": 382,
+  "face_count": 400,
+  "split": {
+   "content_sha256": "663f3cf8997b870c42ea36d59fa9117fb18a3ffa80337f65ae94e0e6a75c34c9",
+   "ownership_sha256": "4b7a979695e954fad62e669093246ed36d0bca85c78e17e7c13f487b6c90dee6",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 292,
+   "nodes": 117,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "0ffc709ac75517338ff5cab94f33bdb5945fd7767767c4391185ff83c9773a4b",
+   "ownership_sha256": "8460b657e8e49d60055a0a4e3660e012989a1d7486927639ebdc3c299838be53",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 264,
+   "nodes": 89,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo26": {
+  "surface_reference_sha256": "9a811861e83b7b0a7a6663a19e37c27d1ef2c004af4c8ef2ceb7b6f58bacc66d",
+  "cell_mm": 13.687287992477417,
+  "vertex_count": 382,
+  "face_count": 400,
+  "split": {
+   "content_sha256": "546dc2756247834434bf1fe7c02969376aa705bded9d6c88eccb5b95e5f0242b",
+   "ownership_sha256": "d9eed7303a03a23040f312d2c11c696c1e46b7aee482dfc3cc3b1f28e37222ba",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 291,
+   "nodes": 116,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "8e3448ffe4c2dba8b7dd29f92280354c178784362a04345ffb485f1ae8c8e8b3",
+   "ownership_sha256": "082ca84d816f7b6d2227834121ba849d5090ed175094ddbecc747126d929272f",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 264,
+   "nodes": 89,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo29": {
+  "surface_reference_sha256": "12818df93f53085ead40ede6119accd71ad84b7a98d961986b56928e2c222c73",
+  "cell_mm": 23.082350437164305,
+  "vertex_count": 4724,
+  "face_count": 4792,
+  "split": {
+   "content_sha256": "46192bc055079c2788d640d3e5a469d59ffe80297ca6bb0325925d8b301db685",
+   "ownership_sha256": "07e6588f12d4d562c2fdf581c343813c52b33ec46486f8e5e9bf556dfa116b9b",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 48,
+   "nodes": 32,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "a1d94f00db539eb2f9f3f99907fe7e85ab19c7f312cdaf784a96a57f52a20b53",
+   "ownership_sha256": "f35655183fdc35e1b0378885380dac6c61533d9ebdbba9683b7d37e7c3109056",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 44,
+   "nodes": 28,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo30": {
+  "surface_reference_sha256": "b7f0cc38c4b6aaf8314db9ffbda9f780f4aa46461dfe31b5784da575f063de13",
+  "cell_mm": 9.244202236175537,
+  "vertex_count": 1210,
+  "face_count": 1236,
+  "split": {
+   "content_sha256": "6efcfb896785f6e6553945ef5c2d4899231e76928d32a5736f2f5ceca077cfa4",
+   "ownership_sha256": "d6e48a9b0e0b83555c59a625129f0960a0db044317081951a0a5b70dcf90d10a",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 158,
+   "nodes": 74,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "6e80f3106bec27b988b0be9fb568a25037a6ca9c2b8288b3bb9cb9b1d2e438f0",
+   "ownership_sha256": "683f0d145d6bde939e9630551661b5927d71c615af1716ebaf41461251237e1f",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 145,
+   "nodes": 62,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo32": {
+  "surface_reference_sha256": "2ca3a7ef11b1c93f07de898990f7f4116c513e8f32c73ff316c2a2e387c61f22",
+  "cell_mm": 13.942353185653687,
+  "vertex_count": 3596,
+  "face_count": 3662,
+  "split": {
+   "content_sha256": "72e247d74f2aaf74e1993f2cfcd5c2d9cb7860fd92e2d4b2411946557805a8c1",
+   "ownership_sha256": "33b9b82f8db6c5f43ffa6ad26be9f4d313c16ca68fc215c1c2fea0d2a9cd1409",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 119,
+   "nodes": 63,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "53fe021a02e6c83c7215d4cc9ea6d6b701ee40910745cd9950b2368165b1d07c",
+   "ownership_sha256": "ab44a7af1850aa54d097537ce791c047adc7d3b18809df4a1bd7ac0a73a18cf4",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 118,
+   "nodes": 59,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo33": {
+  "surface_reference_sha256": "146ba0977defad14349a9e33679d995bf02e5586f3cc1839ead3d91a0f23e547",
+  "cell_mm": 13.387661161422729,
+  "vertex_count": 5122,
+  "face_count": 5120,
+  "split": {
+   "content_sha256": "36b9ba8778d47bdc52952b32ab3ca3a5d650a01366a0d9251bf71d05fd514226",
+   "ownership_sha256": "1fa84896147bd89395f7826c0de049b075187b0b27546791e19703e62572d9d4",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 140,
+   "nodes": 60,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "0db585ecc9f710402d7a082eaf80927b561e837ee2f225f9286a5b75df71026a",
+   "ownership_sha256": "b736cefd5cdc9245be91782fc38e55697d737835e61fb0fff20d5b192205e400",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 138,
+   "nodes": 58,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo34": {
+  "surface_reference_sha256": "46bf7e90e24bd66096ade91c389dd642e18792c6fcfc43bbf97b576121d83091",
+  "cell_mm": 10.644773633956909,
+  "vertex_count": 1226,
+  "face_count": 1264,
+  "split": {
+   "content_sha256": "5187374d5787f8cd0524774713faa24ff5dc4d52fe55d5f655387af853261b10",
+   "ownership_sha256": "a27dee68d7dfe11d217693c56552e9a7da41bf2e573bee34693aa8e43fc970f5",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 132,
+   "nodes": 73,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "b33dff59a5f6aec797c0de565c6c97f17e9a3811468008f63da95ec40c78f62b",
+   "ownership_sha256": "0b57816e577e0d60b75d1b228c5b42b1e645c2fe2e3fc1a25fec8dd82e850020",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 128,
+   "nodes": 61,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo35": {
+  "surface_reference_sha256": "9a53da55eaab9443ed286255be3cf992f4e975462fae72b43a08c04a90ea2426",
+  "cell_mm": 11.696105167388916,
+  "vertex_count": 4352,
+  "face_count": 4348,
+  "split": {
+   "content_sha256": "4dd68f46a4df4fc88fa0961673e3ce61bf5c94a2f7af030592116cf0af5ce220",
+   "ownership_sha256": "d698ddd87d1e1fe9211777c6eec7bd402f5237b651f3f3cd75493850fb44c55d",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 113,
+   "nodes": 60,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "848462e487565b988e1870e0a102874ff4c97ba80826d0a4e4b7ae5de6e122d6",
+   "ownership_sha256": "3d23d176fad7a65ee097a406e1beda9a3726f5d7e804fa7eecedf039cdacd102",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 108,
+   "nodes": 49,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo36": {
+  "surface_reference_sha256": "1a6ed92732ecfedcd94ff5c67915234124f4314faf0fd2a156808b476fe130e7",
+  "cell_mm": 3.1692276859283446,
+  "vertex_count": 576,
+  "face_count": 590,
+  "split": {
+   "content_sha256": "1a7d7baea7fcba5746853bccb2a01d2a97d185c2651a20dc207a2e08007fb328",
+   "ownership_sha256": "3a949b0871d3fc4c0c675df4d481416e38a909fe2b9b7963e8a57e07375deec9",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 130,
+   "nodes": 58,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "1a7d7baea7fcba5746853bccb2a01d2a97d185c2651a20dc207a2e08007fb328",
+   "ownership_sha256": "3a949b0871d3fc4c0c675df4d481416e38a909fe2b9b7963e8a57e07375deec9",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 130,
+   "nodes": 58,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo37": {
+  "surface_reference_sha256": "00ca84c50db10c11bc8a03cbd88ca877e6a4d22086861f4e5693bd5e0ff35dca",
+  "cell_mm": 31.768091827392578,
+  "vertex_count": 2900,
+  "face_count": 2943,
+  "split": {
+   "content_sha256": "2b770452e338e3cacec05b584d62aaf67621578c11357a2c59c84fb948148577",
+   "ownership_sha256": "9657b598228e08e0a0b677ea99d3cfdcda7b71fde00121ebf3d1c39f48fdbdda",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 61,
+   "nodes": 37,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "187166b37ea067bb7cdd8cecfb04fd27a78f447d4fa8a4d0e78bc8548cfca8e7",
+   "ownership_sha256": "eed1b5759b9780d69ff1b17ccae1b6aa4a4a068a04c792ba4a83153e7fd844eb",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 54,
+   "nodes": 30,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo38": {
+  "surface_reference_sha256": "3d6ca03e9f2e1eca5421eaa8b0890e6c0d967921da9f76fb266867cae861da40",
+  "cell_mm": 31.769508346557615,
+  "vertex_count": 2900,
+  "face_count": 2943,
+  "split": {
+   "content_sha256": "0637647220a9909fab6423cb66556f3cccabaec08b666fd4d3b6e851c1e006df",
+   "ownership_sha256": "cec3680c635b53f19651582974f85006d739222494eb6da841e4e3116dd7c708",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 61,
+   "nodes": 37,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "9da72e5c2b45a38a956db4f5ad3bb28de762f4b7226854f222669fc639451a13",
+   "ownership_sha256": "4c145ebc95d221f50af7b36466cbf76cead4d101cd529eeb585885c083904640",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 54,
+   "nodes": 30,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo39": {
+  "surface_reference_sha256": "38a1f643d38178d9de2284815f0e7eda7061fd85088c711a11bba5823b373115",
+  "cell_mm": 16.583973354339598,
+  "vertex_count": 856,
+  "face_count": 880,
+  "split": {
+   "content_sha256": "947960812748850ef4622e4f26dfb8ab76137eb36399c2f48343a95a55f7ebfc",
+   "ownership_sha256": "169fd8c60ab305d61cb3e46ccb1c088f64782286699b98af03e26eb270893812",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 36,
+   "nodes": 27,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "947960812748850ef4622e4f26dfb8ab76137eb36399c2f48343a95a55f7ebfc",
+   "ownership_sha256": "169fd8c60ab305d61cb3e46ccb1c088f64782286699b98af03e26eb270893812",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 36,
+   "nodes": 27,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo40": {
+  "surface_reference_sha256": "fd4d6e5f6e876077b376fa89f76a44c99f739357069da42d613d24842949a81c",
+  "cell_mm": 16.584310970306397,
+  "vertex_count": 856,
+  "face_count": 880,
+  "split": {
+   "content_sha256": "7f85782bd5d60ffd241a81dc0dd783a2ed0d50c02e54c6d8e6c1b017c7eaa740",
+   "ownership_sha256": "d6cf3d4f4c5460570130009c59f4ff2ae64537fd5dc8caa360b206dc1a6379c8",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 36,
+   "nodes": 27,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "7f85782bd5d60ffd241a81dc0dd783a2ed0d50c02e54c6d8e6c1b017c7eaa740",
+   "ownership_sha256": "d6cf3d4f4c5460570130009c59f4ff2ae64537fd5dc8caa360b206dc1a6379c8",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 36,
+   "nodes": 27,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo41": {
+  "surface_reference_sha256": "7137421beb9125ef584158a3f08b829826452c1fbe46aa8c25b439bc9afb2c37",
+  "cell_mm": 18.453055713653566,
+  "vertex_count": 968,
+  "face_count": 1011,
+  "split": {
+   "content_sha256": "664fd5f72b9441d4c216e9c8de5ca52a2fdd4ae77aeb3ffc82c78dc37e27875c",
+   "ownership_sha256": "2b2fbfb1f6cc0aaab27b3ecb50b1ae70377672aa497cc6141aa4da816eefbaa7",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 47,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "664fd5f72b9441d4c216e9c8de5ca52a2fdd4ae77aeb3ffc82c78dc37e27875c",
+   "ownership_sha256": "2b2fbfb1f6cc0aaab27b3ecb50b1ae70377672aa497cc6141aa4da816eefbaa7",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 47,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo42": {
+  "surface_reference_sha256": "fb5efd36b8c66d8e78fb87a512ee24089e0f579688c08fe627238d8c33bff5b1",
+  "cell_mm": 18.45187222290039,
+  "vertex_count": 968,
+  "face_count": 1011,
+  "split": {
+   "content_sha256": "f0f114fc8a08b94aa351a36ec6852269ee64d2955db0099d4a3504761c2c771a",
+   "ownership_sha256": "0eb34a073712e22e718d2840035db925bcd22a93a6ba6aab96ea6d900769970f",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 47,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "f0f114fc8a08b94aa351a36ec6852269ee64d2955db0099d4a3504761c2c771a",
+   "ownership_sha256": "0eb34a073712e22e718d2840035db925bcd22a93a6ba6aab96ea6d900769970f",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 47,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo43": {
+  "surface_reference_sha256": "1334dc9d3c376a3b4884fffa97c56b815599eab684b4a371fe50b91cf6cb27c6",
+  "cell_mm": 17.764020057678223,
+  "vertex_count": 1066,
+  "face_count": 1093,
+  "split": {
+   "content_sha256": "a649f65f3606e94992a852183d19e81e929e9938ac5e75a5531ed6919992e4bd",
+   "ownership_sha256": "a0dbde8430c918dd6923128419d5c1bf73e9f06c4041209ddfbb86f3edb4603d",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 49,
+   "nodes": 33,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "cc1e429decad6aa1a499f2e61185d64e6be9d154fb6c91dd8bbc8264aa8ca839",
+   "ownership_sha256": "f0887ce6266b498b3608d372acbdacc08443088062a43daf25f935bf49673c11",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 47,
+   "nodes": 31,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo44": {
+  "surface_reference_sha256": "5eeb94f1ef58c755237867d86f49ec8b0468256ffe69aa17f6bb5c56d0c43235",
+  "cell_mm": 17.763535652160645,
+  "vertex_count": 1066,
+  "face_count": 1093,
+  "split": {
+   "content_sha256": "f4d0ab32018d32453b1a77cc7a10cdfaabd301ddbec778598e663065346b0e6f",
+   "ownership_sha256": "76dcff06624c062c2e3af33abfbd5374c5ac4aaa194722612b392ff36f541b19",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 48,
+   "nodes": 32,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "204a8638ec5ac0a1cded61de91eb31779272c695a38f9b41561fd7378ca6e6f0",
+   "ownership_sha256": "014b840d8e973c7fb30c58b4e5d83b5f1bc87bc5789b23274f3abf4d697dec36",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 46,
+   "nodes": 30,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo45": {
+  "surface_reference_sha256": "4ebe70515e65c2afb64cd07f38befa9bf28f9fa970c5618ec827e041a6eaa97f",
+  "cell_mm": 22.259692253112792,
+  "vertex_count": 1764,
+  "face_count": 1814,
+  "split": {
+   "content_sha256": "46c4424d23c1e6ad9be03c4559c908a7589065d51d241cb48788bac7f0a9ceca",
+   "ownership_sha256": "b2196d1caaac671aeb1e57dbcf7d2ac84636eddf429c4bbd0fcff8a61fa9f3f4",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 27,
+   "nodes": 22,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "46c4424d23c1e6ad9be03c4559c908a7589065d51d241cb48788bac7f0a9ceca",
+   "ownership_sha256": "b2196d1caaac671aeb1e57dbcf7d2ac84636eddf429c4bbd0fcff8a61fa9f3f4",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 27,
+   "nodes": 22,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ },
+ "zGeo46": {
+  "surface_reference_sha256": "91ecb0304d3942fb8e0c73f6bc4efcb350b76630436aa19d48ab2ec71a2ac61c",
+  "cell_mm": 22.259424362182617,
+  "vertex_count": 1764,
+  "face_count": 1814,
+  "split": {
+   "content_sha256": "e882d6e54437039ac30fdef9bf3abfc0b14171096f264e1abda95652f42624c8",
+   "ownership_sha256": "e9141856aeb7cba764ab17bca42b78fe97b341bbc19beee8c547c361cf6f5951",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 27,
+   "nodes": 22,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  },
+  "welded": {
+   "content_sha256": "e882d6e54437039ac30fdef9bf3abfc0b14171096f264e1abda95652f42624c8",
+   "ownership_sha256": "e9141856aeb7cba764ab17bca42b78fe97b341bbc19beee8c547c361cf6f5951",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "tets": 27,
+   "nodes": 22,
+   "tip_tets": 0,
+   "fine_halvings": 0
+  }
+ }
+}
