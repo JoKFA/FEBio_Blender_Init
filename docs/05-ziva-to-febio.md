@@ -15,8 +15,8 @@
 | Ziva 节点 / 概念 | 新系统表达（FEBio 4.13） | 状态与要点 |
 |---|---|---|
 | **zTissue**（软组织） | 四面体网格 + 弹性材料 | ✅ 嘴唇已跑通；拉伸/悬挂方块与理论差 `≤ 0.5%`（`tests/test_generate.py`） |
-| **zTet**（四面体设置） | `tetSize` 定格边：新场景导入时每块组织生成一次按表面判材料、开口默认焊接的格子，存进场景版本（`[地基]` [ADR-64](decisions/ADR-64.md)）；旧嘴唇的 fTetWild 细网格（`lips.json`）和焊接格子（`lips_lattice.json` 或建造封存）留作基线和对照 | ✅ [ADR-20](decisions/ADR-20.md)、[ADR-44](decisions/ADR-44.md)、[ADR-47](decisions/ADR-47.md) |
-| **zMaterial**（材料） | `neo-Hookean`（默认 Ziva 实测 `12 kPa / 0.4 / 1060 kg/m³`，`--tissue-settings ours` 为 `15 kPa / 0.45`）；`[地基]` 可按组织切到 `StVK`（FEBio `isotropic elastic`，不含抗压项，[ADR-65](decisions/ADR-65.md)） | 🔶 数值一致，本构不同（Ziva 为 `StVK` + `compressionResistance 20000`） |
+| **zTet**（四面体设置） | `tetSize` 定格边：新场景导入时每块组织生成一次按表面判材料、开口默认焊接的格子，存进场景版本（`[地基]` [ADR-64](decisions/ADR-64.md)）；旧嘴唇的 fTetWild 细网格（`lips.json`）和焊接格子（`lips_lattice.json` 或建造封存）留作基线和对照 | ✅ [ADR-20](decisions/ADR-20.md)、[ADR-44](decisions/ADR-44.md)、[ADR-47](decisions/ADR-47.md)；边界外伸四面体体积可达表面 `3.37–7.81×`，Ziva 1.0 发行说明确记载修正了部分在组织外的四面体质量与刚度（公式未公开，待 [D12/D18](11-risks-and-questions.md) 实测）；等效格子体积修正归建造选项（[建造与粘连](architecture/build-and-attachments.md) 第 1 节） |
+| **zMaterial**（材料） | `neo-Hookean`（默认 Ziva 实测 `12 kPa / 0.4 / 1060 kg/m³`，`--tissue-settings ours` 为 `15 kPa / 0.45`）；`[地基]` 可按组织切到 `StVK`（FEBio `isotropic elastic`，不含抗压项，[ADR-65](decisions/ADR-65.md)） | 🔶 数值一致，本构不同（Ziva 为 `StVK` + `compressionResistance 20000`）；StVK 核对须由 `G = (FᵀF−I)/2`、`S = λ tr(G)I + 2μG` 经 `σ = FSFᵀ/det(F)` 映到空间柯西应力比对 FEBio 输出，纯 StVK 单轴受限压缩在 `a < 1/√3` 切线刚度转负 |
 | **zBone**（骨头） | FEBio 刚体：固定（`rigid_fixed`）或每帧完整刚体变换（平移 + 旋转向量） | ✅ S1 误差 `4×10⁻⁹ mm`，斜轴加平移跟住 `< 10⁻⁶ mm`（`test_a_plate_turning_about_a_tilted_axis_and_moving_is_followed`）；地基预分配全通道（[ADR-48](decisions/ADR-48.md)） |
 | **zAttachment**（粘连） | 原型 `legacy-v1` 用硬绑或三向偏移弹簧；地基多物体可变形目标用仿射外推纯罚 `linear constraint` | ✅ 原型已跑通；🔶 地基合成 9 项已过，正式入口在 [T-49](tasks/T-49.md)–[T-51](tasks/T-51.md) |
 | **zEmbedder**（嵌入） | 显示顶点按重心坐标绑定四面体（外部顶点按最近边界四面体外推，`embed.py`） | ✅ 嘴唇 65%（6,674 点）在体网格外、最远 `0.93 mm`，静止差 `7×10⁻¹⁴ mm`（`test_embedded_lips_at_rest_equal_the_lip_mesh`） |
@@ -78,4 +78,5 @@
 - **物理阻尼写法（FEBio 4.13 手册 3.13.3.7，`type="mass damping"` 体载荷，非 `dyn_damping`）**：`<body_load name="damping" type="mass damping"><C>45.0</C></body_load>`（`f = −Cρv`，单位 `s⁻¹`，与 `k` 无关）；`solver.damping` 为 0 时不写，`.feb` 逐字节相同。
   - 硬方块 4 弹簧对理论验证（`spikes/t28_damped_cube.py`，周期 `0.1 s`、阻尼比 `0.05` 即 `C = 6.283/s`、步长 `1/600 s`，用无数值阻尼 `Newmark`：`rhoi = −2`、`β 1/4`、`γ 1/2`）：无阻尼周期差 `+0.091%`（≤2% ✅），阻尼衰减率差 `−0.27%`（≤10% ✅），无阻尼与 `C/10` 对照均判败；另测底面固定的软方块衰减率差 `−9.6%`（每周期约 10 采样点，🔍 推断源于采样粗）。
 - **甩头时间步收敛现状（[T-33](tasks/T-33.md)）**：每帧 1–16 步相邻档最大差 `37%–194%`（未达 `5%` 门限）；`rhoi = −2`、C = 45 时每帧 1/2 步头不动对照也不衰减（`0.36 / 0.17 mm`），甩头幅度与衰减暂只作并排参考。
+- **数值阻尼与启动载荷区分**：默认 `rhoi = 0` 引入强数值阻尼（5 Hz 线性振子每帧 1 步时单周期幅值降至约 `0.52`、频率降至 `3.95 Hz`），**不得**把 `rhoi = 0` 的衰减当作物理阻尼或用于反演物理阻尼参数；动力学验证须做 5 Hz 解析振子对照，区分慢速预览与瞬态/阻尼研究，审视启动反力时须区分阶跃重力与斜坡加载初始化。
 - **全部 27 条实测踩坑**：统一维护在 **[05-febio-pits.md](05-febio-pits.md)**，改生成器前必查。
