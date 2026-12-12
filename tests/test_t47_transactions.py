@@ -341,16 +341,47 @@ def test_a_failed_must_do_check_is_refused_at_its_check_publishes_nothing_and_ch
     assert out["reused"] is False and ts.current(s.path) == out["state_id"]
 
 
-def test_a_volume_ratio_outside_the_band_publishes_with_the_warning(world):
+def _band_push(w, accept):
+    """(node, push in mm) of the first axis push of a free tissue node whose tet volume ratios, by my own arithmetic on the
+    root input's mesh, `accept` says. T-57 S4: the pushes of the two tests below can no longer come from one interior
+    node, because a ratio below 0.5 now fails (policy /2) while one above 2.0 on this unmarked mesh is only reported."""
+    held, (tissue, _) = ts.rigid_set_nodes(w.root_input), w.root_input.element_node_sets()
+    coords, tets = _coords(w), _tets(w)
+    for node in sorted(tissue - held):
+        for axis in ([0, 0, -1], [0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]):
+            for size in np.arange(0.5, 12.0, 0.25):
+                push = np.array(axis, float) * size
+                if accept(_ratios(coords, tets, node, push)):
+                    return node, push
+    pytest.fail("no push of a free node has the wanted volume ratios: the helper's search is wrong")
+
+
+def _clear_of_the_bounds(r) -> bool:
+    return not any(1.95 < x <= 2.1 or 0.45 < x < 0.55 for x in r)
+
+
+def test_a_volume_ratio_above_two_on_an_unmarked_mesh_publishes_with_the_unmarked_mesh_warning(world):
+    """T-57 S4 (07 check (d), policy /2): the cube's lattice mesh carries no tip set, so a ratio above 2.0 cannot be told
+    from a tip: reported (`volume_ratio_unmarked_mesh`), published. Before S4 the code was `volume_ratio_out_of_range`."""
     w = world
-    node, coords, tets = _free_interior_node(w), _coords(w), _tets(w)
-    chosen = next(push for size in np.arange(0.2, 2.5, 0.05) for axis in range(3) for sign in (1, -1)
-                  for push in [np.eye(3)[axis] * sign * size]
-                  if min(r := _ratios(coords, tets, node, push)) > 0.05 and (max(r) > 2.05 or min(r) < 0.48))
+    node, push = _band_push(w, lambda r: min(r) > 0.55 and max(r) > 2.1 and _clear_of_the_bounds(r))
     out, _ = ts.advance_ok(w, w.main, w.main.states["root"], ts.seg(w, "vol", ts.probe_doc(9)), "vol",
-                        push=push_spec(node, chosen.tolist()))
-    assert "volume_ratio_out_of_range" in out["warnings"]
-    assert b"volume_ratio_out_of_range" in (ts.sd(w.main, out["state_id"]) / "checks.json").read_bytes()
+                           push=push_spec(node, push.tolist()))
+    assert out["warnings"] == ["volume_ratio_unmarked_mesh"], out
+    assert b"volume_ratio_unmarked_mesh" in (ts.sd(w.main, out["state_id"]) / "checks.json").read_bytes()
+    assert b"volume_ratio_out_of_range" not in (ts.sd(w.main, out["state_id"]) / "checks.json").read_bytes()
+
+
+def test_a_volume_ratio_below_half_is_refused_at_check_d_and_publishes_nothing(world):
+    """T-57 S4: a ratio below 0.5 fails on every mesh under /2 (it was a warning under /1)."""
+    w, s = world, world.main
+    node, push = _band_push(w, lambda r: 0.1 < min(r) < 0.45 and max(r) < 1.9)
+    snaps, ptr, listing = snapshot(s)
+    segment = ts.seg(w, "vol_low", ts.probe_doc(18))
+    proc, _ = ts.advance_in(w, s, s.states["root"], segment, "vol_low", push=push_spec(node, push.tolist()))
+    err = c.error(proc)
+    assert err["code"] == "invalid" and err["at"] == f"checks.json#/objects/{w.ids[ts.TISSUE]}/checks/d", err
+    unchanged(s, snaps, ptr, listing)
 
 
 # --- identity and reuse -----------------------------------------------------------------------------------------------

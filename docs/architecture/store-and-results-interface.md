@@ -143,10 +143,11 @@ asrp results inspect RESULTS --deep
 
 日常核验按上述闭包和清单推导验证。`--deep` 仅用于活状态。
 从会话设置、经核验的完整建造、原始段和父输入重解有效输入与曲线。重读 `model.log`，检查实际收敛时刻、正常终止、最终写档。
-按封存输出计划重读节点与帧文本，重算物理和显示数组，复核各层及刚体轨道，再重写 FEBio 输入与 `model.feb` 逐字节比较。
+按封存输出计划重读节点与帧文本，重算物理和显示数组，复核各层及刚体轨道，按会话锁定的检查策略（锁 `asrp-session-checks/1` 的会话按 /1，不用当前的规则）重算检查报告并与 `checks.json` 比较，再重写 FEBio 输入与 `model.feb` 逐字节比较。
 深审计在临时目录重写输入。取证和重算过程中可查看进度并取消。
 
 路径或证据缺失报 `missing`。旧运行、无清单的回放、未知格式拒绝读取。
+活状态的 `session.json#/policy` 不是本程序能读的检查策略（`asrp-session-checks/1`、`/2`）报 `unsupported`（`session.json#/policy`），与状态身份的 `policy` 不同报 `invalid`（`state.json#/identity/policy`）；状态身份的 `policy` 本程序不认识报 `unsupported`（`state.json#/identity/policy`），状态包也一样。
 文件或调用方期望摘要不符报 `digest_mismatch`。身份、原序、结构、推导值或深审计不符报 `invalid`，指出首个差异；
 日志不满足求解终止或末时规则报 `solver_failed`。深审计读取状态包报 `unsupported`，提示活状态路径；
 状态由另一版 FEBio 写入器建造（建造记录的 `writer_version` 与当前不同），或发布时记下的 numpy 版本与当前不同，深审计报 `unsupported` 并写明哪一项不同，不报 `invalid`：这时重写或重算不一致不能说明证据被改。numpy 版本在状态发布时记进尝试记录，不进状态身份；
@@ -265,6 +266,8 @@ v2 已知限制（调用方可见）：
 
 会话围绕一份不可变建造维护一棵状态树。长度单位 `mm`、力 `N`、应力 `MPa`、时间 `s`；所有帧号都是绝对整数帧。下文 `REVISION`、`STATE` 为 64 位小写十六进制，`UUID` 为 UUIDv4。会话目录与状态目录的内容见 3.2，段文件见 3.1。
 
+本节和 2.10 的实录输出（`examples/t47/`）是会话检查策略还是 `asrp-session-checks/1` 时录的，本程序仍能读这个会话；新会话锁 `asrp-session-checks/2`，状态身份和摘要随之不同。
+
 #### `asrp session create`
 
 ```console
@@ -305,10 +308,12 @@ asrp session advance SESSION --parent {root|STATE} --segment FILE [--timeout SEC
 - **先复用**：命令先算出状态身份（3.2）。同一父状态、同一有效输入的子状态若已发布且全部已发布文件校验完整，直接复用并更新 `current.json`，返回 `reused: true`，不重新求解，也不看父状态的续算缓存；所以父缓存被 `clear-archive` 清掉以后，重发已完成的请求仍然成功。同身份状态已存在但损坏则拒绝，绝不覆盖。
 - 没有这样的子状态时才需要父状态的续算缓存：存档与 plot 文件须同时存在且与 `state.json#/cache` 的记录一致，否则见下表。
 - 根段发布绝对帧 `0..end_frame`；子段发布 `parent_end_frame + 1 .. end_frame`，父末帧仍归父状态。
-- 动手前按顺序核对：`SESSION` 的全路径只含 ASCII 且不超过 100 个字符（与 `session create` 的 `--out` 同一条规则，会话目录搬走后可能不再满足，要在求解之前拒绝，不能算完才在发布时撞上 Windows 路径上限）；`session.json` 的格式；提交规则 `policy`；读取并核验建造；封存摘要（见 3.2 的“会话封存”）；建造 ID；锁定的求解环境；父状态。`advance` 与 `clear-archive` 在这几步上顺序相同：格式、`policy`、读建造、封存、建造 ID，`clear-archive` 再核目标状态。
+- 动手前按顺序核对：`SESSION` 的全路径只含 ASCII 且不超过 100 个字符（与 `session create` 的 `--out` 同一条规则，会话目录搬走后可能不再满足，要在求解之前拒绝，不能算完才在发布时撞上 Windows 路径上限）；`session.json` 的格式；提交规则 `policy`；读取并核验建造；封存摘要（见 3.2 的“会话封存”）；建造 ID；锁定的求解环境；父状态。`advance` 与 `clear-archive` 在这几步上顺序相同：格式、`policy`、读建造、封存、建造 ID，`clear-archive` 再核目标状态。两者对 `policy` 的要求不同：`advance` 只推进锁 `asrp-session-checks/2` 的会话，`clear-archive` 收本程序能读的 `/1` 和 `/2`。
 - 求解器输入在启动前按计划回核；结束后对全部原始文本记录（取整、去重与挑帧之前）做硬门核对。新续算档只在满足下面四条时才接受：FEBio 正常结束；日志里的“converged at”时刻都是有限数（`nan`、`inf` 是 `solver_failed`，位置 `model.log`，与读不出来的时刻同样处理）且不递减（相等允许，往回走才拒绝：FEBio 只打印 6 位有效数字，大的绝对时间上健康的相邻步会打印出同一个时刻，实测三个相邻步都打印 `10000`）；最后收敛时刻等于计划末时，按日志的打印精度判（6 位有效数字：记录文本等于计划末时按 6 位有效数字写出的文本，或与之相差不超过该文本末位的半个单位）；日志在最后收敛步之后确有最终写档记录，且写出的存档文件通过对 FEBio 存档的结构核对（见 3.2 的“续算缓存”）。
 - 求解失败时 `solver_failed` 的消息是日志里 FEBio 自己报的原因（如“负雅可比”；没有具体错误框则报停止原因不可用），不是一句笼统的“没有正常结束”；日志读法认得的其他具体失败也一样把原因写进消息，例如正常结束却写着 `No contact pairs found` 时，消息说 “No contact pairs found”（接触对为空）；位置仍是 `model.log`。
-- 全部适用的硬检查通过后，整目录原子发布到 `SESSION/states/<state_id>/`，再原子更新 `SESSION/current.json`。若唯一异常是有限正四面体体积比超出 `[0.5, 2.0]`，或重力下垂偏离估计（`sag_outside_estimate`，见 3.1），仍发布状态，并在 `checks.json` 记录明细，在 stdout 的 `warnings`（警告代码字符串的数组）里给出 `volume_ratio_out_of_range` 或 `sag_outside_estimate`。体积比只警告是检查策略 `asrp-session-checks/1` 的口径；T-57 的新策略版本起，开口尖端以外的越界拒绝提交（[07 检查 (d)](../07-validation.md)）。
+- 全部适用的硬检查通过后，整目录原子发布到 `SESSION/states/<state_id>/`，再原子更新 `SESSION/current.json`。若唯一异常是只需报告的体积比，或重力下垂偏离估计（`sag_outside_estimate`，见 3.1），仍发布状态，并在 `checks.json` 记录明细，在 stdout 的 `warnings`（警告代码字符串的数组）里给出警告代码。
+- 检查策略 `asrp-session-checks/2`（[07 检查 (d)](../07-validation.md)，逐单元判）下只需报告的体积比是高于 `2.0` 的两种：生成网格的开口尖端单元（`volume_ratio_at_tip`）和没有尖端标记的网格（T-57 以前的细网格与格子）上的单元（`volume_ratio_unmarked_mesh`）。低于 `0.5`、生成网格尖端以外高于 `2.0` 拒绝提交（下表 `invalid`）；`0.5` 和 `2.0` 本身通过。
+- 每个对象每种体积比警告一条，字段：`code`、`object_id`、`count`（越界的单元×帧数）、`tets`（越界的单元数）、`worst`（体积比最大的那个，并列取帧最小、再取序号最小：`object_id`、`tet` 网格内从 0 起的四面体序号、`element` 单元编号、`frame` 绝对帧、`ratio`）、`examples`（按帧、序号升序的前 100 个，字段同 `worst`）、`over_limit_rest_volume_mm3`（越界单元的静止体积之和，`mm³`）、`volume_basis`（`"rest"`）、`expected`（`[0.5, 2.0]`）。锁 `/1` 的旧会话（只读，见 3.2）越出 `[0.5, 2.0]` 记的是 `volume_ratio_out_of_range`。
 
 ```text
 # real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
@@ -337,12 +342,12 @@ asrp session advance session_01 --parent 5069c649ad12f744bdb64cebe9cc268236ed7fa
 | `session_busy` | `1` | 另一写入者持有会话写锁（`at` 为 `.writer.lock`） |
 | `missing` | `1` | `SESSION`、`session.json`、`--segment` 文件、锁定的 FEBio 程序缺失；合法的 64 位十六进制 `--parent` 在会话中未发布（`--parent`）；父状态或建造缺少必需文件 |
 | `unsupported_format` | `1` | `session.json#/format`、`state.json#/format`、`build.json#/format` 或 `<segment>#/format` 不受支持 |
-| `unsupported` | `1` | 会话锁定的提交规则不是本程序支持的（`session.json#/policy`，`advance` 与 `clear-archive` 都在求解或移除之前拒绝，不按本程序自己的规则代判）；本段相邻两帧的计划时刻按 9 位有效数字写出后相同，记录无法区分（`<segment>#/end_frame`，求解前拒绝；只看写出的文本是否相同，文本不同就不拒绝，例如 1 fps 下第 100000000 帧与第 100000001 帧写作 `100000000` 与 `100000001`） |
+| `unsupported` | `1` | 会话锁定的提交规则本程序不认识（`session.json#/policy`，`advance` 与 `clear-archive` 都在求解或移除之前拒绝，不按本程序自己的规则代判），或是只读不推进的 `asrp-session-checks/1`（`session.json#/policy`，`actual` 为锁定的策略，消息提示重建会话（re-create the session），求解之前拒绝，什么都不写）；本段相邻两帧的计划时刻按 9 位有效数字写出后相同，记录无法区分（`<segment>#/end_frame`，求解前拒绝；只看写出的文本是否相同，文本不同就不拒绝，例如 1 fps 下第 100000000 帧与第 100000001 帧写作 `100000000` 与 `100000001`） |
 | `digest_mismatch` | `1` | `session.json`、`build.json#/build_id`、建造成员、父状态或已存在的同身份状态的 `state_id` 与已封存成员摘要不符；`session.json` 的封存摘要与它所封存的成员（锁定的求解设置、输出计划、提交规则、建造身份）不符，或缺了其中任一成员，即创建之后有人改过或删去这些成员（`session.json#/solver_settings`，求解之前拒绝，不运行、不发布）；或父状态续算缓存的文件存在但大小或 SHA-256 与记录不符（`state.json#/cache/archive` 或 `state.json#/cache/plot`） |
 | `environment_mismatch` | `1` | 本机 FEBio 程序名或 SHA-256、实际线程数、线程环境变量与创建会话时锁定的不符（`session.json#/solver_settings/environment/<key>`） |
 | `recompute_required` | `1` | 需要续算缓存而存档或 plot 文件缺失（`state.json#/cache/archive` 或 `state.json#/cache/plot`）；需从仍有缓存的祖先或根重新计算 |
 | `solver_failed` | `1` | 求解超时（`--timeout`）；FEBio 无法载入父档；异常退出、日志出现错误终止（消息是日志里 FEBio 报的原因）或 `No contact pairs found`（消息写明这一原因）；日志的收敛时刻不是有限数（`nan`、`inf`）或往回走（后一个小于前一个）；最后收敛时刻未达计划末时（按 6 位有效数字的打印精度判，容差为末位半个单位）；最后收敛步之后缺少最终写档记录；或写出的存档文件不是 FEBio 存档（结构核对不过，不发布，位置 `model.log`） |
-| `invalid` | `1` | `--parent`、`--timeout` 非法；`SESSION` 的全路径含非 ASCII 字符或超过 100 个字符（`SESSION`，求解之前拒绝）；会话或父状态身份结构矛盾；段输入未过校验（见 3.1 的表，接头不符填 `actual` 和 `expected`）；启动前读回的求解输入与计划不符（`model.feb`，消息指出元素）；原始记录未过硬门（数量、时间不严格递增、时刻不等于计划的绝对帧时间（按打印精度判：记录里的时间文本必须等于计划时刻按 9 位有效数字写出的文本，或与之相差不超过该文本末位的半个单位）、末时不对、节点 ID 缺重错、行截断或有多余尾行、非有限值，位置 `<文件>#/records/<i>/time` 或 `<文件>#/records/<i>/rows`（`<文件>` 是出错的那份文本：`positions.txt`，对照谱系还有 `velocities.txt`、`stresses.txt`））；物理必做检查失败（硬粘连 `b` 或有效弹簧锚 `b2` 误差 `>= 0.001 mm`，`gravity` 根段的重力下垂不超过估计的 `1e-6` 倍的检查 `c`（偏离估计但不为零只是警告，见 3.1），四面体倒置、零体积或非有限 `d`（会话里 `[0.5, 2]` 只是警告带；原型 `asrp run` 按 [07](../07-validation.md) 检查 (d) 的范围判），位置 `checks.json#/objects/<object_id>/checks/<b,b2,c,d>`）；受驱的绑定表面无流、空流或控制未生效（`checks.json#/surfaces/<surface_id>/layers/final`；受驱指控制值加到基底后至少改变一个 float64 坐标，加上去任何坐标都不变的残差不算，见 [会话与结果](sessions-and-results.md) 第 3 节“分层边界”） |
+| `invalid` | `1` | `--parent`、`--timeout` 非法；`SESSION` 的全路径含非 ASCII 字符或超过 100 个字符（`SESSION`，求解之前拒绝）；会话或父状态身份结构矛盾；段输入未过校验（见 3.1 的表，接头不符填 `actual` 和 `expected`）；启动前读回的求解输入与计划不符（`model.feb`，消息指出元素）；原始记录未过硬门（数量、时间不严格递增、时刻不等于计划的绝对帧时间（按打印精度判：记录里的时间文本必须等于计划时刻按 9 位有效数字写出的文本，或与之相差不超过该文本末位的半个单位）、末时不对、节点 ID 缺重错、行截断或有多余尾行、非有限值，位置 `<文件>#/records/<i>/time` 或 `<文件>#/records/<i>/rows`（`<文件>` 是出错的那份文本：`positions.txt`，对照谱系还有 `velocities.txt`、`stresses.txt`））；物理必做检查失败（硬粘连 `b` 或有效弹簧锚 `b2` 误差 `>= 0.001 mm`，`gravity` 根段的重力下垂不超过估计的 `1e-6` 倍的检查 `c`（偏离估计但不为零只是警告，见 3.1），检查 `d`：四面体倒置、零体积或非有限，体积比低于 `0.5`，或生成网格上开口尖端以外的单元高于 `2.0`（后两种的 `actual` 为 `{tet, element, frame, ratio}`，指出最差的那个越界单元：网格内从 0 起的四面体序号、单元编号、绝对帧、体积比；规则见 [07 检查 (d)](../07-validation.md)），位置 `checks.json#/objects/<object_id>/checks/<b,b2,c,d>`）；受驱的绑定表面无流、空流或控制未生效（`checks.json#/surfaces/<surface_id>/layers/final`；受驱指控制值加到基底后至少改变一个 float64 坐标，加上去任何坐标都不变的残差不算，见 [会话与结果](sessions-and-results.md) 第 3 节“分层边界”） |
 | `io` | `1` | 文件系统错误（指向出错路径）。状态目录已发布而更新 `current.json` 失败时，`at` 为 `current.json`，`actual` 为已发布的 `state_id`；重发同一请求即复用该状态并推进指针 |
 
 #### `asrp session clear-archive`
@@ -351,7 +356,7 @@ asrp session advance session_01 --parent 5069c649ad12f744bdb64cebe9cc268236ed7fa
 asrp session clear-archive SESSION --state STATE
 ```
 
-在会话写锁下核验会话与目标状态身份，移除该状态的续算缓存（`cache/` 内的存档与配对 plot 文件）。移除任何东西之前，按与 `advance` 相同的顺序核对：`session.json` 的格式、`policy`（与 `advance` 一样，另一个值是 `unsupported`，位置 `session.json#/policy`；缺失按封存不符算）、读建造、`session.json` 的封存、建造 ID，再核 `state.json` 的格式和状态身份（身份结构、摘要等于 `--state`、`session_id` 一致）；任何一项不过就拒绝，`cache/` 原样保留。清除不核对缓存文件的摘要：缓存损坏时，清除就是补救办法。目录里有任何东西被移除时返回 `removed: true`，缓存已空或已清过再次调用仍成功并返回 `removed: false`。操作不改 `results.json` 的任何字节、不改 `state_id`、不改 `state.json`，也不动 `current.json`。清理后该状态仍可 `results inspect`、`results export-playback` 与 `results export-state`；以它为 `--parent` 且没有已发布的同输入子状态时，`advance` 报 `recompute_required`。
+在会话写锁下核验会话与目标状态身份，移除该状态的续算缓存（`cache/` 内的存档与配对 plot 文件）。移除任何东西之前，按与 `advance` 相同的顺序核对：`session.json` 的格式、`policy`（本程序能读的 `asrp-session-checks/1` 与 `/2` 都可清档，另一个值是 `unsupported`，位置 `session.json#/policy`；缺失按封存不符算）、读建造、`session.json` 的封存、建造 ID，再核 `state.json` 的格式和状态身份（身份结构、摘要等于 `--state`、`session_id` 一致）；任何一项不过就拒绝，`cache/` 原样保留。清除不核对缓存文件的摘要：缓存损坏时，清除就是补救办法。目录里有任何东西被移除时返回 `removed: true`，缓存已空或已清过再次调用仍成功并返回 `removed: false`。操作不改 `results.json` 的任何字节、不改 `state_id`、不改 `state.json`，也不动 `current.json`。清理后该状态仍可 `results inspect`、`results export-playback` 与 `results export-state`；以它为 `--parent` 且没有已发布的同输入子状态时，`advance` 报 `recompute_required`。
 
 ```text
 # real output: the synthetic scene of tests/t47_session.py and FEBio 4.13; files in examples/t47/
@@ -365,7 +370,7 @@ asrp session clear-archive session_01 --state b9b0fc525a518cafa8d0b8f93781bfe731
 - `session_busy`：另一写入者持有 `.writer.lock`。
 - `missing`：`SESSION`、`session.json` 缺失，或合法的 64 位十六进制 `--state` 在会话中未发布（`--state`）。
 - `unsupported_format`：`session.json#/format`、`state.json#/format` 或 `build.json#/format` 不受支持。
-- `unsupported`：会话锁定的提交规则不是本程序支持的（`session.json#/policy`，什么都不删）。
+- `unsupported`：会话锁定的提交规则本程序不认识（`session.json#/policy`，什么都不删）；锁 `asrp-session-checks/1` 的会话照常清档。
 - `digest_mismatch`：会话、建造或目标状态的记录摘要不符（不含缓存文件内容）；`session.json` 的封存与它封存的成员不符，或缺了其中任一成员（`session.json#/solver_settings`，什么都不删）。
 - `invalid`：`--state` 不是 64 位小写十六进制，或状态记录的 `session_id`、身份结构非法。
 - `io`：删除缓存发生文件系统错误（如文件被占用）。
@@ -581,8 +586,8 @@ asrp results export-state session_01/states/5069c649ad12f744bdb64cebe9cc268236ed
 ### 3.2 会话文件、状态身份与会话结果清单
 
 会话目录：
-- `session.json`（`asrp-session/1`）：`session_id`、来源场景三元组（`store_id`、`revision`、`format`）、唯一一份 `build/build.json` 的路径与 `build_id`、锁定的 `solver_settings`（`values`、`sources`、`environment`，与 2.4 相同）、提交规则标识 `policy`、输出计划 `output_plan`，以及创建时写下的封存摘要 `seal`。
-  - **会话封存**：`seal` 是 `canonical({"build_id":…, "output_plan":…, "policy":…, "solver_settings":…})` 的 SHA-256，四个成员取 `session.json` 里的值，浮点数按仓库的规范 JSON 写法。`advance` 与 `clear-archive` 在动手之前（求解、复用、移除缓存之前）重算它：不等于 `seal` 就是 `digest_mismatch`，位置 `session.json#/solver_settings`，没有任何东西被写或被删。缺了任何一个被封存的成员（`build_id`、`output_plan`、`policy`、`solver_settings`）与改过一样，同样是 `digest_mismatch`、同一位置，不是没有位置的 `invalid`。顺序（`advance` 与 `clear-archive` 相同）：先判格式，再判 `policy` 是不是本程序支持的（`policy` 写着另一个值是 `unsupported`，位置 `session.json#/policy`；`policy` 缺失按缺成员算封存不符），再读建造，再核封存，最后核建造 ID。原因：锁定的子步数等在创建后被手工改动，会让之后每个状态在“锁定设置”的名义下用另一套设置求解，而状态身份里记的还是原来那套。
+- `session.json`（`asrp-session/1`）：`session_id`、来源场景三元组（`store_id`、`revision`、`format`）、唯一一份 `build/build.json` 的路径与 `build_id`、锁定的 `solver_settings`（`values`、`sources`、`environment`，与 2.4 相同）、提交规则标识 `policy`（会话检查策略：新会话为 `asrp-session-checks/2`；本程序能读 `/1` 与 `/2`，只推进 `/2`，见 [会话与结果](sessions-and-results.md) 第 1 节“格式升级”）、输出计划 `output_plan`，以及创建时写下的封存摘要 `seal`。
+  - **会话封存**：`seal` 是 `canonical({"build_id":…, "output_plan":…, "policy":…, "solver_settings":…})` 的 SHA-256，四个成员取 `session.json` 里的值，浮点数按仓库的规范 JSON 写法。`advance` 与 `clear-archive` 在动手之前（求解、复用、移除缓存之前）重算它：不等于 `seal` 就是 `digest_mismatch`，位置 `session.json#/solver_settings`，没有任何东西被写或被删。缺了任何一个被封存的成员（`build_id`、`output_plan`、`policy`、`solver_settings`）与改过一样，同样是 `digest_mismatch`、同一位置，不是没有位置的 `invalid`。顺序（`advance` 与 `clear-archive` 相同）：先判格式，再判 `policy`（`advance` 要 `asrp-session-checks/2`，`clear-archive` 要 `/1` 或 `/2`；不合是 `unsupported`，位置 `session.json#/policy`；`policy` 缺失按缺成员算封存不符），再读建造，再核封存，最后核建造 ID。原因：锁定的子步数等在创建后被手工改动，会让之后每个状态在“锁定设置”的名义下用另一套设置求解，而状态身份里记的还是原来那套。
 - `build/`：会话内唯一一份 `asrp-build/2` 建造目录，含封存的静止参考面、显示绑定、粘连与编号表。
 - `current.json`（`asrp-session-current/1`）：`session_id` 与当前状态 ID `state_id`（新建时为 `null`）。
 - `.writer.lock`：单写者锁文件，只在 `advance` 与 `clear-archive` 期间持有操作系统字节锁。
@@ -611,7 +616,7 @@ state_id = sha256(canonical({
   input_sha256,
   settings_sha256,
   output_plan_sha256,
-  policy               // "asrp-session-checks/1"
+  policy               // "asrp-session-checks/2"
 }))
 ```
 
@@ -620,10 +625,11 @@ state_id = sha256(canonical({
 - `input_sha256` 是 `input.json` 字节的 SHA-256。`input.json` 记录有效输入：帧区间（`start_frame`、`end_frame`）；完整的 `initialization` 对象（含 `settle_until_frame`）；`interpolation`；每帧全部直接与派生刚体变换（无损，不论该刚体是否产生求解器曲线）；每帧全部已绑定的 landmark 控制值；实际送入 FEBio 的驱动曲线采样点和必达时间表。原始段文件及标题和来源只留作证据，不进入 `state_id`：调整 JSON 空白或键序、显式保持父末值还是省略通道、增删全零或全单位的未知通道，都不改变 `state_id`；改变 `settle_until_frame`，或移动一个没有求解器曲线的刚体面，则产生新的 `state_id`。有效输入里的数在计入身份和生成样本之前先把负零换成零（`-0.0` → `0.0`），所以把一个省略的中性通道显式写成 `[-0.0, 0, 0]` 也是同一个状态；原始段文件的字节照样留作证据。
 - `settings_sha256` 是 `canonical({"solver_settings":…, "segment_settings":…})` 的 SHA-256，其中 `solver_settings` 是 `session.json#/solver_settings` 的整体（`values`、`sources` 与 `environment`，两个线程数都在内），`segment_settings` 是本段的插值方式与 `smooth_samples_per_substep`。
 - `output_plan_sha256` 是 `output_plan.json` 字节的 SHA-256，记录根段确定的输出节点和数据通道。普通会话只写显示和必做检查所需节点的位置，不写速度、应力和没人读的刚体桩；对照谱系由 `session create --comparison` 建的会话产生：根段起写全部节点的位置与速度和全部单元的应力，这个选择锁在 `session.json#/output_plan`（`ordinary` 或 `comparison`），所以两种谱系永不共享状态。
+- `policy` 是会话锁定的检查策略（新会话 `asrp-session-checks/2`）。状态的检查报告 `checks.json` 在清单 `evidence` 里以它为 `format` 列出，深审按它重算检查。锁 `/1` 的旧状态照样读回与导出，身份和清单里仍是 `/1`。
 - 浮点数按仓库的规范 JSON 写法写出。读者只用状态目录里的文件就能重算 `state_id`：`attempt.json#/settings` 原样保存整个 `{"solver_settings":…,"segment_settings":…}`，`settings_sha256` 就是它的规范 JSON 摘要。
 - 不进入 `state_id`：原始段文件字节、目录路径、尝试 UUID、时间戳、超时、当前指针、输出数组、日志，以及 `cache/`。
 
-**会话结果清单（`asrp-results/1`）**：键集不变：顶层仍是原来的 11 个键，`subject` 仍是 9 个键：`kind`、`id`（`session-state.<state_id>`）、`session_id`、`state_id`、`parent_state_id`、`build_id`、`continuable`、`absent_reason`、`recorded_run_id`（`null`）。段文件、锁定设置、样本和检查报告是 `evidence` 里按摘要列出的文件（`segment.json`、`samples.json`、`checks.json`、`attempt.json`、`state.json`）。数组流沿用 `array` 加 `header`（`asrp-display/2`）的写法。
+**会话结果清单（`asrp-results/1`）**：键集不变：顶层仍是原来的 11 个键，`subject` 仍是 9 个键：`kind`、`id`（`session-state.<state_id>`）、`session_id`、`state_id`、`parent_state_id`、`build_id`、`continuable`、`absent_reason`、`recorded_run_id`（`null`）。段文件、锁定设置、样本和检查报告是 `evidence` 里按摘要列出的文件（`segment.json`、`samples.json`、`checks.json`、`attempt.json`、`state.json`）；`checks.json` 的 `format` 是状态身份里的 `policy`，状态包按它自带的 `state.json` 判。数组流沿用 `array` 加 `header`（`asrp-display/2`）的写法。
 - 会话状态：`subject.kind` 为 `"session_state"`，`continuable` 为 `true`，`absent_reason` 为 `null`。`continuable` 只表示这是一个可以被指定为 `--parent` 的会话状态，不说明续算缓存此刻在不在，清档也绝不改这个文件的字节。`surfaces[].rest` 多一个可选成员 `base`：会话状态里是 `"session_build"`，指向会话 `build/` 内的路径；导出包和其他产生者的清单都不写这个成员。
 - 状态包：`subject.kind` 为 `"session_state_export"`，`continuable` 为 `false`，`absent_reason` 为 `"exported_state"`。静止参考面复制进包，路径改为包内相对路径。包的 `scene` 取自它自带的 `state.json` 身份；包的刚体轨道只证明是与数组一致的刚体运动，缺口见 2.5。
 - 数组：每个 `(object, surface, layer)` 一个小端 float64 `.npy`，形状 `[frames, vertices, 3]`，几何 `mm`、世界坐标、Z 向上、顶点按原始行序。不写也不引用派生 `.pc2`。

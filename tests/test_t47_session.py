@@ -85,7 +85,7 @@ def test_advance_prints_one_object_and_the_state_folder_recomputes_its_id(world,
     ident = json.loads((d / "state.json").read_bytes())["identity"]
     assert set(ident) == {"version", "session_id", "parent_state_id", "build_id", "input_sha256", "settings_sha256",
                           "output_plan_sha256", "policy", "scene"}
-    assert ident["version"] == 1 and ident["policy"] == "asrp-session-checks/1" and ident["parent_state_id"] == parent
+    assert ident["version"] == 1 and ident["policy"] == "asrp-session-checks/2" and ident["parent_state_id"] == parent  # T-57 S4: a new session pins /2
     assert ident["session_id"] == w.created["session_id"] and ident["build_id"] == w.created["build_id"]
     assert ident["input_sha256"] == ts.sha((d / "input.json").read_bytes())
     assert (d / "input.json").read_bytes() == c.canonical(json.loads((d / "input.json").read_bytes()))

@@ -2,8 +2,12 @@
 
 import numpy as np
 
-from asrp_core import checks, plausibility, scene_v2
+from asrp_core import checks, plausibility, scene_v2, tetmesh
+from asrp_core import session_results as sr
 from asrp_core.revision_store import RevisionError
+
+TIP_WARNING = "volume_ratio_at_tip"  # /2: above the band, inside a generated mesh's tip set
+UNMARKED_WARNING = "volume_ratio_unmarked_mesh"  # /2: above the band, on a mesh with no tip set
 
 
 def _verdict(result, threshold=None):
@@ -67,29 +71,112 @@ def _anchors(snapshot, edges, positions, columns, tracks, root):
     return plausibility.anchors_follow_bodies(rest, [observations[n] for n in ids], measured, tracks)
 
 
-def evaluate(snapshot, effective, frames, columns, positions, node_frames, tracks, layers):
+def _tip_tets(record, oid):
+    """The tip set of a generated mesh (its build record's `tip_tets`, empty when welded), or None for a mesh with no
+    tip set (`fine`, `lattice`: made before T-57), which cannot tell an opening's tip from a bad element (07 (d))."""
+    row = next(row for row in record["meshes"] if row["object_id"] == oid)
+    return row["tip_tets"] if row["kind"] == tetmesh.KIND_GENERATED else None
+
+
+def _sample(oid, element0, frames, ratio, f, t):
+    """One (frame row, tet) of a ratio array: the tet's zero-based row in its mesh, its element number, the absolute
+    frame and the ratio."""
+    return dict(object_id=oid, tet=int(t), element=element0 + int(t), frame=frames[f], ratio=float(ratio[f, t]))
+
+
+def _over_limit(code, oid, element0, frames, ratio, rest, mask):
+    """The report entry of the (frame, tet) pairs `mask` marks (2.9): their count and distinct tets, the largest ratio
+    (ties: the lowest frame, then the lowest tet: argmax's row-major order), the first pairs by (frame, tet) and the
+    rest volume (mm^3) of the distinct tets."""
+    f, t = np.unravel_index(np.argmax(np.where(mask, ratio, -np.inf)), ratio.shape)
+    hit = mask.any(axis=0)
+    return dict(code=code, object_id=oid, count=int(mask.sum()), tets=int(hit.sum()),
+                worst=_sample(oid, element0, frames, ratio, f, t),
+                examples=[_sample(oid, element0, frames, ratio, f, t)
+                          for f, t in np.argwhere(mask)[:checks.VOLUME_EXAMPLE_LIMIT]],
+                over_limit_rest_volume_mm3=float(rest[hit].sum()), volume_basis="rest",
+                expected=[plausibility.VOLUME_RATIO_MIN, plausibility.VOLUME_RATIO_MAX])
+
+
+def _volume_v2(mesh, nodes, frames, oid, element0, tips, at, warnings):
+    """Check d under asrp-session-checks/2 (07 (d)), judged on every (frame, tet) ratio, never on a capped summary.
+    `nodes` passed the sign check, so every ratio is finite and positive. Below VOLUME_RATIO_MIN fails on every mesh;
+    above VOLUME_RATIO_MAX fails outside the tip set of a generated mesh and is reported inside it, and is reported on
+    a mesh with no tip set (`tips` None). Both ends pass. A failure names the worst offender of the failing kind.
+    Returns the verdict's threshold and reason."""
+    low, high = plausibility.VOLUME_RATIO_MIN, plausibility.VOLUME_RATIO_MAX
+    rest = tetmesh.signed_volumes(mesh.nodes, mesh.tets)
+    ratio = np.stack([tetmesh.signed_volumes(n, mesh.tets) for n in nodes]) / rest
+    below = ratio < low
+    if below.any():
+        worst = _sample(oid, element0, frames, ratio,
+                        *np.unravel_index(np.argmin(np.where(below, ratio, np.inf)), ratio.shape))
+        raise RevisionError("invalid", f"Tet {worst['tet']} (element {worst['element']}) shrank to {worst['ratio']:.4g} "
+                            f"of its rest volume at frame {worst['frame']}, below {low} ({int(below.sum())} tet-frames "
+                            "below); the solution is not to be trusted there. Soften the motion, raise the substeps "
+                            "or remesh", at, [low, high], worst)
+    above = ratio > high
+    if tips is None:
+        if above.any():
+            warnings.append(_over_limit(UNMARKED_WARNING, oid, element0, frames, ratio, rest, above))
+        return (dict(min_exclusive=0, fail_below=low, report_above=high, tip_tets=None),
+                f"Every signed volume ratio is finite, positive and at least {low}; the mesh carries no tip set, so a "
+                f"ratio above {high} is reported, not failed")
+    tip = np.zeros(len(mesh.tets), dtype=bool)
+    tip[tips] = True
+    outside = above & ~tip
+    if outside.any():
+        worst = _sample(oid, element0, frames, ratio,
+                        *np.unravel_index(np.argmax(np.where(outside, ratio, -np.inf)), ratio.shape))
+        raise RevisionError("invalid", f"Tet {worst['tet']} (element {worst['element']}) grew to {worst['ratio']:.4g} "
+                            f"times its rest volume at frame {worst['frame']}, above {high} outside the mesh's opening "
+                            f"tips ({int(outside.sum())} tet-frames); the solution is not to be trusted there. Soften "
+                            "the motion, raise the substeps or remesh", at, [low, high], worst)
+    if above.any():
+        warnings.append(_over_limit(TIP_WARNING, oid, element0, frames, ratio, rest, above))
+    where = f"only at the mesh's {len(tips)} opening tip tets, where it is reported" if tips else \
+        "nowhere: the mesh is welded, without opening tip tets"
+    return (dict(min_exclusive=0, fail_below=low, fail_above_outside_tips=high, tip_tets=len(tips)),
+            f"Every signed volume ratio is finite, positive and at least {low}; above {high} {where}")
+
+
+def _volume(policy, snapshot, oid, nodes, frames, element0, at, warnings):
+    """Check d of one tissue under the check policy the session pinned: the verdict, or the refusal."""
+    mesh = snapshot.meshes[oid]
+    volume = plausibility.tet_mesh_valid(mesh.nodes, mesh.tets, nodes)
+    for key in ("min_volume_ratio_frame", "max_volume_ratio_frame"):
+        volume.numbers[key] = frames[volume.numbers[key]]
+    if volume.numbers["inverted_tets"]:  # both policies
+        raise RevisionError("invalid", "Non-positive or non-finite deformed tetrahedron volume", at,
+                            actual=volume.numbers)
+    if policy == sr.POLICY_V1:  # only warns outside the band
+        if volume.numbers["out_of_bound_tets"]:
+            for warning in checks._volume_warnings(mesh, nodes, oid):
+                for entry in [warning, warning["worst"], *warning["examples"]]:
+                    entry["frame"] = frames[entry["frame"]]
+                    entry["element"] += element0
+                warnings.append(warning)
+        return dict(applicable=True, passed=True, threshold=dict(min_exclusive=0, warning_band=[0.5, 2]),
+                    measurement=volume.numbers, reason="All signed volume ratios are finite and positive")
+    threshold, reason = _volume_v2(mesh, nodes, frames, oid, element0, _tip_tets(snapshot.record, oid), at, warnings)
+    return dict(applicable=True, passed=True, threshold=threshold, measurement=volume.numbers, reason=reason)
+
+
+def evaluate(snapshot, effective, frames, columns, positions, node_frames, tracks, layers, *, policy):
+    """The state's checks report under `policy`, the check policy of the session (sessions-and-results.md 1 "格式升级"):
+    `advance` judges by the pinned (current) one, the deep audit replays the pinned one, whichever it is."""
+    if policy not in sr.READABLE_POLICIES:
+        raise RevisionError("unsupported", "Unknown session check policy", "session.json#/policy",
+                            list(sr.READABLE_POLICIES), policy)
     root = effective["initialization"] is not None
     report = dict(objects={}, surfaces={}, warnings=[])
     for tissue in snapshot.record["numbering"]["tissues"]:
         oid = tissue["object_id"]
         nodes = node_frames[oid]
         mesh = snapshot.meshes[oid]
-        element0 = tissue["elements"][0]
         at = f"checks.json#/objects/{oid}/checks/"
-        volume = plausibility.tet_mesh_valid(mesh.nodes, mesh.tets, nodes)
-        for key in ("min_volume_ratio_frame", "max_volume_ratio_frame"):
-            volume.numbers[key] = frames[volume.numbers[key]]
-        if volume.numbers["inverted_tets"]:
-            raise RevisionError("invalid", "Non-positive or non-finite deformed tetrahedron volume", at + "d",
-                                actual=volume.numbers)
-        if volume.numbers["out_of_bound_tets"]:
-            for warning in checks._volume_warnings(mesh, nodes, oid):
-                for entry in [warning, warning["worst"], *warning["examples"]]:
-                    entry["frame"] = frames[entry["frame"]]
-                    entry["element"] += element0
-                report["warnings"].append(warning)
-        verdicts = dict(d=dict(applicable=True, passed=True, threshold=dict(min_exclusive=0, warning_band=[0.5, 2]),
-                               measurement=volume.numbers, reason="All signed volume ratios are finite and positive"))
+        verdicts = dict(d=_volume(policy, snapshot, oid, nodes, frames, tissue["elements"][0], at + "d",
+                                  report["warnings"]))
         obj_edges = [edge for edge in snapshot.attachments_by_id.values()
                      if edge["source_surface_id"] in snapshot.embeddings[oid]]
         verdicts["b2"] = _gate(_anchors(snapshot, obj_edges, positions, columns, tracks, root), at + "b2",

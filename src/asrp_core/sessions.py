@@ -58,12 +58,18 @@ def _check_seal(meta):
                             "session.json#/solver_settings")
 
 
-def _check_policy(meta):
+def _check_policy(meta, allowed):
     """Never judged by this program's own rules in place of the pinned ones; a missing policy is the seal's refusal
-    (G-41). Both writers check it after the format and before the build is read (3.2, G-49)."""
-    if "policy" in meta and meta["policy"] != sr.POLICY:
-        raise RevisionError("unsupported", "The session is pinned to submission rules this program does not have",
-                            "session.json#/policy", sr.POLICY, meta["policy"])
+    (G-41). Both writers check it after the format and before the build is read (3.2, G-49): `advance` takes only
+    `sr.ADVANCEABLE_POLICIES`, `clear-archive` and the deep audit every one this program reads."""
+    if "policy" not in meta or meta["policy"] in allowed:
+        return
+    if meta["policy"] in sr.READABLE_POLICIES:
+        raise RevisionError("unsupported", f"The session is pinned to the check rules {meta['policy']}, which this "
+                            "program reads but no longer advances: re-create the session (session create) to go on",
+                            "session.json#/policy", list(allowed), meta["policy"])
+    raise RevisionError("unsupported", "The session is pinned to submission rules this program does not have",
+                        "session.json#/policy", list(allowed), meta["policy"])
 
 
 def _env(exe, threads):
@@ -261,7 +267,7 @@ def _reuse(session, meta, ident, state_id, snapshot):
 
 def _advance(session, meta, args):
     v2.require(v2.number(args.timeout) and args.timeout > 0, "--timeout")
-    _check_policy(meta)
+    _check_policy(meta, sr.ADVANCEABLE_POLICIES)
     snapshot = build.load(session / "build")  # reads and verifies only: the build's own refusal comes first
     _check_seal(meta)  # before the solver, a reuse or the parent's cache is touched
     if snapshot.record["build_id"] != meta["build_id"]:
@@ -289,7 +295,7 @@ def _advance(session, meta, args):
     effective.update(curves=samples["curves"], must_points=samples["must_points"])
     ident = dict(version=1, session_id=meta["session_id"], parent_state_id=None if root else args.parent,
                  build_id=meta["build_id"], scene=sr.scene_of(snapshot.record), input_sha256=sr.digest(effective),
-                 settings_sha256=sr.digest(settings), output_plan_sha256=sr.digest(output), policy=sr.POLICY)
+                 settings_sha256=sr.digest(settings), output_plan_sha256=sr.digest(output), policy=meta["policy"])
     state_id = sr.digest(ident)
     # work/ is touched only after every pre-flight check above (environment, parent, segment) has passed
     order = session_store.prune_attempts(session, meta["session_id"])
@@ -312,7 +318,8 @@ def _advance(session, meta, args):
         cache = _seal_cache(folder, parent, output, last / fps)
         measured, facts = session_records.observations(folder, output, first, last, fps)
         frames, bodies, columns, positions, nodes, layers = sr.project(snapshot, effective, tracks, output, measured)
-        report = session_checks.evaluate(snapshot, effective, frames, columns, positions, nodes, bodies, layers)
+        report = session_checks.evaluate(snapshot, effective, frames, columns, positions, nodes, bodies, layers,
+                                         policy=meta["policy"])
         if not root:
             source.rename(folder / "model.feb")
         (folder / "segment.json").write_bytes(raw)
@@ -326,7 +333,7 @@ def _advance(session, meta, args):
                           ("attempt", solved), ("state", dict(format=sr.STATE_FORMAT, identity=ident, cache=cache))):
             sr.put(folder, name + ".json", doc)
         sha = sr.publish_manifest(folder, snapshot, ident, frames, bodies, layers, report["warnings"],
-                                  sr.EVIDENCE_FORMATS)
+                                  sr.evidence_formats(meta["policy"]))
         progress("publishing", last)
         attempt.publish(session, state_id)
         session_store.set_current(session, meta["session_id"], state_id)
@@ -348,8 +355,9 @@ def clear_archive(args):
     session, meta = _session(args)
     with session_store.writer(session):
         # Before anything is removed, in `advance`'s order (format, policy, build, seal, build id): the session's
-        # build and the state are what this program reads. The cache bytes are not looked at.
-        _check_policy(meta)
+        # build and the state are what this program reads. The cache bytes are not looked at. A session pinned to
+        # any policy this program reads is cleared (an old one cannot be advanced, but its cache can still go).
+        _check_policy(meta, sr.READABLE_POLICIES)
         record = results.read_json_member(session / "build", build.NAME)
         if record.get("format") != build.FORMAT:
             raise RevisionError("unsupported_format", "Unsupported build", "build.json#/format", build.FORMAT,

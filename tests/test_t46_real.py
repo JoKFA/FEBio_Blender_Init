@@ -189,8 +189,13 @@ def test_m1_from_the_sealed_scene_matches_the_sealed_arrays_to_1e9_mm(session_ca
     assert max(maxima.values()) <= TOL, maxima
     pc2_judge(p.run_1, layers, p.tmp, p.tissue, case)
     exit_code = json.loads((p.root / "baseline.json").read_text(encoding="utf-8"))["asrp_exit_code"]
-    warned = [w for w in layers["manifest"]["status"]["warnings"] if w["code"] == "volume_ratio_out_of_range"]
+    # T-57 S4 (P0-8): the fine lips-ours mesh has no tip set, so under policy /2 its ratios above 2.0 are reported as
+    # `volume_ratio_unmarked_mesh` (not failed; M-1 keeps running through the real session entry). Under /1 the code was
+    # `volume_ratio_out_of_range`; neither may appear for ziva-soft.
+    warned = [w for w in layers["manifest"]["status"]["warnings"]
+              if w["code"] in ("volume_ratio_out_of_range", "volume_ratio_unmarked_mesh")]
     assert bool(warned) == (exit_code == 1), (exit_code, len(warned))  # ours was sealed with check (d) failing; ziva-soft was not
+    assert all(w["code"] == "volume_ratio_unmarked_mesh" for w in warned), [w["code"] for w in warned]
     sub = layers["manifest"]["subject"]
     assert sub["kind"] == "session_state" and sub["build_id"] == p.built["build_id"]
 

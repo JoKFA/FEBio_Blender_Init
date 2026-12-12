@@ -17,7 +17,10 @@ from asrp_core.backends.febio import IDENTITY
 from asrp_core.export_playback import _make_parents
 from asrp_core.revision_store import RevisionError
 
-POLICY = "asrp-session-checks/1"
+POLICY_V1 = "asrp-session-checks/1"
+POLICY = "asrp-session-checks/2"  # what a new session pins (sessions-and-results.md 1 "格式升级")
+READABLE_POLICIES = (POLICY_V1, POLICY)  # read, verify live, export, deep-audit (replaying the pinned one), clear
+ADVANCEABLE_POLICIES = (POLICY,)
 STATE_FORMAT = "asrp-session-state/1"
 WRITER = "asrp-session/1"
 HEADER_FORMAT = "asrp-display/2"
@@ -26,12 +29,18 @@ LIVE, EXPORT = "session_state", "session_state_export"
 # what tells the two forms of one state apart in `results.json#/subject` (and the base of each rest reference)
 SUBJECTS = {LIVE: dict(continuable=True, absent_reason=None),
             EXPORT: dict(continuable=False, absent_reason="exported_state")}
-# 3.2: the evidence of a session state, live or exported, with the format each is listed under; the other files of a
-# live state are verified through the identity (input.json, output_plan.json) and through attempt.json (the solver's
-# own files)
-EVIDENCE_FORMATS = {"attempt.json": "json", "checks.json": POLICY, "samples.json": "asrp-segment-samples/1",
-                    "segment.json": "asrp-segment/1", "state.json": STATE_FORMAT}
-EVIDENCE = tuple(EVIDENCE_FORMATS)
+
+
+def evidence_formats(policy):
+    """3.2: the evidence of a session state, live or exported, with the format each is listed under; `checks.json`
+    under the check policy the state's identity pins, never this program's current one. The other files of a live
+    state are verified through the identity (input.json, output_plan.json) and through attempt.json (the solver's own
+    files)."""
+    return {"attempt.json": "json", "checks.json": policy, "samples.json": "asrp-segment-samples/1",
+            "segment.json": "asrp-segment/1", "state.json": STATE_FORMAT}
+
+
+EVIDENCE = tuple(evidence_formats(POLICY))
 # a rigid surface's physics array against the transforms of its track: the same product, so only rounding may differ
 RIGID_TOLERANCE_MM = 1e-9
 # A published transform is an effective pose (backends.febio.effective_pose): a polar factor, orthonormal to rounding.
@@ -159,6 +168,9 @@ def read_identity(folder):
                             state.get("format") if isinstance(state, dict) else None)
     identity = state.get("identity")
     v2.require(isinstance(identity, dict) and set(identity) == IDENTITY_KEYS, "state.json#/identity")
+    if identity["policy"] not in READABLE_POLICIES:  # its checks.json is listed and replayed under that policy
+        raise RevisionError("unsupported", "The state was judged by check rules this program does not have",
+                            "state.json#/identity/policy", list(READABLE_POLICIES), identity["policy"])
     scene = identity["scene"]
     v2.require(isinstance(scene, dict) and set(scene) == {"format", "store_id", "revision"}
                and scene["format"] == v2.FORMAT and store.is_uuid4(scene["store_id"]) and v2.digest(scene["revision"]),
@@ -435,7 +447,8 @@ def _read_state(folder, manifest, kind, sealed=None):
                 header, array = reference(path + ".json", HEADER_FORMAT), reference(path + ".npy", "npy")
             streams.append(stream_record(row, layer, plan[layer], base, len(frames), header, array))
     implied = manifest_of(kind, identity, timeline, surfaces, streams, tracks, report["warnings"],
-                          [dict(refs[name], format=fmt) for name, fmt in sorted(EVIDENCE_FORMATS.items())])
+                          [dict(refs[name], format=fmt)
+                           for name, fmt in sorted(evidence_formats(identity["policy"]).items())])
     if store.canonical(implied) != store.canonical(manifest):
         at = _first_difference(implied, manifest, "results.json#")
         raise RevisionError("invalid", "The results manifest differs from what the state's sealed evidence implies", at)
@@ -474,12 +487,18 @@ def verify_live(folder, manifest, snapshot=None):
     if not isinstance(meta, dict) or meta.get("format") != WRITER:  # the same code as every session command (2.9)
         raise RevisionError("unsupported_format", "Unsupported session", "session.json#/format", WRITER,
                             meta.get("format") if isinstance(meta, dict) else None)
+    if "policy" in meta and meta["policy"] not in READABLE_POLICIES:  # a missing one fails the identity check below
+        raise RevisionError("unsupported", "The session is pinned to check rules this program does not have",
+                            "session.json#/policy", list(READABLE_POLICIES), meta["policy"])
     identity = read_identity(folder)
     if digest(identity) != folder.name:
         raise RevisionError("digest_mismatch", "State identity differs from the state the results name",
                             "state.json#/identity")
     if identity["session_id"] != meta["session_id"] or identity["build_id"] != meta["build_id"]:
         raise RevisionError("digest_mismatch", "State identity differs from the session", "state.json#/identity")
+    if identity["policy"] != meta.get("policy"):
+        raise RevisionError("invalid", "The state was judged by other check rules than its session pins",
+                            "state.json#/identity/policy", meta.get("policy"), identity["policy"])
     attempt = results.read_json_member(folder, "attempt.json")
     v2.require(attempt["settings"]["solver_settings"] == meta["solver_settings"],
                "attempt.json#/settings/solver_settings")

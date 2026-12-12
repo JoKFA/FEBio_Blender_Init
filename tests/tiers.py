@@ -166,6 +166,8 @@ HEAVY = {
     "tests/test_t57_import.py": T57_S3,
     "tests/test_t57_edit.py": T57_S3,
     "tests/test_t57_build.py": T57_S3,
+    # T-57 S4: check (d) under policy /2 through the real session entries (split and welded generated mesh, stand-in solver).
+    "tests/test_t57_checks_d_session.py": T57_S3,
     # T-55: about 98 s together in the everyday level on 2026-12-11 (fix2 24 s, review_fixes 19 s, audit 11 s, compare,
     # tree, motion, run 9 to 10 s each, tools 5 s), which took that level to 126 s against its 60 s budget.
     "tests/test_t55_fix2.py": T55,
@@ -215,6 +217,8 @@ SECONDS = {
     # T-57 S2, measured 2026-12-11 with the product generator (one process, ASRP_HEAVY=1).
     "tests/test_t57_lab.py": 330, "tests/test_t57_synth.py": 35, "tests/test_t57_generator.py": 15,
     "tests/test_t57_import.py": 120, "tests/test_t57_edit.py": 60, "tests/test_t57_build.py": 60,
+    # T-57 S4, 2026-12-12 (one process, ASRP_HEAVY=1, with a reference rule; the real policy /2 code is not written yet).
+    "tests/test_t57_checks_d_session.py": 14,
     # T-55, the everyday-level times of 2026-12-11.
     "tests/test_t55_fix2.py": 24, "tests/test_t55_review_fixes.py": 19, "tests/test_t55_audit.py": 11,
     "tests/test_t55_compare.py": 10, "tests/test_t55_tree.py": 10, "tests/test_t55_motion.py": 10,

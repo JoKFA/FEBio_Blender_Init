@@ -120,7 +120,7 @@ def _verified_context(folder):
     if meta.get("format") != sr.WRITER:
         raise RevisionError("unsupported_format", "Unsupported session", "session.json#/format", sr.WRITER,
                             meta.get("format"))
-    sessions._check_policy(meta)
+    sessions._check_policy(meta, sr.READABLE_POLICIES)  # an old policy this program reads is audited by its own rules
     sessions._check_seal(meta)
     identity = sr.read_identity(folder)
     _same(meta["scene"], identity["scene"], "session.json#/scene", "Session and state name different scenes")
@@ -164,8 +164,9 @@ def verify(target, manifest, *, started=None):
     progress("recomputing result layers and checks")
     frames, bodies, columns, positions, nodes, layers = sr.project(snapshot, effective, tracks, plan, measured)
     _compare_layers(folder, manifest, frames, bodies, layers)
-    try:
-        report = session_checks.evaluate(snapshot, effective, frames, columns, positions, nodes, bodies, layers)
+    try:  # the rules the session pinned (and its states were judged by), not this program's current ones
+        report = session_checks.evaluate(snapshot, effective, frames, columns, positions, nodes, bodies, layers,
+                                         policy=meta["policy"])
     except RevisionError as exc:
         raise RevisionError("invalid", "Checks recomputed from positions.txt failed: " + exc.details["message"],
                             exc.details["at"]) from exc

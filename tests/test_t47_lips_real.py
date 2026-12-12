@@ -13,8 +13,10 @@ test prints `NOT VERIFIED: <what>` and skips; the main session runs them.
 2. Acceptance 3, E-25 (docs/explanations/E-25.md): on the fine lips (26,721 tets, attachment rule `ours`, the lab's
    neutral-to-AA motion, 1 thread) the worst tet's volume ratio is 1.00 at the end of the settle (frame 14) and 3.987
    at frame 37, the largest over the motion; nothing inverts (smallest ratio 0.843). A child of the settled root that
-   runs to frame 37 must publish, carry `volume_ratio_out_of_range` as a warning in its checks report, and report
-   those numbers (E-25's stated values, three decimals).
+   runs to frame 37 must publish, carry a volume warning in its checks report, and report those numbers (E-25's
+   stated values, three decimals). T-57 S4 (policy /2, DESIGN 11): the fine mesh carries no tip set, so a ratio above
+   2.0 there is REPORTED as `volume_ratio_unmarked_mesh`, not failed (07 check (d)); the same state replayed under
+   policy /1 still gives `volume_ratio_out_of_range` with the same numbers. Both expectations are written down here.
 3. Acceptance 6, the real-lips leg: the chain's root (the sealed trajectory's frames 0..14 with its settle window)
    against `asrp run --candidate-build` of the same input, same scene, same environment; every stream both publish,
    frames 0..14, within 1e-9 mm. It reuses the chain's root state instead of solving that root again; the test refuses
@@ -22,7 +24,7 @@ test prints `NOT VERIFIED: <what>` and skips; the main session runs them.
 An inverted tet on the lips is not made here: real physics does not invert one on this motion (E-25: smallest
 ratio 0.843), and the stand-in solver cannot run a lips root without calibrating checks b2 and c to it. The rule
 is judged with known coordinates in the everyday tier (tests/test_t47_session.py,
-test_an_inverted_element_is_refused and test_a_volume_ratio_outside_the_band_publishes_with_the_warning).
+test_an_inverted_element_is_refused and, since T-57 S4, test_a_volume_ratio_above_two_on_an_unmarked_mesh_publishes_with_the_unmarked_mesh_warning and test_a_volume_ratio_below_half_is_refused_at_check_d_and_publishes_nothing in tests/test_t47_transactions.py).
 """
 
 import json
@@ -184,15 +186,17 @@ def e25(lab, chain):
     return out, ts.state_dir(chain["session"], out["state_id"])
 
 
-def test_lips_e25_volume_ratio_out_of_band_publishes_with_the_warning(lab, chain, e25):
-    """Acceptance 3 with E-25's case: a child of the settled root running the sealed motion to frame 37."""
+def test_lips_e25_volume_ratio_out_of_band_publishes_with_the_unmarked_mesh_warning(lab, chain, e25):
+    """Acceptance 3 with E-25's case: a child of the settled root running the sealed motion to frame 37. Policy /2: a
+    report (`volume_ratio_unmarked_mesh`), not a failure, on the fine mesh that has no tip set (T-57 S4)."""
     out, d = e25
-    assert "volume_ratio_out_of_range" in out["warnings"], out
+    assert out["warnings"] == ["volume_ratio_unmarked_mesh"], out
     assert (d / "results.json").is_file()
     report = json.loads((d / "checks.json").read_bytes())
     tissue = t.tissue_id(chain["revision"], chain["store"])
     n = report["objects"][tissue]["checks"]["d"]["measurement"]
-    (warning,) = [w for w in report["warnings"] if w["code"] == "volume_ratio_out_of_range"]
+    assert not [w for w in report["warnings"] if w["code"] == "volume_ratio_out_of_range"]
+    (warning,) = [w for w in report["warnings"] if w["code"] == "volume_ratio_unmarked_mesh"]
     print(f"[{CASE}] E-25 child: max ratio {n['max_volume_ratio']:.4f} at frame {n['max_volume_ratio_frame']}, "
           f"min {n['min_volume_ratio']:.4f}, {n['out_of_bound_tets']} tet-frames out of band, worst {warning['worst']}")
     assert n["tets"] == 26721 and n["inverted_tets"] == 0
@@ -205,7 +209,38 @@ def test_lips_e25_volume_ratio_out_of_band_publishes_with_the_warning(lab, chain
     root = json.loads((chain["states"]["root"] / "checks.json").read_bytes())
     r = root["objects"][tissue]["checks"]["d"]["measurement"]
     assert r["out_of_bound_tets"] == 0 and r["inverted_tets"] == 0, r
-    assert not [w for w in root["warnings"] if w["code"] == "volume_ratio_out_of_range"]
+    assert not [w for w in root["warnings"] if w["code"].startswith("volume_ratio")]
+
+
+def replay_checks(state: Path, policy: str) -> dict:
+    """The state's checks recomputed from positions.txt and the sealed build under `policy`: the steps of the deep audit
+    (session_audit.verify) with the policy chosen here instead of the one the session pinned."""
+    from asrp_core import build, session_audit, session_checks
+    from asrp_core import session_results as sr
+
+    session, meta, identity, attempt = session_audit._verified_context(state)
+    snapshot = build.load(session / "build")
+    effective, plan, tracks, _, _ = session_audit._replay(state, snapshot, meta, identity, attempt)
+    measured = session_audit._solver_observations(state, snapshot, effective, plan, attempt)
+    frames, bodies, columns, positions, nodes, layers = sr.project(snapshot, effective, tracks, plan, measured)
+    return session_checks.evaluate(snapshot, effective, frames, columns, positions, nodes, bodies, layers, policy=policy)
+
+
+def test_lips_e25_state_replayed_under_policy_one_is_unchanged_and_under_two_is_a_report(lab, chain, e25):
+    """T-57 起步约束 (外审): the frame-37 case `3.987` is locked to /1 as a warning and is a report, not a failure, under
+    /2. The same positions, the same sealed build, both policies: same count, same worst, only the code differs."""
+    _, d = e25
+    tissue = t.tissue_id(chain["revision"], chain["store"])
+    stored = json.loads((d / "checks.json").read_bytes())
+    two, one = replay_checks(d, "asrp-session-checks/2"), replay_checks(d, "asrp-session-checks/1")
+    assert two == stored, "the /2 replay is what the program stored"
+    (old,) = [w for w in one["warnings"] if w["code"] == "volume_ratio_out_of_range"]
+    (new,) = [w for w in two["warnings"] if w["code"] == "volume_ratio_unmarked_mesh"]
+    assert not [w for w in one["warnings"] if w["code"] == "volume_ratio_unmarked_mesh"]
+    assert old["worst"]["frame"] == new["worst"]["frame"] == E25_FRAME
+    assert abs(old["worst"]["ratio"] - E25_MAX) <= E25_ROUND and old["worst"]["ratio"] == new["worst"]["ratio"]
+    assert old["count"] == new["count"] == one["objects"][tissue]["checks"]["d"]["measurement"]["out_of_bound_tets"] > 0
+    assert one["objects"][tissue]["checks"]["d"]["measurement"] == two["objects"][tissue]["checks"]["d"]["measurement"]
 
 
 def tissue_tets(model_feb: Path) -> tuple[dict[int, np.ndarray], list[tuple[int, int, int, int]]]:
