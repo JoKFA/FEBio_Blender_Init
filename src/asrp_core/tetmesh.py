@@ -25,6 +25,7 @@ import contextlib
 import hashlib
 import itertools
 import json
+import math
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -907,4 +908,262 @@ def check_source(meta: dict, surface: Path) -> None:
             f"{surface} is not the surface this tet mesh was made from (sha256 {digest[:12]}, "
             f"recorded {meta['source']['sha256'][:12]}); regenerate it with tools/build_tetmesh.py"
         )
+
+
+# --- generated meshes: asrp-tetmesh/2 (ADR-64, T-57) ------------------------------------------------------------
+#
+# Written by asrp_core.tetgen when a scene revision is published. A separate version, not a v1 kind: a v1 reader that
+# ignored the ownership would embed by coordinates and could pick the wrong side of two coincident rows, so `load`
+# refuses these documents. Field reference: docs/architecture/scene-and-data.md section 1.
+
+KIND_GENERATED = "generated"  # not in KINDS
+FORMAT_VERSION_GENERATED = 2
+GENERATORS = ("asrp-tetgen/1",)
+GENERATED_KEYS = ("format", "format_version", "kind", "units", "up_axis", "mm_per_scene_unit", "generator", "params",
+                  "source", "key_sha256", "content_sha256", "ownership_sha256", "openings", "checks", "nodes", "tets",
+                  "ownership", "tip_tets")
+_ARRAY_KEYS = ("nodes", "tets", "ownership", "tip_tets")
+_PARAM_KEYS = ("cell_mm", "split_openings", "midline_x_mm", "origin_mm", "fine_dx_mm", "fine_halvings", "tip_mm",
+               "tip_divisor")
+_SOURCE_KEYS = ("surface_reference_sha256", "vertex_count", "face_count")
+_OPENING_INTS = ("pairs", "welded_pairs", "welded_tets")
+_OPENING_KEYS = ("pairs", "welded_pairs", "split_length_mm", "welded_tets")
+_CHECK_INTS = ("pieces", "surface_pieces", "split_neighbours", "extrapolated_rows", "fallback_rows")
+_CHECK_KEYS = ("pieces", "surface_pieces", "material_mm3", "surface_mm3", "split_neighbours", "extrapolated_rows",
+               "min_bary", "min_volume_mm3", "min_dihedral_deg", "fallback_rows")
+_WEIGHT_SUM_TOL = 1e-9
+_MAX_FINE_HALVINGS = 2
+
+
+@dataclass(frozen=True, eq=False)
+class GeneratedMesh:
+    """An `asrp-tetmesh/2` document as arrays. `own_tet[i]`, `own_bary[i]`: the owner tet of surface row i (original
+    row order) and the weights for that tet's stored node order (sum 1, may be negative). `meta`: every other field."""
+
+    nodes: np.ndarray  # (n, 3) float64, mm
+    tets: np.ndarray  # (m, 4) int64, positively oriented
+    own_tet: np.ndarray  # (N,) int64
+    own_bary: np.ndarray  # (N, 4) float64
+    tip_tets: np.ndarray  # (k,) int64, strictly increasing; empty when welded
+    meta: dict
+
+
+class GeneratedMeshError(ValueError):
+    """A refused `asrp-tetmesh/2` document: `code` (invalid, digest_mismatch, unsupported_format), `check` (the broken
+    invariant) and `at` (a JSON pointer, "#/params/cell_mm" style)."""
+
+    def __init__(self, code: str, check: str, at: str, message: str):
+        super().__init__(message)
+        self.code, self.check, self.at = code, check, at
+
+
+def ownership_sha256(own_tet, own_bary) -> str:
+    """Hash of the row ownership: tets as little-endian int64, then weights as little-endian float64."""
+    h = hashlib.sha256()
+    h.update(np.ascontiguousarray(own_tet, dtype="<i8").tobytes())
+    h.update(np.ascontiguousarray(own_bary, dtype="<f8").tobytes())
+    return h.hexdigest()
+
+
+def generated_key_sha256(cell_mm, generator, split_openings, surface_reference_sha256) -> str:
+    """The cache key of a generated mesh: sha256 of the canonical JSON of its inputs (as revision_store.canonical)."""
+    value = {"cell_mm": cell_mm, "generator": generator, "split_openings": split_openings,
+             "surface_reference_sha256": surface_reference_sha256}
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def dumps_generated(mesh: GeneratedMesh) -> bytes:
+    """The document's bytes: UTF-8 JSON, one node, tet or weight row per line, LF, final newline, floats by repr.
+    The bytes are read back before they are returned, so the writer never hands out a document the reader refuses."""
+    meta = mesh.meta
+    if set(meta) != set(GENERATED_KEYS) - set(_ARRAY_KEYS):
+        raise GeneratedMeshError("invalid", "fields", "#", f"meta must hold exactly the non-array fields, not {sorted(meta)}")
+    lines = ["{"] + [f"  {json.dumps(k)}: {json.dumps(meta[k], ensure_ascii=False, allow_nan=False)},"
+                     for k in GENERATED_KEYS if k not in _ARRAY_KEYS]
+
+    def rows(name, values, indent, last):
+        out = [f"{indent}{json.dumps(name)}: ["] + [f"{indent}  [{', '.join(map(repr, r))}]," for r in values]
+        if values:
+            out[-1] = out[-1].rstrip(",")
+        out.append(f"{indent}]" + ("" if last else ","))
+        return out
+
+    lines += rows("nodes", [[float(x) for x in r] for r in np.asarray(mesh.nodes, np.float64).tolist()], "  ", False)
+    lines += rows("tets", np.asarray(mesh.tets, np.int64).tolist(), "  ", False)
+    lines.append('  "ownership": {')
+    lines.append(f'    "tet": {json.dumps(np.asarray(mesh.own_tet, np.int64).tolist())},')
+    lines += rows("bary", [[float(x) for x in r] for r in np.asarray(mesh.own_bary, np.float64).tolist()], "    ", True)
+    lines.append("  },")
+    lines.append(f'  "tip_tets": {json.dumps(np.asarray(mesh.tip_tets, np.int64).tolist())}')
+    lines.append("}")
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    loads_generated(data)
+    return data
+
+
+def _refuse(code: str, check: str, at: str, message: str):
+    raise GeneratedMeshError(code, check, at, message)
+
+
+def _no_constant(token):
+    raise ValueError(f"{token} is not a number JSON allows")
+
+
+def _unique_pairs(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def _is_int(x) -> bool:
+    return type(x) is int
+
+
+def _is_float(x) -> bool:
+    return type(x) is float and math.isfinite(x)
+
+
+def _float_rows(value, width) -> bool:
+    return isinstance(value, list) and all(isinstance(r, list) and len(r) == width and all(map(_is_float, r)) for r in value)
+
+
+def _int_list(value) -> bool:
+    return isinstance(value, list) and all(map(_is_int, value))
+
+
+def loads_generated(data: bytes) -> GeneratedMesh:
+    """Read an `asrp-tetmesh/2` document strictly: JSON, format, fields, then the structure (shapes and element types),
+    then the three stored digests (recomputed), then the value rules. Raises GeneratedMeshError."""
+    try:
+        doc = json.loads(bytes(data).decode("utf-8"), object_pairs_hook=_unique_pairs, parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError, TypeError) as exc:
+        _refuse("invalid", "json", "#", f"not a JSON document: {exc}")
+    if not isinstance(doc, dict):
+        _refuse("invalid", "json", "#", f"the top level is a {type(doc).__name__}, not an object")
+    if doc.get("format") != FORMAT or doc.get("format_version") != FORMAT_VERSION_GENERATED:
+        _refuse("unsupported_format", "format_version", "#/format_version",
+                f"not an {FORMAT} v{FORMAT_VERSION_GENERATED} document (format {doc.get('format')!r}, version "
+                f"{doc.get('format_version')!r})")
+    missing = [k for k in GENERATED_KEYS if k not in doc]
+    unknown = [k for k in doc if k not in GENERATED_KEYS]
+    if missing or unknown:
+        _refuse("invalid", "fields", "#", f"missing fields {missing}, unknown fields {unknown}")
+    if doc["kind"] != KIND_GENERATED:
+        _refuse("invalid", "kind", "#/kind", f"kind {doc['kind']!r}, expected {KIND_GENERATED!r}")
+    scale = doc["mm_per_scene_unit"]
+    if doc["units"] != "mm" or doc["up_axis"] != "z" or not (_is_float(scale) and scale > 0):
+        _refuse("invalid", "units", "#/units", "units must be mm, up axis z, mm_per_scene_unit a finite number > 0")
+    if doc["generator"] not in GENERATORS:
+        _refuse("invalid", "generator", "#/generator", f"generator {doc['generator']!r} is not one of {GENERATORS}")
+
+    # structure: container shapes and element types
+    params = doc["params"]
+    if not isinstance(params, dict) or list(sorted(params)) != sorted(_PARAM_KEYS):
+        _refuse("invalid", "params", "#/params", f"params must hold exactly {list(_PARAM_KEYS)}")
+    for name in ("cell_mm", "midline_x_mm", "fine_dx_mm"):
+        if not _is_float(params[name]):
+            _refuse("invalid", "params", f"#/params/{name}", f"{name} must be a finite number")
+    if not isinstance(params["split_openings"], bool):
+        _refuse("invalid", "params", "#/params/split_openings", "split_openings must be true or false")
+    origin = params["origin_mm"]
+    if not (isinstance(origin, list) and len(origin) == 3 and all(map(_is_float, origin))):
+        _refuse("invalid", "params", "#/params/origin_mm", "origin_mm must be three finite numbers")
+    if not _is_int(params["fine_halvings"]):
+        _refuse("invalid", "params", "#/params/fine_halvings", "fine_halvings must be an integer")
+    if not (params["tip_mm"] is None or _is_float(params["tip_mm"])):
+        _refuse("invalid", "params", "#/params/tip_mm", "tip_mm must be null or a finite number")
+    if not (params["tip_divisor"] is None or _is_int(params["tip_divisor"])):
+        _refuse("invalid", "params", "#/params/tip_divisor", "tip_divisor must be null or an integer")
+    source = doc["source"]
+    if not isinstance(source, dict) or sorted(source) != sorted(_SOURCE_KEYS):
+        _refuse("invalid", "source", "#/source", f"source must hold exactly {list(_SOURCE_KEYS)}")
+    sha = source["surface_reference_sha256"]
+    if not (isinstance(sha, str) and len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha)):
+        _refuse("invalid", "source", "#/source/surface_reference_sha256", "the surface digest must be 64 lower-case hex digits")
+    for name in ("vertex_count", "face_count"):
+        if not (_is_int(source[name]) and source[name] >= 0):
+            _refuse("invalid", "source", f"#/source/{name}", f"{name} must be an integer >= 0")
+    for name in ("key_sha256", "content_sha256", "ownership_sha256"):
+        value = doc[name]
+        if not (isinstance(value, str) and len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)):
+            _refuse("invalid", name, f"#/{name}", f"{name} must be 64 lower-case hex digits")
+    if not _float_rows(doc["nodes"], 3):
+        _refuse("invalid", "nodes", "#/nodes", "nodes must be a list of [x, y, z] finite numbers")
+    tets_list = doc["tets"]
+    if not (isinstance(tets_list, list) and tets_list
+            and all(isinstance(r, list) and len(r) == 4 and all(map(_is_int, r)) for r in tets_list)):
+        _refuse("invalid", "tets", "#/tets", "tets must be a non-empty list of four integer node indices")
+    ownership = doc["ownership"]
+    if not isinstance(ownership, dict) or sorted(ownership) != ["bary", "tet"]:
+        _refuse("invalid", "ownership_shape", "#/ownership", "ownership must hold exactly tet and bary")
+    if not _int_list(ownership["tet"]):
+        _refuse("invalid", "ownership_tet", "#/ownership/tet", "ownership.tet must be a list of integer tet indices")
+    if not _float_rows(ownership["bary"], 4):
+        _refuse("invalid", "ownership_bary", "#/ownership/bary", "ownership.bary must be a list of four finite weights")
+    if len(ownership["tet"]) != len(ownership["bary"]):
+        _refuse("invalid", "ownership_shape", "#/ownership", f"{len(ownership['tet'])} owner tets for "
+                f"{len(ownership['bary'])} weight rows")
+    if source["vertex_count"] != len(ownership["tet"]):
+        _refuse("invalid", "source", "#/source/vertex_count", f"vertex_count {source['vertex_count']} for "
+                f"{len(ownership['tet'])} owned rows")
+    if not _int_list(doc["tip_tets"]):
+        _refuse("invalid", "tip_tets", "#/tip_tets", "tip_tets must be a list of integer tet indices")
+    openings = doc["openings"]
+    if not (isinstance(openings, list) and all(
+            isinstance(o, dict) and sorted(o) == sorted(_OPENING_KEYS) and all(_is_int(o[k]) for k in _OPENING_INTS)
+            and _is_float(o["split_length_mm"]) for o in openings)):
+        _refuse("invalid", "openings", "#/openings", f"openings must be a list of objects with {list(_OPENING_KEYS)}")
+    checks = doc["checks"]
+    if not (isinstance(checks, dict) and all(k in checks for k in _CHECK_KEYS)
+            and all(k in _CHECK_KEYS for k in checks)
+            and all(_is_int(v) if k in _CHECK_INTS else _is_float(v) for k, v in checks.items())):
+        _refuse("invalid", "checks", "#/checks", f"checks must hold the numbers {list(_CHECK_KEYS)}")
+
+    # the stored digests, recomputed from the fields
+    nodes = np.array(doc["nodes"], dtype=np.float64).reshape(-1, 3)
+    tets = np.array(tets_list, dtype=np.int64).reshape(-1, 4)
+    own_tet = np.array(ownership["tet"], dtype=np.int64)
+    own_bary = np.array(ownership["bary"], dtype=np.float64).reshape(-1, 4)
+    tips = np.array(doc["tip_tets"], dtype=np.int64)
+    for name, actual in (("content_sha256", content_sha256(nodes, tets)),
+                         ("ownership_sha256", ownership_sha256(own_tet, own_bary)),
+                         ("key_sha256", generated_key_sha256(params["cell_mm"], doc["generator"], params["split_openings"], sha))):
+        if actual != doc[name]:
+            _refuse("digest_mismatch", name, f"#/{name}", f"{name} is {doc[name][:12]}, the fields give {actual[:12]}")
+
+    # value rules
+    split = params["split_openings"]
+    tip_div = params["tip_divisor"]
+    if (params["cell_mm"] <= 0 or params["midline_x_mm"] != 0.0 or origin[0] != params["midline_x_mm"]
+            or params["fine_dx_mm"] <= 0 or not 0 <= params["fine_halvings"] <= _MAX_FINE_HALVINGS
+            or (params["tip_mm"] is None) != (tip_div is None) or (not split and tip_div is not None)
+            or (tip_div is not None and (tip_div < 2 or params["tip_mm"] != params["cell_mm"] / tip_div))):
+        _refuse("invalid", "params", "#/params", "params out of range or inconsistent (cell and spacing > 0, midline "
+                "0, halvings 0-2, tip size = cell / tip divisor in split mode only)")
+    if len(nodes) == 0 or tets.min() < 0 or tets.max() >= len(nodes):
+        _refuse("invalid", "tets", "#/tets", f"a tet refers to a node outside [0, {len(nodes)})")
+    if (np.sort(tets, axis=1)[:, 1:] == np.sort(tets, axis=1)[:, :-1]).any():
+        _refuse("invalid", "tets", "#/tets", "a tet repeats a node")
+    if len(own_tet) and (own_tet.min() < 0 or own_tet.max() >= len(tets)):
+        _refuse("invalid", "ownership_tet", "#/ownership/tet", f"an owner tet is outside [0, {len(tets)})")
+    if len(own_bary) and np.abs(own_bary.sum(axis=1) - 1).max() > _WEIGHT_SUM_TOL:
+        _refuse("invalid", "ownership_bary", "#/ownership/bary", "a row's weights do not sum to 1")
+    if len(tips) and (tips.min() < 0 or tips.max() >= len(tets) or (np.diff(tips) <= 0).any()):
+        _refuse("invalid", "tip_tets", "#/tip_tets", "tip_tets must be strictly increasing tet indices")
+    if (signed_volumes(nodes, tets) <= 0).any():
+        _refuse("invalid", "positive_volume", "#/tets", "a tet is inverted or flat")
+    if not split and len(tips):
+        _refuse("invalid", "tip_tets_welded", "#/tip_tets", "a welded mesh has no tips")
+    if (not split and openings) or any(o[k] < 0 for o in openings for k in _OPENING_KEYS) or any(
+            o["welded_pairs"] > o["pairs"] for o in openings):
+        _refuse("invalid", "openings", "#/openings", "openings must be empty when welded, with counts >= 0 and no more "
+                "welded pairs than pairs")
+    if any(v < 0 for k, v in checks.items() if k in _CHECK_INTS):
+        _refuse("invalid", "checks", "#/checks", "counts in checks must be >= 0")
+    meta = {k: doc[k] for k in GENERATED_KEYS if k not in _ARRAY_KEYS}
+    return GeneratedMesh(nodes, tets, own_tet, own_bary, tips, meta)
 

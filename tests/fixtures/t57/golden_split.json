@@ -45,7 +45,8 @@
 "extrapolated_rows": 0,
 "min_bary": 0.0,
 "min_volume_mm3": 166.66666666666666,
-"min_dihedral_deg": 45.0
+"min_dihedral_deg": 45.0,
+"fallback_rows": 0
 },
 "nodes": [
 [

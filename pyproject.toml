@@ -10,8 +10,10 @@ readme = "README.md"
 requires-python = ">=3.13"
 authors = [{ name = "JoKFA", email = "felixwang1222@gmail.com" }]
 dependencies = [
+    "libigl==2.6.3",
     "numpy>=2",
     "pytetwild>=0.2.3,<0.3",
+    "scipy==1.18.1",
 ]
 
 [project.scripts]

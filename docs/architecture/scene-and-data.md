@@ -15,6 +15,38 @@
 
 给定场景版本和边 ID，可在该版内唯一定位来源和处理。每条边和参数记录 `source`、`handling`。采用的有序参考面、权重和选定四面体网格存入库中。`[地基]` 软组织的网格在发布场景版本时生成一次（导入时自动，按表面判材料的格子；分不分开开口按组织开关，默认焊接；[ADR-64](../decisions/ADR-64.md)，[T-57](../tasks/T-57.md) 起），写进对象的 `preferred_tet`；建造和之后只按摘要读。`[地基]` 组织材料的本构可选 `neo-Hookean`（默认）或 `StVK`，导入 Ziva 的 `StVK` 时写 `neo-Hookean`、处理标 `asrp_setting`、来源指向原值（[ADR-65](../decisions/ADR-65.md)，[T-50](../tasks/T-50.md) 起；现在导入照抄 `StVK`，建造报 `unsupported`）。摘要读取可独立校验全部 blob。原始数组留在来源目录，查边使用该目录的当前位置并核对摘要。权重表未列的元素取表的默认值，一行都没列的空表也一样：空表记为 `empty_sparse`，按默认值整面填充入库（静态包默认值取导出器读到的属性默认值，演示包为 `1.0`，即全部参与；v1 只列非零行，默认 `0.0`）。缺目标图和不可读的 envelope 图分别记为 `not_exported` 和 `unreadable`，没有采用值。
 
+**生成网格文档（`asrp-tetmesh/2`）**：`[地基]` 发布场景版本时生成的组织网格存成 `asrp-tetmesh/2`，`kind` 为 `"generated"`（[T-57](../tasks/T-57.md) 起）。离线做的网格仍是 `asrp-tetmesh/1`（`fine`、`lattice`）。
+- v1 读取器（`tetmesh.load`、建造的 `build_mesh._archive_mesh`）拒绝 v2 文档：`unsupported_format`，位置 `#/format_version`。v2 读取器（`tetmesh.loads_generated`）同样拒绝 v1 和其他版本。
+- 顶层键恰好下面这些，缺一个或多一个都拒绝：
+  - `format`、`format_version`、`kind`：`"asrp-tetmesh"`、`2`、`"generated"`。
+  - `units`、`up_axis`、`mm_per_scene_unit`：节点坐标一律是毫米、Z 向上；`mm_per_scene_unit` 只记场景源单位到毫米的换算系数（生成器写 `1.0`），读者不再拿它乘节点。
+  - `generator`：`"asrp-tetgen/1"`，生成规则和常数的版本。
+  - `params`：`cell_mm`（即对象的 `tet_size_mm`）、`split_openings`、`midline_x_mm`（`0.0`）、`origin_mm`（`[0.0, y 最小值, z 最小值]`）、`fine_dx_mm`、`fine_halvings`（`0`–`2`）、`tip_mm`、`tip_divisor`。
+  - `source`：`surface_reference_sha256`（输入表面按原行序、原多边形算的 `reference_sha256`，三角化和翻面都在生成器内部）、`vertex_count`、`face_count`。
+  - `key_sha256`、`content_sha256`、`ownership_sha256`：见下表。
+  - `openings`：开口打开时每个找到的开口一项 `{pairs, welded_pairs, split_length_mm, welded_tets}`：缝两侧配上的表面点对数、其中两侧单元仍共用节点（还焊着）的对数、已分开点对的中点之间的最大距离（mm，少于两对时为 `0.0`）、还焊着的点对所属的不同单元数。
+  - `checks`：生成时的检查值 `pieces`、`surface_pieces`、`material_mm3`、`surface_mm3`、`split_neighbours`、`extrapolated_rows`（有负重心坐标的行数）、`fallback_rows`（要靠后备搜索定归属的行数）、`min_bary`、`min_volume_mm3`、`min_dihedral_deg`。生成器在材料体积偏离表面体积超过 1 %、有被分开的表面邻点、最小体积不大于 `0.001 mm³` 或最小二面角不大于 `5°` 时不出文档。
+  - `nodes`、`tets`：同 v1，四面体正向。
+  - `ownership`：`{tet, bary}`，表面每一行一项，按原行序，没有面用到的行也有。
+  - `tip_tets`：开口尖端的单元。
+- 各摘要管什么：
+
+| 摘要 | 覆盖 |
+|---|---|
+| blob `sha256` | 整份文档的字节。文档里没有对象 ID、时间、路径和库版本，同输入在任何库里字节相同 |
+| `content_sha256` | 网格：`nodes` 按 `<f8`，再 `tets` 按 `<i8`（同 v1） |
+| `ownership_sha256` | 行归属：`ownership.tet` 按 `<i8`，再 `ownership.bary` 按 `<f8` |
+| `key_sha256` | 生成的输入：`{cell_mm, generator, split_openings, surface_reference_sha256}` 的规范 JSON，即缓存键 |
+| `source.surface_reference_sha256` | 这些行对应的表面；换了行序或面就对不上 |
+
+- 读取时三个存下的摘要都重算，不符报 `digest_mismatch`；其余违规报 `invalid` 并指出字段。
+- 不变量：
+  - `ownership.tet` 和 `tip_tets` 是本文档最终四面体数组里从 0 起的行号，只收整数（布尔和浮点拒绝）；`tip_tets` 严格递增。
+  - `ownership.bary` 是按那个四面体存下的节点顺序的重心坐标，和为 1（误差 `1e-9`），可以为负（外推，不截断）。行用哪一份节点副本由四面体隐含：开口打开时节点按材料复制，一个四面体只连它那一侧的副本。
+  - `len(ownership.tet) = len(ownership.bary) = source.vertex_count`。
+  - `split_openings` 为 false 时，`tip_tets` 和 `openings` 为 `[]`，`tip_mm`、`tip_divisor` 为 `null`；开口打开但格边不大于 `3.2 mm`（容差 0.1 %）时后两项也是 `null`。
+  - 场景里一个对象的 `preferred_tet` 是 `asrp-tetmesh/2` 时，对象必须带 `split_openings` 和 `tet_size_mm`，反过来也一样；blob 格式 `asrp-tetmesh/2` 只配 `kind: "generated"`。
+
 **显示绑定列表（`display_bindings`）**：`asrp-scene/2` 清单用列表键 `display_bindings`（可为空）取代原来的单对象键 `display_binding`。作为首次交付前的记录例外（[ADR-62](../decisions/ADR-62.md)），格式标识仍是 `asrp-scene/2`，不升版本号：仍含旧键 `display_binding` 的已有清单被拒绝，错误码 `invalid`、位置 `scene.json#/display_binding`，消息提示重新导入场景。`import-bundle`、`scene inspect` 与 `scene edit` 都按 `display_bindings` 读写。
 
 每条记录绑定一个对象的一张表面（一张表面最多一条绑定），键是原 `display_binding` 对象的键（`surface_id`、`blob`、`rest_positions_mm`，以及每个声明都带的 `source`、`handling`）加上 `base`。landmark 通道键就是该绑定蒙皮文件（`asrp-skin/1`）`names` 里的名字，在一个场景的全部绑定之间不得重名，段文件的 `landmarks` 按这些键给值（见 [结果接口 3.1](store-and-results-interface.md#31-段输入文件-asrp-segment1)）。`base` 显式声明 `final` 叠在哪一层：

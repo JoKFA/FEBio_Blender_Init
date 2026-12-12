@@ -137,10 +137,12 @@ HEAVY = {
     "tests/test_t47_settings.py": T47_SLOW,
     "tests/test_t47_examples.py::test_export_state_accepts_a_relative_out_folder": T47_SLOW,  # 3 s, stand-in session
     # T-57 S2: the product generator against the S1 reference arrays, bit for bit: 15 synthetic shapes (22 mirror runs) in both modes,
-    # and the 41 lab tissues in both modes (NOT VERIFIED without the Ziva capture). The cheap API, document and layout tests stay
-    # in the everyday level (tests/test_t57_generator.py, test_t57_document.py).
+    # and the 41 lab tissues in both modes (NOT VERIFIED without the Ziva capture). The generator's refusals, checks, mirror and
+    # layout tests run the generator many times (about 15 s); they run when T-57 code changes. The document tests stay in the
+    # everyday level (tests/test_t57_document.py).
     "tests/test_t57_synth.py": T57,
     "tests/test_t57_lab.py": T57,
+    "tests/test_t57_generator.py": T57,
 }
 
 # The release level runs these two at a time and every other file three at a time (docs/08, section 5): they start

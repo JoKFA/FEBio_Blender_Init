@@ -91,6 +91,7 @@ def test_the_document_fields_equal_what_the_reference_measured(name, mode):
     checks = meta["checks"]
     assert checks["pieces"] == stats["node_components"] and checks["surface_pieces"] == stats["surface_components"]
     assert 0 <= checks["extrapolated_rows"] <= stats["vertices_outside_their_element"]  # S1 counts rows needing its fallback
+    assert checks["fallback_rows"] == stats["vertices_outside_their_element"]
     assert checks["min_bary"] == pytest.approx(stats["bary_min"], abs=1e-12)
     assert checks["material_mm3"] == pytest.approx(stats["material_kept_mm3"], rel=1e-12)
     assert checks["surface_mm3"] == pytest.approx(stats["surface_volume_mm3"], rel=1e-12)
