@@ -1,3 +1,18 @@
+# Text files are stored with LF whatever the tool that wrote them used: git converts CRLF at `git add`. Tools and agents
+# on this machine wrote CRLF into tracked files again and again (2026-11-11, T-57 2026-12-12), and the line-ending test
+# only sees it after the commit. These lines come first so that the byte-for-byte rules below win for data/ and fixtures.
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf
+*.html text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.cfg text eol=lf
+*.ini text eol=lf
+
 # Files under data/ and tests/fixtures/ are identified by the sha256 of their bytes
 # (scene.json, data/tetmesh/lips.json and the S1 fixtures record those hashes). Check them out
 # byte for byte on every machine, whatever core.autocrlf says: no line-ending conversion.
