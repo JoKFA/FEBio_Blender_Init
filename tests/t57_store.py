@@ -291,10 +291,6 @@ def set_split(store, revision, object_id, value, **kw):
     return edit(store, revision, [{"op": "set_tet_mesh", "id": object_id, "split_openings": value}], **kw)
 
 
-def build(store, revision, out, *more):
-    return c.cli_in_process("build", revision, "--store", store, "--profile", "legacy-v1", "--out", out, *more)
-
-
 def make_revision(store, revision, change) -> str:
     """Publish a hand-modified copy of a manifest under its own R (the blobs stay), as a schema test needs; an unchanged
     manifest is the same R and is not written twice."""

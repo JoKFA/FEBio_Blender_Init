@@ -6,6 +6,8 @@ output on the surface the capture holds. Names and locations are pinned in E:\\a
 
 import copy
 import json
+import shutil
+import uuid
 
 import c02_support as c
 import pytest
@@ -270,3 +272,73 @@ def test_a_revision_whose_mesh_disagrees_with_the_object_is_refused_at_creation(
     assert s.tree_digest(base["store"]) == before
     # reading the published (hand-made) revision stays an integrity read: the disagreement is for creation and for the build
     assert c.cli_in_process("scene", "inspect", revision, "--store", base["store"]).returncode in (0, 1)
+
+
+def test_a_store_replaced_while_the_edit_generates_is_refused_and_neither_store_is_written(tmp_path, monkeypatch):
+    """The edit began on one store (no --expect-store-id given); another store with the same revision is put at the path before the
+    publish. S6 (P1-19): the publish holds on to the identity read at the start."""
+    mine = fresh(tmp_path / "a")
+    other = tmp_path / "other"
+    shutil.copytree(mine["store"], other)
+    identity = json.loads((other / "store.json").read_text(encoding="utf-8"))
+    (other / "store.json").write_bytes(c.canonical(dict(identity, store_id=str(uuid.uuid4()))))
+    assert (other / "store.json").read_bytes() != (mine["store"] / "store.json").read_bytes()
+    before_mine, before_other = s.tree_digest(mine["store"]), s.tree_digest(other)
+    real, done, moved = tetgen.generate, [], tmp_path / "moved"
+
+    def spy(*a, **kw):
+        out = real(*a, **kw)
+        if not done:
+            done.append(1)
+            mine["store"].rename(moved)
+            shutil.copytree(other, mine["store"])
+        return out
+
+    monkeypatch.setattr(tetgen, "generate", spy)
+    err = c.error(s.set_split(mine["store"], mine["rev"], mine["mouth"][1]["id"], True, tmp_path=tmp_path))
+    assert done and err["code"] == "store_mismatch", err
+    assert s.tree_digest(moved) == before_mine and s.tree_digest(mine["store"]) == before_other
+
+
+def test_a_switch_already_at_its_value_generates_nothing_and_records_an_event(tmp_path, monkeypatch):
+    """store-and-results-interface, set_tet_mesh: the same value is an edit like any same-value edit: no generation, the same
+    revision, a new event, no mesh swapped."""
+    base = fresh(tmp_path)
+    store, r0 = base["store"], base["rev"]
+    before = t.manifest(store, r0)
+    events = sorted(p.name for p in (store / "history").iterdir())
+    forbid(monkeypatch)
+    out = c.ok(s.set_split(store, r0, base["mouth"][1]["id"], False))
+    assert out["revision"] == r0 and out["tet_meshes"] == [], out
+    assert t.manifest(store, r0) == before
+    assert len(sorted(p.name for p in (store / "history").iterdir())) == len(events) + 1
+
+
+def test_a_store_busy_at_the_publish_after_generation_is_refused_and_nothing_is_written(tmp_path, monkeypatch):
+    """store_busy: another writer holds the lock when the generated mesh is to be published; the generation is dropped."""
+    import msvcrt
+
+    base = fresh(tmp_path)
+    store = base["store"]
+    before = s.tree_digest(store)
+    real, held = tetgen.generate, []
+
+    def spy(*a, **kw):
+        out = real(*a, **kw)
+        if not held:
+            stream = (store / ".writer.lock").open("a+b")
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            held.append(stream)
+        return out
+
+    monkeypatch.setattr(tetgen, "generate", spy)
+    try:
+        err = c.error(s.set_split(store, base["rev"], base["mouth"][1]["id"], True, tmp_path=tmp_path))
+    finally:
+        for stream in held:
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            stream.close()
+    assert held and err["code"] == "store_busy", err
+    assert s.tree_digest(store) == before

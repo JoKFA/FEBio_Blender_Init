@@ -81,11 +81,11 @@ def parse_patch(data: bytes) -> tuple[list[dict], str | None]:
 
 def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None = None) -> dict:
     """Publish the child of `revision` that `patch` describes. Nothing is written unless the whole batch is valid."""
-    revision_store.open_store(root, expected_store_id)
+    store_id = revision_store.open_store(root, expected_store_id)  # the publish refuses another store at the path
     manifest = revision_store.read_manifest(root, revision)
     ops, note = parse_patch(patch)
     if manifest.get("format_version") == "asrp-scene/2":
-        return _edit_v2(root, revision, manifest, ops, note, expected_store_id)
+        return _edit_v2(root, revision, manifest, ops, note, store_id)
     raise RevisionError("unsupported_format", "Only asrp-scene/2 revisions can be edited",
                         "scene.json#/format_version", "asrp-scene/2", manifest.get("format_version"))
 

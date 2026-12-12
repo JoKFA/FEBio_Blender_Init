@@ -96,12 +96,15 @@ def _publish_import(args, adopt, action):
         root, source = Path(args.store).resolve(), Path(args.source).resolve()
         if root.is_relative_to(source):
             raise RevisionError("invalid", "Store must be outside its source directory", "--store")
-        if args.expect_store_id is not None:
-            revision_store.open_store(root, args.expect_store_id)
+        # the identity of the store the import begins on, None for a folder still to become one: the publish refuses
+        # another store at the path (P1-19)
+        started = args.expect_store_id
+        if started is not None or root.is_dir():
+            started = revision_store._store_for_import(root, started, initialize=False)
         frozen = adopt(source)
         meshes = scene_tet.import_meshes(root, frozen)  # before the writer lock; writes nothing
         with scene_tet.interrupts_deferred() as caught:
-            result = revision_store.publish(root, frozen, action=action, expected_store_id=args.expect_store_id,
+            result = revision_store.publish(root, frozen, action=action, expected_store_id=started,
                                             source_hint=str(source), after=lambda r: scene_tet.write_cache(r, meshes))
         result["warnings"] = [*result["warnings"], *scene_tet.interrupted_warning(caught)]
         result["tet_meshes"] = scene_tet.receipt(meshes)

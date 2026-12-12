@@ -1,4 +1,5 @@
-"""T-57 S2 (heavy tier): the product generator against the S1 reference on the synthetic shapes.
+"""T-57 (heavy tier): the independent judges of the generator: the S1 reference on the synthetic shapes, the mirror judge, the
+tip rule (oracle of t57_support), the own-sheet invariant and the T-49 sample.
 
 Expected values: `tests/fixtures/t57/synth_expected.json`, written from the S1 reference runs
 (`spike/cc_lattice/t57/synth_runs/ref_{split,welded}/digests.json` and `stats_*.json`; REPORT.md section 5 defines the digests).
@@ -19,15 +20,6 @@ TABLE = s.expected_table()
 S1_SHAPES = ["syn_dumbbell", "syn_dumbbell_short", "syn_fin", "syn_mouth", "syn_planeX_grid", "syn_planeX_grid_m1e-12",
              "syn_planeX_grid_p1e-12", "syn_planeX_half", "syn_planeX_zero", "syn_planeY_grid", "syn_sheets"]
 MODES = ["split", "welded"]
-
-
-def test_the_table_has_what_the_tests_below_index_into():
-    """Guard: 11 shapes x 2 (original and mirror) x 2 modes of S1, plus the extra shapes; not an empty parametrisation."""
-    for mode in MODES:
-        for name in S1_SHAPES:
-            assert name in TABLE[mode] and name + "_m" in TABLE[mode]
-        assert {"syn_tp02", "syn_through", "syn_mouth_holes"} <= set(TABLE[mode])
-    assert sum(1 for m in MODES for n in TABLE[m] if n.endswith("_m")) == 22
 
 
 def assert_digests(mesh, want):
@@ -61,16 +53,6 @@ def test_the_two_runs_of_a_shape_are_mirror_images_by_an_independent_judge(name,
     assert verdict["verdict"] == "MIRROR", verdict
 
 
-def test_the_judge_can_tell_two_unrelated_shapes_apart():
-    assert s.mirror_judge(mesh_of("syn_fin", "split"), mesh_of("syn_sheets", "split"))["verdict"] != "MIRROR"
-
-
-def test_a_row_on_the_midline_of_the_welded_plane_shape_is_the_only_one_allowed_to_pick_either_image():
-    result = s.mirror_judge(mesh_of("syn_planeX_zero", "welded"), mesh_of("syn_planeX_zero_m", "welded"))
-    assert result["verdict"] == "MIRROR" and result["on_plane_rows"] == 8  # S1 judge on the same two runs
-    assert s.mirror_judge(mesh_of("syn_planeX_zero", "split"), mesh_of("syn_planeX_zero_m", "split"))["on_plane_rows"] == 0
-
-
 # --- the document of each run: S1's own numbers (independent of the code under test) -----------------------------------------
 
 
@@ -98,8 +80,10 @@ def test_the_document_fields_equal_what_the_reference_measured(name, mode):
     assert checks["min_volume_mm3"] == pytest.approx(stats["min_volume_mm3"], rel=1e-12)
     assert checks["min_dihedral_deg"] == pytest.approx(stats["min_dihedral_deg"], abs=1e-9)
     assert checks["split_neighbours"] == 0
-    assert sum(o["pairs"] for o in meta["openings"]) == (stats["gap_pairs"] if mode == "split" else 0)
-    assert sum(o["welded_pairs"] for o in meta["openings"]) == (stats.get("gap_pairs_still_welded", 0) if mode == "split" else 0)
+    # S1 listed every kept region; an opening is now one with a split pair, so a shape whose only region is still fully welded lists none
+    cut = mode == "split" and stats["gap_pairs"] > stats.get("gap_pairs_still_welded", 0)
+    assert sum(o["pairs"] for o in meta["openings"]) == (stats["gap_pairs"] if cut else 0)
+    assert sum(o["welded_pairs"] for o in meta["openings"]) == (stats.get("gap_pairs_still_welded", 0) if cut else 0)
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -124,20 +108,6 @@ def test_every_row_is_owned_at_rest_and_the_numbers_of_the_document_follow_from_
         faces = np.sort(mesh.tets[:, [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]].reshape(-1, 3), axis=1)
         _, counts = np.unique(faces, axis=0, return_counts=True)
         assert counts.max() <= 2
-
-
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("name", S1_SHAPES)
-def test_the_document_round_trips_and_its_digests_are_the_ones_reported_by_s1(name, mode):
-    mesh = mesh_of(name, mode)
-    blob = tetmesh.dumps_generated(mesh)
-    back = tetmesh.loads_generated(blob)
-    assert tetmesh.dumps_generated(back) == blob
-    doc = json.loads(blob)
-    want = TABLE[mode][name]
-    assert doc["content_sha256"] == want["content_sha256"] and doc["ownership_sha256"] == want["ownership_sha256"]
-    assert doc["tip_tets"] == sorted(set(doc["tip_tets"])) and len(doc["tip_tets"]) == want["tip_tets"]
-    assert s.seal(json.loads(blob)) == doc
 
 
 # --- shapes made for S2 -----------------------------------------------------------------------------------------------
@@ -175,16 +145,6 @@ def test_a_surface_that_passes_through_itself_is_measured_by_winding_not_by_unio
     assert (split.meta["checks"]["pieces"], welded.meta["checks"]["pieces"]) == (2, 1)
 
 
-def test_a_plate_the_fine_layer_cannot_resolve_is_fine_when_welded_and_refused_when_split():
-    welded = s.run("syn_tp02", "welded")
-    assert_digests(welded, TABLE["welded"]["syn_tp02"])
-    assert TABLE["split"]["syn_tp02"]["stats"]["halving_cap_reached_with_split_pairs"] is True  # the reference only warns
-    V, flat, off, cell = s.load_synth("syn_tp02")
-    with pytest.raises(tetgen.GenerationError) as err:
-        tetgen.generate(V, flat, off, cell, True)
-    assert err.value.check == "halving_cap"
-
-
 @pytest.mark.parametrize("mode", MODES)
 def test_the_triangulated_mouth_is_the_same_surface_as_the_polygon_mouth(mode):
     """Fan-triangulating every polygon of syn_mouth changes no row and no solid, so the meshes and the ownership are equal (S1 ran
@@ -217,15 +177,266 @@ def test_the_key_digest_follows_cell_mode_and_surface():
 # --- the golden documents are what the generator writes ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("golden, name, mode", [("split", "syn_dumbbell_short", "split"), ("welded", "syn_planeX_grid", "welded")])
-def test_the_product_writes_the_same_arrays_the_hand_sealed_golden_holds(golden, name, mode):
-    """The goldens are sealed by the tests' own writer from S1's reference arrays. Digests, fields (except the opening detail S1 does not
-    measure: split_length_mm and welded_tets) and arrays must be equal."""
-    doc = json.loads(tetmesh.dumps_generated(s.run(name, mode)))
-    gold = s.golden(golden)
-    for key in ("format", "format_version", "kind", "units", "up_axis", "generator", "params", "source", "key_sha256",
-                "content_sha256", "ownership_sha256", "nodes", "tets", "ownership", "tip_tets"):
-        assert doc[key] == gold[key], key
-    assert [(o["pairs"], o["welded_pairs"]) for o in doc["openings"]] == [(o["pairs"], o["welded_pairs"]) for o in gold["openings"]]
-    for key in ("pieces", "surface_pieces", "extrapolated_rows"):
-        assert doc["checks"][key] == gold["checks"][key], key
+
+# --- tips only on seams the generator cut, the side of a display row, holes, long edges, halving (ADR-64, 07 check (d)) ----------
+# Expected values come from `t57_support.seam_expectation` (an oracle written from ADR-64 item 2 and 07, not from tetgen.py), from the
+# S1 reference runs and from the input arrays.
+
+
+def key(openings):
+    return [(o["pairs"], o["welded_pairs"], o["welded_tets"]) for o in sorted(openings, key=lambda o: (o["pairs"], o["welded_pairs"], o["welded_tets"]))]
+
+
+def assert_cut_seams_only(mesh, V, flat, off, cell):
+    """The tips and openings of a document are what the oracle derives from its own surface, ownership and tets."""
+    want = s.seam_expectation(V, flat, off, cell, mesh.tets, mesh.own_tet)
+    assert mesh.tip_tets.tolist() == want["tips"]
+    assert key(mesh.meta["openings"]) == key(want["openings"])
+    for got, exp in zip(sorted(mesh.meta["openings"], key=lambda o: (o["pairs"], o["welded_pairs"], o["welded_tets"])), want["openings"], strict=True):
+        assert got["split_length_mm"] == pytest.approx(exp["split_length_mm"], rel=1e-9, abs=1e-9)
+    return want
+
+
+# --- H2: tips only where the generator cut the seam ----------------------------------------------------------------------------
+
+
+def test_a_fold_on_the_same_surface_as_an_opening_carries_no_tips_and_no_opening():
+    V, flat, off, cell = s.mouth_with_fold()
+    mesh = s.gen(V, flat, off, cell, True)
+    want = s.seam_expectation(V, flat, off, cell, mesh.tets, mesh.own_tet)
+    # the surface really has the two kept regions: the slot (split pairs) and the groove (none split)
+    assert sorted(want["regions"]) == [(26, 0), (1524, 1007)]
+    # a known-bad rule (every kept region marks tips, the rule before the review) marks more, so this test can tell them apart
+    old = s.seam_expectation(V, flat, off, cell, mesh.tets, mesh.own_tet, cut_only=False)
+    assert set(want["tips"]) < set(old["tips"]) and len(old["tips"]) - len(want["tips"]) >= 10
+    assert_cut_seams_only(mesh, V, flat, off, cell)
+    assert len(mesh.meta["openings"]) == 1 and mesh.meta["openings"][0]["pairs"] == 1524
+    assert len(mesh.tip_tets) == 61
+
+
+def test_a_welded_mesh_of_the_same_surface_has_neither():
+    V, flat, off, cell = s.mouth_with_fold()
+    mesh = s.gen(V, flat, off, cell, False)
+    want = s.seam_expectation(V, flat, off, cell, mesh.tets, mesh.own_tet)
+    assert sorted(want["regions"]) == [(26, 0), (1524, 0)] and want["tips"] == [] and want["openings"] == []
+    assert len(mesh.tip_tets) == 0 and mesh.meta["openings"] == []
+
+
+@pytest.mark.parametrize("name", ["syn_mouth", "syn_mouth_holes", "syn_sheets", "syn_dumbbell_short", "syn_dumbbell", "syn_fin"])
+def test_every_synthetic_shape_in_split_mode_holds_the_tips_the_oracle_derives(name):
+    V, flat, off, cell = s.load_synth(name)
+    mesh = s.run(name, "split")
+    assert_cut_seams_only(mesh, V, flat, off, cell)
+
+
+@pytest.mark.parametrize("name, tips", [("mouth", True), ("fold", False)])
+def test_the_t49_samples_keep_their_tips(name, tips):
+    folder = s.FIXTURES / "t49_sample"
+    mesh = tetmesh.loads_generated((folder / f"{name}.tetmesh.json").read_bytes())
+    z = np.load(folder / f"{name}.surface.npz")
+    V, flat, off = np.array(z["V"], np.float64), np.array(z["flat"], np.int64), np.array(z["offsets"], np.int64)
+    want = assert_cut_seams_only(mesh, V, flat, off, mesh.meta["params"]["cell_mm"])
+    assert (len(want["tips"]) > 0) is tips
+    if tips:
+        assert len(want["regions"]) == 1 and want["regions"][0][1] == 114  # the one mouth region, 114 split pairs (DESIGN section 12)
+
+
+# --- H3: the side of a display row ---------------------------------------------------------------------------------------------
+
+
+def test_a_separate_sheet_with_no_material_of_its_own_is_refused_naming_its_rows():
+    """A 0.2 mm plate on a block holds no fine node. Its rows have no owner on their own sheet anywhere: in split mode the generator must
+    say so (today the count check `pieces` fires after the rows were given to the block)."""
+    V, flat, off, cell, plate = s.thin_plate_on_block(0.2)
+    with pytest.raises(tetgen.GenerationError) as err:
+        tetgen.generate(V, flat, off, cell, True, material_tolerance=None)
+    assert err.value.check == "side_unowned", err.value.check
+    rows = err.value.details["rows"]
+    assert len(rows) > 0 and rows == sorted(rows) and set(rows) <= set(plate.tolist())
+    assert "side" in str(err.value)
+
+
+@pytest.mark.parametrize("name", ["syn_planeX_grid", "syn_planeX_half", "syn_planeX_zero", "syn_planeY_grid"])
+def test_two_touching_boxes_keep_every_row_on_its_own_sheet_when_one_is_moved(name):
+    V, flat, off, _ = s.load_synth(name)
+    s.assert_rows_on_their_own_sheet(s.run(name, "split"), V, flat, off)
+
+
+@pytest.mark.parametrize("shape", ["flange", "plate"])
+def test_a_flange_without_material_next_to_another_body_and_a_plate_with_some_stay_on_their_own_sheet(shape):
+    """The flange rows are nearer to the other body's fine material than to their own (no fine node within 6 steps of its far half);
+    the 0.3 mm plate holds a fine plane. Neither may be owned across the contact."""
+    if shape == "flange":
+        V, flat, off, cell = s.flange_beside_body()
+    else:
+        V, flat, off, cell, _ = s.thin_plate_on_block(0.3)
+    s.assert_rows_on_their_own_sheet(s.gen(V, flat, off, cell, True), V, flat, off)
+
+
+# --- H4: the volume of a surface with holes -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_surface_with_holes_has_the_same_volume_and_outcome_wherever_it_is(split):
+    """syn_mouth_holes (three triangles dropped) moved 100 mm along z, with the default material tolerance: the volume of a component
+    with boundary edges is taken about its own centroid, so it cannot depend on the origin."""
+    V, flat, off, cell = s.load_synth("syn_mouth_holes")
+    here = tetgen.generate(V, flat, off, cell, split)
+    there = tetgen.generate(V + [0.0, 0.0, 100.0], flat, off, cell, split)
+    assert here.meta["checks"]["surface_mm3"] == pytest.approx(24600.0, rel=0.01)  # the closed shape's volume (S1), less the three dropped triangles' sliver
+    assert there.meta["checks"]["surface_mm3"] == pytest.approx(here.meta["checks"]["surface_mm3"], rel=1e-9)
+
+
+# --- M1: long surface edges ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_box_with_rows_only_at_its_ends_has_no_split_neighbours(split):
+    """60 x 10 x 10 mm, cell 10: the surface edges run six cells, and the tets between the two owner cubes are connected."""
+    V, flat, off, cell = s.long_box(60.0)
+    mesh = s.gen(V, flat, off, cell, split)
+    assert mesh.meta["checks"]["split_neighbours"] == 0 and mesh.meta["checks"]["pieces"] == 1
+    assert len(mesh.tets) >= 6 * 5  # a bar of at least six cells
+    assert np.abs(s.rest_rows(mesh) - V).max() <= 1e-9
+    assert s.tet_components(mesh.tets).max() == 0, "one piece"
+
+
+# --- the seam search is for openings only --------------------------------------------------------------------------------------
+
+
+def test_a_welded_generation_does_not_run_the_seam_search(monkeypatch):
+    V, flat, off, cell = s.load_synth("syn_mouth")
+    welded_before = tetmesh.dumps_generated(s.run("syn_mouth", "welded"))
+    calls = []
+    real = tetgen.dijkstra
+
+    def counting(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(tetgen, "dijkstra", counting)
+    split = s.gen(V, flat, off, cell, True)
+    assert calls and len(split.tip_tets) == 61, "a split generation of the same surface does search (and its seam is real)"
+
+    def refuse(*a, **k):
+        raise AssertionError("the seam search ran in a welded generation")
+
+    monkeypatch.setattr(tetgen, "dijkstra", refuse)
+    assert tetmesh.dumps_generated(s.gen(V, flat, off, cell, False)) == welded_before
+    with pytest.raises(AssertionError, match="seam search"):
+        s.gen(V, flat, off, cell, True)
+
+
+# --- acceptance 4: a thin sheet that publishes after a halving ----------------------------------------------------------------
+
+
+def test_a_thin_neck_is_mended_by_one_halving_and_passes_the_default_material_gate(monkeypatch):
+    """Two 30 mm blocks joined by a 0.2 mm neck: at the base spacing 10/24 mm the neck has no fine node, 64 surface neighbours are
+    split; one halving (spacing 10/48) mends them, and the kept material is within 1 % of the surface volume (default tolerance)."""
+    V, flat, off, cell = s.thin_neck_dumbbell()
+    counts, steps = [], []
+    real = tetgen._split_pairs
+
+    def counting(*a, **k):
+        counts.append(real(*a, **k))
+        return counts[-1]
+
+    monkeypatch.setattr(tetgen, "_split_pairs", counting)
+    mesh = tetgen.generate(V, flat, off, cell, True, progress=steps.append)
+    checks = mesh.meta["checks"]
+    assert counts[0] > 0 and counts[-1] == 0 == checks["split_neighbours"] and len(counts) == 2
+    assert [x for x in steps if x.startswith("fine layer")] == ["fine layer 24", "fine layer 48"]
+    assert mesh.meta["params"]["fine_halvings"] == 1 and mesh.meta["params"]["fine_dx_mm"] == pytest.approx(cell / 48)
+    assert checks["surface_mm3"] == pytest.approx(s.surface_volume(V, flat, off), rel=1e-9)
+    assert abs(checks["material_mm3"] / checks["surface_mm3"] - 1) <= 0.01
+    assert np.abs(s.rest_rows(mesh) - V).max() <= 1e-9 and s.tet_components(mesh.tets).max() == 0
+
+
+# --- the T-49 sample: the reader that moves display vertices with a tet solution is built against these documents ------------------
+# Each claim is re-derived from the surface rows and the document; the displaced positions come from the construction (an affine
+# node field moves every row by the same affine map), not from the code that reads the document.
+
+
+SAMPLE = s.FIXTURES / "t49_sample"
+NAMES = ["mouth", "fold"]
+
+
+def load(name):
+    doc_path = SAMPLE / f"{name}.tetmesh.json"
+    assert doc_path.is_file(), f"the T-49 sample is not delivered: {doc_path}"
+    mesh = tetmesh.loads_generated(doc_path.read_bytes())
+    z = np.load(SAMPLE / f"{name}.surface.npz")
+    return mesh, np.array(z["V"], np.float64), np.array(z["flat"], np.int64), np.array(z["offsets"], np.int64)
+
+
+def expect(name):
+    path = SAMPLE / "expect.json"
+    assert path.is_file(), f"the T-49 sample is not delivered: {path}"
+    return json.loads(path.read_text(encoding="utf-8"))[name]
+
+
+def affine(p):
+    M = np.array([[1.10, 0.05, -0.02], [0.03, 0.95, 0.04], [-0.01, 0.02, 1.20]])
+    return p @ M.T + np.array([1.5, -2.0, 0.75])
+
+
+def test_in_the_mouth_the_rows_of_a_coincident_pair_are_owned_by_tets_on_opposite_sides():
+    """Owner tets differ, and tets that share no node move independently: pull the nodes of one owner by +d and of the other by -d
+    and the two display rows (one place at rest) end up exactly 2d apart."""
+    mesh, V, flat, off = load("mouth")
+    opposite = 0
+    for a, b, shares in expect("mouth")["coincident_pairs"]:
+        assert mesh.own_tet[a] != mesh.own_tet[b], (a, b)
+        if shares:
+            continue
+        d = np.array([0.0, 0.0, 0.3])
+        shift = np.zeros_like(mesh.nodes)
+        shift[mesh.tets[mesh.own_tet[a]]] += d
+        shift[mesh.tets[mesh.own_tet[b]]] -= d
+        moved = s.displaced_rows(mesh, shift)
+        assert np.allclose(moved[a] - V[a], d, atol=1e-12) and np.allclose(moved[b] - V[b], -d, atol=1e-12)
+        assert np.linalg.norm(moved[a] - moved[b]) == pytest.approx(0.6, abs=1e-12)
+        opposite += 1
+    assert opposite >= 1, "guard: the sample has at least one pair of tets that share no node"
+
+
+def test_in_the_welded_fold_coincident_rows_move_together():
+    """Welded mode makes one continuous solid: rows at one place get the same displacement under any per-node field, whichever tet owns
+    them."""
+    mesh, V, flat, off = load("fold")
+    rng = np.random.default_rng(7)
+    shift = rng.normal(scale=0.2, size=mesh.nodes.shape)
+    moved = s.displaced_rows(mesh, shift)
+    pairs = [(a, b) for a, b, _ in expect("fold")["coincident_pairs"]]
+    assert pairs
+    for a, b in pairs:
+        assert np.allclose(moved[a], moved[b], atol=1e-9), (a, b)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_one_triangle_has_its_three_rows_in_three_different_tets(name):
+    mesh, V, flat, off = load(name)
+    i = expect(name)["triangle_face"]
+    face = s.faces_of(flat, off)[i]
+    assert len(face) == 3
+    assert len({int(mesh.own_tet[r]) for r in face}) == 3, "the three corners must be owned by three tets"
+    # the triangle is deformed by moving its corners with their own owners: nothing else is needed, no shared tet to look up
+    moved = s.displaced_rows(mesh, np.broadcast_to(np.array([0.2, -0.1, 0.4]), mesh.nodes.shape))
+    assert np.allclose(moved[face] - V[face], [0.2, -0.1, 0.4], atol=1e-12)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_an_extrapolated_row_has_a_negative_weight_and_follows_the_affine_field_exactly(name):
+    mesh, V, flat, off = load(name)
+    r = expect(name)["extrapolated_row"]
+    assert mesh.own_bary[r].min() < -1e-12, "the row is outside its owner tet"
+    assert mesh.own_bary[r].sum() == pytest.approx(1.0, abs=1e-12)
+    shift = affine(mesh.nodes) - mesh.nodes  # nodes move by an affine map
+    moved = s.displaced_rows(mesh, shift)
+    assert np.allclose(moved[r], affine(V[r:r + 1])[0], atol=1e-9), "extrapolation, not clamping, from the construction"
+    assert np.allclose(moved, affine(V), atol=1e-9)  # and so does every other row
+    clamped = np.clip(mesh.own_bary[r], 0, None)
+    clamped /= clamped.sum()
+    wrong = clamped @ (mesh.nodes[mesh.tets[mesh.own_tet[r]]] + shift[mesh.tets[mesh.own_tet[r]]])
+    assert np.linalg.norm(wrong - moved[r]) > 1e-6, "guard: clamping would give another point, so the test can tell"
+

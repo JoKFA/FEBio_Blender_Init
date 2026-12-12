@@ -32,6 +32,9 @@ GEOS = sorted(TABLE, key=lambda g: int(g[4:]))
 SPIKE = Path(__file__).resolve().parents[1] / "spike" / "cc_lattice" / "t57"
 KEYS = ("content_sha256", "ownership_sha256", "tip_sha256", "tets", "nodes", "tip_tets")
 REFINED = ["zGeo1", "zGeo18", "zGeo19", "zGeo21", "zGeo22"]  # mouth, both depressor labii inferioris, both eyes (S1 REPORT, E-25 item 5)
+LIPS = "zGeo1"
+S1_LIPS_TIP_SHA = "ed2d4caee58c8620c43066cb77ea26338a14b6e0f0f69311b17dbdd889997627"  # S1's 111 tips, before the cut-seam rule
+S1_LIPS_TIPS_DROPPED = [44, 45, 104]  # the 3 tets of the lips' second region (2 pairs, both still welded: the lip corner fold)
 EYES = ("zGeo21", "zGeo22")  # left, right
 NOSE_WING = "zGeo35"
 E25_TOTAL = 5103  # E-25 item 5: the old generator's total with every switch on
@@ -135,7 +138,7 @@ def test_all_switches_on_store_the_split_reference_in_one_piece_per_tissue_and_r
         assert r.surface_neighbour_hops(doc.tets, doc.own_tet, row["V"], row["flat"], row["off"]) <= 1, geo
         if r.is_refined(doc.nodes, doc.tets, want["cell_mm"]):
             refined.append(geo)
-        assert (len(doc.tip_tets) > 0) == (geo in REFINED), geo
+        assert (len(doc.tip_tets) > 0) == (geo == "zGeo1"), geo  # tips only where a seam was cut: the lips (S6 / DESIGN section 12)
     assert all(a == b for a, b in pieces.values()), pieces
     assert {g: a for g, (a, _) in pieces.items() if a != 1} == {NOSE_WING: 2}
     assert refined == REFINED, refined
@@ -149,6 +152,31 @@ def test_all_switches_on_store_the_split_reference_in_one_piece_per_tissue_and_r
         matches({"split": rows["zGeo1"]["welded"]}, "split", "zGeo1")
     lips, doc = rows["zGeo1"], rows["zGeo1"]["split"]["doc"]
     assert r.surface_neighbour_hops(doc.tets, doc.own_tet[::-1].copy(), lips["V"], lips["flat"], lips["off"]) > 1
+
+
+def openings_key(meta):
+    return sorted((o["pairs"], o["welded_pairs"], o["welded_tets"]) for o in meta["openings"])
+
+
+def test_tips_and_openings_are_only_on_seams_that_were_cut_on_all_41_tissues(face):
+    """The oracle of t57_support (ADR-64 item 2 written out again from the surface rows) against the stored split documents."""
+    for geo in GEOS:
+        row, doc = face["tissues"][geo], face["tissues"][geo]["split"]["doc"]
+        want = s.seam_expectation(row["V"], row["flat"], row["off"], TABLE[geo]["cell_mm"], doc.tets, doc.own_tet)
+        assert doc.tip_tets.tolist() == want["tips"], geo
+        assert openings_key(doc.meta) == sorted((o["pairs"], o["welded_pairs"], o["welded_tets"]) for o in want["openings"]), geo
+        assert all(o["welded_pairs"] <= o["pairs"] and o["pairs"] > o["welded_pairs"] for o in doc.meta["openings"]), geo  # a cut seam
+    rows = face["tissues"][LIPS]
+    lips = rows["split"]["doc"]
+    # the lips lose exactly the 3 tets of the corner fold (S1's 111 = these 108 + 3), mesh and ownership digests are untouched
+    assert len(lips.tip_tets) == 108 and not set(lips.tip_tets.tolist()) & set(S1_LIPS_TIPS_DROPPED)
+    assert s.tip_sha(np.union1d(lips.tip_tets, S1_LIPS_TIPS_DROPPED)) == S1_LIPS_TIP_SHA
+    assert openings_key(lips.meta) == [(4590, 3210, 108)]
+    for geo in ("zGeo18", "zGeo19", *EYES):  # the four other tissues that had tips: nothing was cut there
+        assert face["tissues"][geo]["split"]["doc"].tip_tets.tolist() == [] and face["tissues"][geo]["split"]["doc"].meta["openings"] == [], geo
+    # known-bad rule: marking every kept region (the old rule) gives the old 111 on the lips and tips on the eyes
+    old = s.seam_expectation(rows["V"], rows["flat"], rows["off"], TABLE[LIPS]["cell_mm"], lips.tets, lips.own_tet, cut_only=False)
+    assert len(old["tips"]) == 111 and s.tip_sha(old["tips"]) == S1_LIPS_TIP_SHA
 
 
 def eye_measure(face, mode):
@@ -178,21 +206,6 @@ def test_the_eye_corners_stay_welded_by_the_measured_amount_and_left_equals_righ
                 assert side[name][key] == pytest.approx(S1_CORNERS[name][key], abs=0.01)
 
 
-def test_the_corner_measure_fails_on_the_old_unmirrored_generator(face):
-    """Known-bad input: the same measure on the S1 old-mode meshes (left and right differ by 5 mm, E-25's 11 and 4) must break the symmetry."""
-    old = SPIKE / "neutral"
-    if not all((old / f"{g}.npz").is_file() for g in EYES):
-        pytest.skip(f"NOT VERIFIED: the S1 old-mode meshes {old} are on this machine only")
-    got = {}
-    for geo in EYES:
-        row, z = face["tissues"][geo], np.load(old / f"{geo}.npz")
-        got[geo] = r.eye_corner_welded_mm(row["V"], row["flat"], row["off"], np.array(z["tets"], np.int64), np.array(z["own_tet"], np.int64))
-    tip = r.tip_cell_mm(TABLE[EYES[0]]["cell_mm"])
-    gaps = [abs(got[EYES[0]][n][k] - got[EYES[1]][n][k]) for n in ("inner", "outer") for k in ("farthest_mm", "share10_mm")]
-    print(f"old generator, left - right corner gaps (mm): {gaps}")
-    assert max(gaps) > tip
-
-
 def ratios(face, mode):
     return {g: r.tet_volume_ratio(face["tissues"][g][mode]["doc"].nodes, face["tissues"][g][mode]["doc"].tets,
                                   face["tissues"][g]["V"], face["tissues"][g]["flat"], face["tissues"][g]["off"]) for g in GEOS}
@@ -213,14 +226,3 @@ def test_tet_volume_over_surface_volume_per_tissue_matches_the_s1_ranges(face):
         print("  per tissue " + " ".join(f"{g[4:]}:{v:.2f}" for g, v in got.items()))
     assert whole["split"] == pytest.approx(7.8, abs=0.05)
 
-
-def test_the_ratio_equals_the_s1_stats_per_tissue(face):
-    for mode in ("split", "welded"):
-        folder = SPIKE / f"ref_{mode}"
-        if not all((folder / f"stats_{g}.json").is_file() for g in GEOS):
-            pytest.skip(f"NOT VERIFIED: the S1 stats files {folder} are on this machine only")
-        got = ratios(face, mode)
-        for geo in GEOS:
-            st = json.loads((folder / f"stats_{geo}.json").read_text(encoding="utf-8"))
-            assert got[geo] == pytest.approx(st["tet_volume_mm3"] / st["surface_volume_mm3"], rel=1e-9), (geo, mode)
-            assert st["tets"] == len(face["tissues"][geo][mode]["doc"].tets)

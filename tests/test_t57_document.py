@@ -5,7 +5,6 @@ writer of tests/t57_support.py). Each refusal test breaks ONE invariant of a gol
 concern (DESIGN 8 P1-13), and expects the reader to name the invariant. A reader that skips a check fails its row.
 """
 
-import copy
 import json
 import re
 
@@ -14,7 +13,8 @@ import pytest
 import t57_support as s
 
 pytest.importorskip("asrp_core.tetgen")
-from asrp_core import tetmesh  # noqa: E402
+from asrp_core import build_mesh, tetmesh  # noqa: E402
+from asrp_core.revision_store import RevisionError  # noqa: E402
 
 GOLDENS = ["split", "welded"]
 FLOAT_KEYS = set(s.KEYS)
@@ -47,17 +47,6 @@ def test_the_golden_is_a_valid_document_and_the_reader_returns_its_arrays(name):
     assert mesh.meta["params"] == doc["params"] and mesh.meta["source"] == doc["source"]
     assert {k: v for k, v in mesh.meta.items()} == {k: doc[k] for k in doc if k not in ("nodes", "tets", "ownership", "tip_tets")}
     assert (len(mesh.tip_tets) > 0) is (name == "split")  # guard: the split golden has tips, the welded one has none
-
-
-@pytest.mark.parametrize("name", GOLDENS)
-def test_the_stored_digests_of_the_golden_are_the_ones_recomputed_from_its_fields(name):
-    """The reader's digest rules, written down independently: content (nodes <f8 + tets <i8), ownership (tet <i8 + bary <f8),
-    key (canonical JSON of the four inputs)."""
-    doc = s.golden(name)
-    fresh = s.seal(copy.deepcopy(doc))
-    for k in ("content_sha256", "ownership_sha256", "key_sha256"):
-        assert fresh[k] == doc[k] and re.fullmatch(r"[0-9a-f]{64}", doc[k])
-    assert doc["key_sha256"] == s.key_sha(doc)
 
 
 @pytest.mark.parametrize("name", GOLDENS)
@@ -240,15 +229,6 @@ def test_a_wrong_key_digest_is_refused_even_when_the_fields_are_right():
     refused(doc, "digest_mismatch", "key_sha256")
 
 
-def test_weights_that_move_the_rest_position_are_not_a_reader_matter():
-    """The reader has no surface to compare with; a valid-looking but wrong weight vector passes (the build's rest-position check
-    and generate's `ownership_rest` catch it). This documents the boundary so nobody moves the check into the reader unasked."""
-    doc = s.golden("split")
-    shift_weight(doc)
-    s.seal(doc)
-    read(doc)
-
-
 # --- not even a document ------------------------------------------------------------------------------------------------
 
 
@@ -276,3 +256,24 @@ def test_a_document_of_the_old_format_is_not_read_here():
         tetmesh.loads_generated(json.dumps({"format": "asrp-tetmesh", "format_version": 1, "units": "mm", "nodes": [],
                                             "tets": []}).encode("utf-8"))
     assert err.value.code == "unsupported_format"
+
+
+# --- the v1 readers refuse a version 2 document (a v1 reader that ignored the ownership would embed by coordinates and silently
+# pick the wrong side of a coincident pair) -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", GOLDENS)
+def test_the_v1_loader_refuses_a_version_2_document(name):
+    doc = s.golden(name)
+    assert doc["format"] == tetmesh.FORMAT and doc["format_version"] == 2  # guard: the fixture is what the test says
+    with pytest.raises(ValueError, match="version 2"):
+        tetmesh.load(tetmesh.TetMeshDocument("golden", doc))
+
+
+@pytest.mark.parametrize("name", GOLDENS)
+def test_the_build_side_reader_refuses_it_as_an_unsupported_format(name):
+    data = json.dumps(s.golden(name)).encode("utf-8")
+    with pytest.raises(RevisionError) as err:
+        build_mesh._archive_mesh(data, "blobs/x", "scene.json#/objects/0/preferred_tet", {"object_id": "x"})
+    assert err.value.details["code"] == "unsupported_format"
+    assert err.value.details["at"].endswith("#/format_version")

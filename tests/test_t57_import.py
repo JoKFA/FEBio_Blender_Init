@@ -13,7 +13,7 @@ import pytest
 import t45_bundle as t
 import t57_store as s
 
-from asrp_core import tetmesh
+from asrp_core import tetgen, tetmesh
 
 CELL = s.TET_SIZE * s.SCALE
 
@@ -271,7 +271,7 @@ def test_a_blob_with_the_wrong_bytes_is_never_overwritten(world, tmp_path):
     assert blob.read_bytes() == b"not the mesh" and s.tree_digest(store) == before
 
 
-@pytest.mark.parametrize("damage", [b"{broken", b'{"format":"other/1","key":{},"blob":"00"}'])
+@pytest.mark.parametrize("damage", [b"{broken", b'{"format":"other/1","key":{},"blob":"00"}', b'{"x":1e400}'])  # the last parses (to inf) but is no canonical text
 def test_a_damaged_index_entry_is_rebuilt_by_regenerating(world, tmp_path, damage):
     store = copy_world(world, tmp_path)
     key, entry = mouth_key(world)
@@ -348,25 +348,62 @@ def test_a_failing_cache_write_keeps_the_published_identity_and_says_so(world, t
 # --- the judges of this file can fail -----------------------------------------------------------------------------------
 
 
-def test_the_progress_judge_can_fail():
-    receipt = {"tet_meshes": [{"source": "object/a", "tets": 10, "from_cache": False},
-                              {"source": "object/b", "tets": 5, "from_cache": True}]}
-    good = "".join(f"progress   tet mesh {line}\n" for line in (
-        "1/2 object/a: fine layer 0", "1/2 object/a: winding numbers", "1/2 object/a: elements", "1/2 object/a: done, 10 tets",
-        "2/2 object/b: done, 5 tets (cache)"))
-    s.assert_progress(good, receipt)
-    for bad in (good.replace("10 tets", "11 tets"), good.replace(" (cache)", ""), good + "a stray line\n",
-                good.replace("winding numbers", "walking"), good.replace("progress   tet mesh 2/2", "progress   tet mesh 1/2")):
-        with pytest.raises(AssertionError):
-            s.assert_progress(bad, receipt)
+# --- S6: the publish re-checks what the import read when it began (P1-19) ------------------------------------------------------
 
 
-def test_the_tree_digest_sees_every_kind_of_change(tmp_path):
-    (tmp_path / "a").mkdir()
-    (tmp_path / "a" / "f").write_bytes(b"1")
-    seen = {s.tree_digest(tmp_path)}
-    for change in (lambda: (tmp_path / "a" / "f").write_bytes(b"2"), lambda: (tmp_path / "empty").mkdir(),
-                   lambda: (tmp_path / "a" / "f").rename(tmp_path / "a" / "g"), lambda: (tmp_path / "x.lock").write_bytes(b"")):
-        change()
-        seen.add(s.tree_digest(tmp_path))
-    assert len(seen) == 5
+def replace_store_after_first_generation(monkeypatch, store, other, away):
+    """The store at `store` is moved to `away` and a copy of `other` put in its place once the first mesh is generated."""
+    real, done = tetgen.generate, []
+
+    def spy(*a, **kw):
+        out = real(*a, **kw)
+        if not done:
+            done.append(1)
+            store.rename(away)
+            shutil.copytree(other, store)
+        return out
+
+    monkeypatch.setattr(tetgen, "generate", spy)
+    return done
+
+
+def test_a_store_replaced_while_the_import_generates_is_refused_and_neither_store_is_written(world, tmp_path, monkeypatch):
+    mine = copy_world(world, tmp_path)
+    other = tmp_path / "other"
+    other_receipt = t.bundle_import(world["bundle"], other)
+    assert other_receipt["store_id"] != world["receipt"]["store_id"]
+    newer = s.sample_bundle(tmp_path / "b2", tet=11.4)  # another cell size: the cache misses and the generator runs
+    before_mine, before_other = s.tree_digest(mine), s.tree_digest(other)
+    done = replace_store_after_first_generation(monkeypatch, mine, other, tmp_path / "moved")
+    err = c.error(c.cli_in_process("import-bundle", newer.root, "--store", mine))
+    assert done and err["code"] == "store_mismatch", err
+    assert s.tree_digest(tmp_path / "moved") == before_mine, "the store the import began on was not touched"
+    assert s.tree_digest(mine) == before_other, "the store now at the path was not written (no revision, no event, no cache entry)"
+
+
+def test_a_same_key_cache_entry_naming_another_blob_is_kept_and_the_receipt_says_so(world, tmp_path, monkeypatch):
+    mine = copy_world(world, tmp_path)
+    newer = s.sample_bundle(tmp_path / "b2", tet=11.4)
+    cell = 11.4 * s.SCALE
+    foreign = next(iter(s.cache_files(mine).values()))["blob"]  # a blob that is in the store, and is not these meshes
+    real, written, calls = tetgen.generate, {}, []
+
+    def spy(*a, **kw):
+        out = real(*a, **kw)
+        calls.append(1)
+        if len(calls) == 2:  # another process fills the index for both of these meshes once the last one is generated
+            for geo in ("zGeoMouth", "zGeoFold"):
+                key = dict(cell_mm=cell, generator=tetgen.GENERATOR, split_openings=False,
+                           surface_reference_sha256=t.reference_sha256(*newer.shapes[geo]))
+                data = c.canonical(dict(format="asrp-tetmesh-cache/1", key=key, blob=foreign))
+                path = mine / "cache" / "tetmesh" / f"{tetmesh.generated_key_sha256(*key.values())}.json"
+                path.write_bytes(data)
+                written[path] = data
+        return out
+
+    monkeypatch.setattr(tetgen, "generate", spy)
+    receipt = c.imported(c.cli_in_process("import-bundle", newer.root, "--store", mine))
+    assert len(written) == 2 and all(p.read_bytes() == d for p, d in written.items()), "the entries were not replaced"
+    assert any(w.startswith("tet mesh cache not written") for w in receipt["warnings"]), receipt["warnings"]
+    published = {o["preferred_tet"]["blob"]["sha256"] for o in tissues(mine, receipt["revision"]).values()}
+    assert foreign not in published and len(published) == 2, "the revision is published with the meshes this import generated"

@@ -8,10 +8,10 @@
   "split": {
    "content_sha256": "aadda0d4ab09f55d98320b031fe5d7c4a20d835186cec0196ca6723847a9129d",
    "ownership_sha256": "4147c03e38b5080a703de7f781e8b57e367171c30239d72fa42053704ddb1da5",
-   "tip_sha256": "ed2d4caee58c8620c43066cb77ea26338a14b6e0f0f69311b17dbdd889997627",
+   "tip_sha256": "00f74699eb535fbfc0967a572ad7e5b2e26554b0b0bd0ffa3c589127c480ab36",
    "tets": 1006,
    "nodes": 349,
-   "tip_tets": 111,
+   "tip_tets": 108,
    "fine_halvings": 0
   },
   "welded": {
@@ -368,10 +368,10 @@
   "split": {
    "content_sha256": "a678f3237566338349189effcafe3ca64bafd727e3354d65ec2b0f060248eb86",
    "ownership_sha256": "04b4cb7a2ee12373263c2447e1306f52ab622a5592d0b05af9dbf1b942545a87",
-   "tip_sha256": "2ae4e801cbe96b7837c4c7ad026762b01a2b9400167aabb91f9a3815bb2bea00",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
    "tets": 112,
    "nodes": 64,
-   "tip_tets": 2,
+   "tip_tets": 0,
    "fine_halvings": 0
   },
   "welded": {
@@ -392,10 +392,10 @@
   "split": {
    "content_sha256": "63d07e55dd08990852934866dda964fb03619e6ba05f5bf4ea5a428f0f1720ca",
    "ownership_sha256": "c3731a76e7d560956b5dc37f9e72dd4efe0dc29161b83ad0061aee7204208fd1",
-   "tip_sha256": "ae4bf7d91f61ea4b99ba0ce1e1ae9837bff20d375d4e5a5985fcaa09141b84c9",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
    "tets": 114,
    "nodes": 66,
-   "tip_tets": 2,
+   "tip_tets": 0,
    "fine_halvings": 0
   },
   "welded": {
@@ -440,10 +440,10 @@
   "split": {
    "content_sha256": "cf49a16d45903a699b78d50f1cbd2004d47cf5759cb27bcf0cac2f87e6b91d65",
    "ownership_sha256": "b148179340fb84b3e5aafdda926633bfa86f0d46b773aafee36c87c601bc35de",
-   "tip_sha256": "f1dfdca45efbf9856f87bff0c92316c86e893a38ba75355bb7090fbb148253d7",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
    "tets": 293,
    "nodes": 125,
-   "tip_tets": 13,
+   "tip_tets": 0,
    "fine_halvings": 0
   },
   "welded": {
@@ -464,10 +464,10 @@
   "split": {
    "content_sha256": "082ffb1ddd72866b7ac5e059a53afac8157e55a05b11cb6319a8ffa0f1a664e1",
    "ownership_sha256": "6770392aaa70b209633d729e3f0af87cf380f1135d0c42a8043612c5011fb995",
-   "tip_sha256": "19202a9e4e6bf1e19e0694de533d26bff7e1783bd2a77c8b20d8a2e82d6e37d8",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
    "tets": 293,
    "nodes": 125,
-   "tip_tets": 13,
+   "tip_tets": 0,
    "fine_halvings": 0
   },
   "welded": {

@@ -19,16 +19,16 @@
 - v1 读取器（`tetmesh.load`、建造的 `build_mesh._archive_mesh`）拒绝 v2 文档：`unsupported_format`，位置 `#/format_version`。v2 读取器（`tetmesh.loads_generated`）同样拒绝 v1 和其他版本。
 - 顶层键恰好下面这些，缺一个或多一个都拒绝：
   - `format`、`format_version`、`kind`：`"asrp-tetmesh"`、`2`、`"generated"`。
-  - `units`、`up_axis`、`mm_per_scene_unit`：节点坐标一律是毫米、Z 向上；`mm_per_scene_unit` 只记场景源单位到毫米的换算系数（生成器写 `1.0`），读者不再拿它乘节点。
+  - `units`、`up_axis`、`mm_per_scene_unit`：节点坐标一律是毫米、Z 向上；生成文档里 `mm_per_scene_unit` 记生成器输入的单位：场景表面行已是毫米，所以恒为 `1.0`；场景源单位到毫米的换算系数在 `scene.json` 的坐标里。读者不拿它乘节点。
   - `generator`：`"asrp-tetgen/1"`，生成规则和常数的版本。
   - `params`：`cell_mm`（即对象的 `tet_size_mm`）、`split_openings`、`midline_x_mm`（`0.0`）、`origin_mm`（`[0.0, y 最小值, z 最小值]`）、`fine_dx_mm`、`fine_halvings`（`0`–`2`）、`tip_mm`、`tip_divisor`。
   - `source`：`surface_reference_sha256`（输入表面按原行序、原多边形算的 `reference_sha256`，三角化和翻面都在生成器内部）、`vertex_count`、`face_count`。
   - `key_sha256`、`content_sha256`、`ownership_sha256`：见下表。
-  - `openings`：开口打开时每个找到的开口一项 `{pairs, welded_pairs, split_length_mm, welded_tets}`：缝两侧配上的表面点对数、其中两侧单元仍共用节点（还焊着）的对数、已分开点对的中点之间的最大距离（mm，少于两对时为 `0.0`）、还焊着的点对所属的不同单元数。
+  - `openings`：开口打开时每个切开过的缝区（至少一对点已分开）一项 `{pairs, welded_pairs, split_length_mm, welded_tets}`：缝两侧配上的表面点对数、其中两侧单元仍共用节点（还焊着）的对数、已分开点对的中点之间的最大距离（mm，少于两对时为 `0.0`）、还焊着的点对所属的不同单元数。
   - `checks`：生成时的检查值 `pieces`、`surface_pieces`、`material_mm3`、`surface_mm3`、`split_neighbours`、`extrapolated_rows`（有负重心坐标的行数）、`fallback_rows`（要靠后备搜索定归属的行数）、`min_bary`、`min_volume_mm3`、`min_dihedral_deg`。生成器在材料体积偏离表面体积超过 1 %、有被分开的表面邻点、最小体积不大于 `0.001 mm³` 或最小二面角不大于 `5°` 时不出文档。
   - `nodes`、`tets`：同 v1，四面体正向。
   - `ownership`：`{tet, bary}`，表面每一行一项，按原行序，没有面用到的行也有。
-  - `tip_tets`：开口尖端的单元。
+  - `tip_tets`：开口尖端的单元，即切开过的缝区里还焊着的点对所属的单元；一处没切开的缝区不标。
 - 各摘要管什么：
 
 | 摘要 | 覆盖 |

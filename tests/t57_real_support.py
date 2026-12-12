@@ -73,16 +73,11 @@ def surface_neighbour_hops(tets, own_tet, V, flat, offsets) -> int:
     return int(max(dist[row[int(a)], int(b)] for a, b in pairs))
 
 
-def eye_corner_welded_mm(V, flat, offsets, tets, own_tet) -> dict:
-    """{"inner": {"farthest_mm", "share10_mm"}, "outer": {...}} for one eye tissue, as S1's eyes_check4.py measures it.
-
-    Surface pairs across the lid fissure (closer than 12 mm, facing each other, far apart along the surface) form a few regions;
-    the two big ones are the inner and the outer half of the fissure. A pair is welded when the owner tets of its two rows share a
-    node. From the corner end of each region: (farthest_mm) the distance to the farthest welded pair, and (share10_mm) the
-    run of 1 mm bins from the corner whose welded share is at least 10 %.
-    """
+def eye_fissure_pairs(V, flat, offsets):
+    """Pairs of rows across the lid fissure: closer than 12 mm, facing each other, and farther apart along the surface than
+    max(1.5 d, 0.5 d + 3) mm (unique surface edges, real mm: the rule of ADR-64 item 2)."""
     from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components, dijkstra
+    from scipy.sparse.csgraph import dijkstra
     from scipy.spatial import cKDTree
 
     from asrp_core.asset import coords
@@ -102,10 +97,11 @@ def eye_corner_welded_mm(V, flat, offsets, tets, own_tet) -> dict:
     facing = (np.einsum("ij,ij->i", vnv[gp[:, 0]], dd) > 0.3 * eu) & (np.einsum("ij,ij->i", vnv[gp[:, 1]], -dd) > 0.3 * eu)
     gp, eu = gp[facing], eu[facing]
     Es = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    Es = np.unique(np.sort(Es, axis=1), axis=0)
     wl = np.linalg.norm(V[Es[:, 0]] - V[Es[:, 1]], axis=1)
     graph = coo_matrix((np.concatenate([wl, wl]), (np.concatenate([Es[:, 0], Es[:, 1]]), np.concatenate([Es[:, 1], Es[:, 0]]))),
                        shape=(len(V), len(V))).tocsr()
-    need = np.maximum(3 * eu, eu + 6.0)
+    need = np.maximum(1.5 * eu, 0.5 * eu + 3.0)
     geod = np.full(len(gp), np.inf)
     srcs = np.unique(gp[:, 0])
     for s0 in range(0, len(srcs), 400):
@@ -115,7 +111,21 @@ def eye_corner_welded_mm(V, flat, offsets, tets, own_tet) -> dict:
         row[chunk] = np.arange(len(chunk))
         sel = np.flatnonzero(row[gp[:, 0]] >= 0)
         geod[sel] = D[row[gp[sel, 0]], gp[sel, 1]]
-    gp = gp[geod > need]
+    return gp[geod > need], Es
+
+
+def eye_corner_welded_mm(V, flat, offsets, tets, own_tet) -> dict:
+    """{"inner": {"farthest_mm", "share10_mm"}, "outer": {...}} for one eye tissue, as S1's eyes_check4.py measures it.
+
+    Surface pairs across the lid fissure (`eye_fissure_pairs`) form a few regions;
+    the two big ones are the inner and the outer half of the fissure. A pair is welded when the owner tets of its two rows share a
+    node. From the corner end of each region: (farthest_mm) the distance to the farthest welded pair, and (share10_mm) the
+    run of 1 mm bins from the corner whose welded share is at least 10 %.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    gp, Es = eye_fissure_pairs(V, flat, offsets)
     vs = np.unique(gp)
     ix = np.full(len(V), -1, np.int64)
     ix[vs] = np.arange(len(vs))

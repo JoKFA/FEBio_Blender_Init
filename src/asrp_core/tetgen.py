@@ -3,13 +3,16 @@
 A regular lattice of cubes (edge `cell_mm`, 6 tets each, the cut mirrored across the midline x = 0) whose material is
 decided on a fine layer by the rounded generalised winding number of the tissue's surface. With `split_openings` the
 lattice nodes are copied per connected piece of material in each cube, the seams of real openings (a surface of genus
->= 1, or a slit deeper than half a cell) are refined to the tip size, and the elements of the stretch still welded at
-each opening's end are marked as tips. Without it (welded) every lattice node has one copy and nothing is refined.
-Every surface row is owned by one tet of its own side, with barycentric weights in that tet's stored node order.
+>= 1, or a slit deeper than half a cell) are refined to the tip size, and on every seam that was cut (at least one pair
+split) the elements of the stretch still welded at its end are marked as tips. Without it (welded) every lattice node
+has one copy, nothing is searched or refined. Every surface row is owned by one tet of its own side, with barycentric
+weights in that tet's stored node order; in split mode the owner holds material of the row's own sheet, and a row
+with material near it but none of its own sheet is refused.
 
 The rules, constants and processing order are those of the T-57 S1 reference generator
-(`spike/cc_lattice/t57/gen57.py --ref [--mode welded]`): the nodes, tets, ownership and tip set are bit-identical to
-it, and node and tet order follow its processing order. Changing any rule or constant changes `GENERATOR`.
+(`spike/cc_lattice/t57/gen57.py --ref [--mode welded]`): the nodes, tets and ownership are bit-identical to it, and
+node and tet order follow its processing order; its tip set also marked seams cut nowhere. Changing any rule or
+constant changes `GENERATOR`.
 
 Pure numpy, scipy and libigl: no Blender, no files, no random numbers, no clock. Units are mm.
 """
@@ -402,7 +405,8 @@ def _surface_pairs(F, nv):
 
 def _split_pairs(tets, own_tet, tet_cube, F, nv) -> int:
     """Surface neighbours (two rings) a, b are split when their owner tets ta != tb are not joined by a chain of tets
-    sharing a node, using only tets whose base cube is within one cube (Chebyshev) of the base cube of ta or tb."""
+    sharing a node, using only tets whose base cube lies in the box spanned by the base cubes of ta and tb, grown by one
+    cube on every side (a long surface edge may cross several cubes between its two owners)."""
     pa, pb = _surface_pairs(F, nv)
     ta, tb = own_tet[pa], own_tet[pb]
     diff = ta != tb
@@ -410,9 +414,6 @@ def _split_pairs(tets, own_tet, tet_cube, F, nv) -> int:
     if not len(pa):
         return 0
     tc = np.asarray(tet_cube, np.int64)
-    by_cube = defaultdict(list)
-    for t, c in enumerate(map(tuple, tc.tolist())):
-        by_cube[c].append(t)
     nn = int(tets.max()) + 1
     out = 0
     keys = np.stack([tc[ta], tc[tb]], 1).reshape(len(ta), 6)
@@ -420,12 +421,9 @@ def _split_pairs(tets, own_tet, tet_cube, F, nv) -> int:
     keys, ta, tb = keys[order], ta[order], tb[order]
     starts = np.flatnonzero(np.r_[True, (keys[1:] != keys[:-1]).any(1)])
     ends = np.r_[starts[1:], len(keys)]
-    offs = list(itertools.product((-1, 0, 1), repeat=3))
     for s, e in zip(starts.tolist(), ends.tolist()):
-        ca, cb = tuple(keys[s, :3].tolist()), tuple(keys[s, 3:].tolist())
-        cubes = ({(ca[0] + o[0], ca[1] + o[1], ca[2] + o[2]) for o in offs}
-                 | {(cb[0] + o[0], cb[1] + o[1], cb[2] + o[2]) for o in offs})
-        ts = np.array(sorted(t for c in cubes for t in by_cube.get(c, ())), np.int64)
+        ca, cb = keys[s, :3], keys[s, 3:]
+        ts = np.flatnonzero(((tc >= np.minimum(ca, cb) - 1) & (tc <= np.maximum(ca, cb) + 1)).all(axis=1))
         loc = {t: i for i, t in enumerate(ts.tolist())}
         M = csr_matrix((np.ones(4 * len(ts)), (np.repeat(np.arange(len(ts)), 4), tets[ts].ravel())), shape=(len(ts), nn))
         _, lab = connected_components((M @ M.T).tocsr(), directed=False)
@@ -732,10 +730,11 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
     TE1, TE2 = TV[:, 1] - TV[:, 0], TV[:, 2] - TV[:, 0]  # as _seg_hits computes them
     # orientation per component from the volume about its own centroid; triangles keep their row order with a sign
     sv = np.zeros(len(F))
+    centroid = []
     for c in range(ncomp):
         sel = tlab == c
-        c0 = V[used & (vlab == c)].mean(0)
-        T_ = TV[sel] - c0
+        centroid.append(V[used & (vlab == c)].mean(0))
+        T_ = TV[sel] - centroid[c]
         sv[sel] = np.einsum("ij,ij->i", T_[:, 0], np.cross(T_[:, 1], T_[:, 2])) / 6
     osg = np.ones(len(F))
     for c in range(ncomp):
@@ -743,17 +742,20 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
             osg[tlab == c] = -1.0
     F_or = np.where((osg < 0)[:, None], F[:, ::-1], F)
     TVo = V[F_or]
-    surf_vol = float((np.einsum("ij,ij->i", TVo[:, 0], np.cross(TVo[:, 1], TVo[:, 2])) / 6).sum())
+    ue, ecount = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0,
+                           return_counts=True)
+    be = ue[ecount == 1]  # boundary edges: the rims of holes
+    vol = np.einsum("ij,ij->i", TVo[:, 0], np.cross(TVo[:, 1], TVo[:, 2])) / 6
+    for c in np.unique(vlab[be[:, 0]]).tolist():  # a holed component's volume about its own centroid, not the origin
+        T_ = TVo[tlab == c] - centroid[c]
+        vol[tlab == c] = np.einsum("ij,ij->i", T_[:, 0], np.cross(T_[:, 1], T_[:, 2])) / 6
+    surf_vol = float(vol.sum())
 
     def oriented_normals():
         return np.cross(TV[:, 1] - TV[:, 0], TV[:, 2] - TV[:, 0]) * osg[:, None]
 
     dx, origin, lo, shape = _grid(V, cell, FINE_DIV)
     N = int(np.prod(shape))
-    vt0 = defaultdict(list)
-    for ti, tri in enumerate(F.tolist()):
-        for x in tri:
-            vt0[x].append(ti)
     ext = {}
     if progress:
         progress("winding numbers")
@@ -787,14 +789,27 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
     def by_distance(cand, dist):
         return np.lexsort((urank[cand], dist))
 
+    # each row's own sheet, ascending (CSR over rows): the copies its triangles bound; a `bare` row lies on a surface
+    # piece none of whose triangles bounds a copy (a sheet with no material of its own)
+    tcp = np.array([(t_, c_) for t_, cs in tri_copies.items() for c_ in cs], np.int64).reshape(-1, 2)
+    nc_ = int(max(unit_copy.max(initial=0), tcp[:, 1].max(initial=0))) + 1
+    rc_ = np.unique(F[tcp[:, 0]].ravel() * nc_ + np.repeat(tcp[:, 1], 3))
+    own_copy, own_start = rc_ % nc_, np.searchsorted(rc_ // nc_, np.arange(nv + 1))
+    bounds_copy = np.zeros(ncomp, bool)
+    bounds_copy[tlab[tcp[:, 0]]] = True
+    bare = used & ~bounds_copy[vlab]
+
     def pref(i, units):
         """0 for units of a copy bounded by a triangle at row i (its own sheet), else 1."""
-        if len(units) == 0:
-            return np.zeros(len(units), int)
-        own = set()
-        for t_ in vt0[i]:
-            own |= tri_copies.get(t_, set())
-        return np.where(np.isin(unit_copy[units], np.array(sorted(own), np.int64)), 0, 1)
+        return np.where(np.isin(unit_copy[units], own_copy[own_start[i]:own_start[i + 1]]), 0, 1)
+
+    def own_sheet(i, units):
+        """Split mode: which units are of row i's own sheet (`pref` 0). A row whose triangles bound no copy has no sheet
+        to keep (all of them), unless it is bare (none)."""
+        own = own_copy[own_start[i]:own_start[i + 1]]
+        if len(own) == 0:
+            return np.full(len(units), not bare[i])
+        return np.isin(unit_copy[units], own)
 
     k = FINE_DIV
     Kq = k * SUB
@@ -969,75 +984,16 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
         return np.stack([key // nP, key % nP], 1)
 
     tip_len2 = 3 * ((FINE_DIV // tip) * SUB) ** 2 if tip else None
-    # gap pairs from the surface alone: rows within GAP_R_MM facing each other, far apart along the surface
+    # vertex normals; the seam pairs come from the surface alone (split mode)
     fnv = oriented_normals()
     vnv = np.zeros_like(V)
     for j in range(3):
         np.add.at(vnv, F[:, j], fnv)
     vnv /= np.linalg.norm(vnv, axis=1, keepdims=True) + 1e-30
-    gp = np.array(sorted(cKDTree(V).query_pairs(GAP_R_MM)), np.int64).reshape(-1, 2)
-    Eall = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
-    ue, ecount = np.unique(Eall, axis=0, return_counts=True)
-    be = ue[ecount == 1]
-    on_boundary = np.zeros(nv, bool)
-    on_boundary[be.ravel()] = True
-    if len(gp):
-        dd = V[gp[:, 1]] - V[gp[:, 0]]
-        eu = np.linalg.norm(dd, axis=1)
-        facing = ((np.einsum("ij,ij->i", vnv[gp[:, 0]], dd) > FACING * eu)
-                  & (np.einsum("ij,ij->i", vnv[gp[:, 1]], -dd) > FACING * eu))
-        gp, eu = gp[facing], eu[facing]
-    geod = np.zeros(0)
-    deep_mm = cell / 2
-    if len(gp):
-        SG = _surface_graph(V, F)
-        need = np.maximum(1.5 * eu, 0.5 * eu + 3.0)
-        limit = max(float(need.max()), cell / 2) + 0.5
-        geod = np.full(len(gp), np.inf)
-        srcs = np.unique(gp[:, 0])
-        for s0 in range(0, len(srcs), 400):
-            ch = srcs[s0:s0 + 400]
-            D = dijkstra(SG, indices=ch, limit=limit)
-            row = np.full(len(V), -1, np.int64)
-            row[ch] = np.arange(len(ch))
-            sel = np.flatnonzero(row[gp[:, 0]] >= 0)
-            geod[sel] = D[row[gp[sel, 0]], gp[sel, 1]]
-        far = geod > need
-        gp, geod = gp[far], geod[far]
-        nb = ~(on_boundary[gp[:, 0]] | on_boundary[gp[:, 1]])  # hole edges are not openings
-        gp, geod = gp[nb], geod[nb]
-    genus = {}
-    nloops = np.zeros(ncomp, int)
-    if len(be):
-        bv = np.unique(be)
-        bix = np.full(len(V), -1, np.int64)
-        bix[bv] = np.arange(len(bv))
-        _, bl = connected_components(coo_matrix((np.ones(len(be)), (bix[be[:, 0]], bix[be[:, 1]])),
-                                                shape=(len(bv), len(bv))), directed=False)
-        for loop in np.unique(bl):
-            nloops[vlab[bv[bl == loop][0]]] += 1
-        # independent boundary cycles = cycle rank E - V + C of the boundary graph
-        np.add.at(nloops, vlab[be[:, 0]], 1)
-        np.add.at(nloops, vlab[bv], -1)
-    for c in range(ncomp):
-        chi = int(((vlab == c) & used).sum()) - int((vlab[ue[:, 0]] == c).sum()) + int((tlab == c).sum())
-        genus[c] = (2 - chi - nloops[c]) // 2
-    gp_region = np.zeros(0, np.int64)
-    if len(gp):
-        vs = np.unique(gp)
-        ix_ = np.full(len(V), -1, np.int64)
-        ix_[vs] = np.arange(len(vs))
-        e2 = ue[(ix_[ue[:, 0]] >= 0) & (ix_[ue[:, 1]] >= 0)]
-        ei = np.concatenate([ix_[gp[:, 0]], ix_[e2[:, 0]]])
-        ej = np.concatenate([ix_[gp[:, 1]], ix_[e2[:, 1]]])
-        _, rl = connected_components(coo_matrix((np.ones(len(ei)), (ei, ej)), shape=(len(vs), len(vs))), directed=False)
-        reg = rl[ix_[gp[:, 0]]]
-        deep = np.zeros(rl.max() + 1, bool)
-        np.maximum.at(deep, reg, geod >= deep_mm)
-        holed = np.array([genus[int(vlab[a_])] >= 1 for a_ in gp[:, 0]], bool)
-        keep_gp = holed | deep[reg]
-        gp = gp[keep_gp]
-        gp_region = reg[keep_gp]
+    if welded_mode:  # a welded mesh neither cuts nor marks a seam: no seam search
+        gp, gp_region = np.zeros((0, 2), np.int64), np.zeros(0, np.int64)
+    else:
+        gp, gp_region = _seam_pairs(V, F, vnv, ue, be, vlab, tlab, used, ncomp, cell)
     gap_pairs_rows = gp.copy()
     gap_node = {}
 
@@ -1203,9 +1159,10 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
             ch = ch[pv == 0]
         return ch, True
 
-    def own_or_chosen(i, t, boxes):
-        """Split mode: (piece, None) when a unit of side_units(i, boxes) has a piece in tet t (the first such unit),
-        else (None, side_units(i, boxes)[0]); the same answer, with segment tests only on the candidates it needs."""
+    def own_or_chosen(i, t, boxes, hard=False):
+        """Split mode: (piece, None) when a unit of side_units(i, boxes)[0] has a piece in tet t (the first such unit),
+        else (None, side_units(i, boxes)[0]); the same answer, with segment tests only on the candidates it needs.
+        With `hard` only units of the row's own sheet are candidates, in every box (the units may then be none)."""
         gi = np.round((V[i] - origin) / dx).astype(int) - lo
         cand = hits = None
         for R, rings in boxes:
@@ -1228,7 +1185,8 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
             pv = pref(i, cand)
             pin = piece_in_tet(t, cand)
             # side_units keeps the valid units of its own sheets (pref 0) when there are any, else the valid others
-            for grp in (np.flatnonzero(pv == 0), np.flatnonzero(pv == 1)):
+            groups = (np.flatnonzero(own_sheet(i, cand)),) if hard else (np.flatnonzero(pv == 0), np.flatnonzero(pv == 1))
+            for grp in groups:
                 mine = grp[pin[grp] >= 0]
                 for head in (mine[:12], mine):  # the nearest first: the first valid one is usually among them
                     test(head)
@@ -1241,19 +1199,38 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
                     return None, cand[valid]
         if cand is None or len(cand) == 0:
             return None, None
-        ch = cand[np.argsort(hits, kind="stable")]  # every candidate of the last box was tested above
-        pv = pref(i, ch)
-        if (pv == 0).any():
-            ch = ch[pv == 0]
+        ch = cand[np.argsort(hits, kind="stable")]  # every candidate of a group was tested above
+        if hard:
+            ch = ch[own_sheet(i, ch)]
+        else:
+            pv = pref(i, ch)
+            if (pv == 0).any():
+                ch = ch[pv == 0]
         pin = piece_in_tet(t, ch)
         first = np.flatnonzero(pin >= 0)
         return (int(pin[first[0]]), None) if len(first) else (None, ch)
 
-    def deepest(i, units, allowed_comp=None):
+    if not welded_mode:  # (piece, copy) keys of the copies each piece holds (a piece joins a body's copies across a cut)
+        piece_copy = np.unique(np.repeat(np.arange(len(P_nodes), dtype=np.int64), plen) * nc_ + unit_copy[cat_all])
+
+    def on_own_sheet(rows, pieces):
+        """Split mode, per row and piece: does the piece hold material of the row's own sheet (`own_sheet`)? A row is
+        owned only by such a piece."""
+        n_ = own_start[rows + 1] - own_start[rows]
+        at = np.repeat(own_start[rows], n_) + np.arange(n_.sum()) - np.repeat(np.cumsum(n_) - n_, n_)
+        key = np.repeat(pieces, n_) * nc_ + own_copy[at]
+        hit = piece_copy[np.minimum(np.searchsorted(piece_copy, key), len(piece_copy) - 1)] == key
+        held = np.zeros(len(rows), bool)
+        np.logical_or.at(held, np.repeat(np.arange(len(rows)), n_), hit)
+        return np.where(n_ > 0, held, ~bare[rows])
+
+    def deepest(i, units, allowed_comp=None, sided=False):
         best = None
         for x in units.tolist():
             for q in pw_p[pw_start[x]:pw_start[x + 1]].tolist():
                 if allowed_comp is not None and comp[q] not in allowed_comp:
+                    continue
+                if sided and not on_own_sheet(np.array([i]), np.array([q]))[0]:
                     continue
                 corners = geo[tets[P_tet[q]]]
                 depth = float(_barycentric(corners[None], V[i:i + 1])[0].min())
@@ -1264,8 +1241,26 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
                     best = (key, q)
         return best
 
+    def owner(i, t, hard=False):
+        """Row i's owner piece and whether it is a fallback (not the piece of its own element t); None when, with
+        `hard`, material is near the row but none of its own sheet."""
+        if welded_mode:
+            own, chosen = None, side_units(i, ((3, 2), (3, 1), (6, 1)))[0]
+        else:
+            own, chosen = own_or_chosen(i, t, ((3, 2), (3, 1), (6, 1)), hard)
+        if own is not None:
+            return own, False
+        if chosen is None:
+            raise _NoMaterial(f"surface row {i} has no fine material near it")
+        if len(chosen) == 0:
+            return None, False
+        best = deepest(i, chosen[:20])
+        if best is None:
+            raise AssertionError(f"surface row {i}: no piece near it")
+        return best[1], True
+
     vpiece = np.full(len(V), -1, np.int64)
-    fallback = 0
+    fell_back = np.zeros(len(V), bool)
     comp = None
     for i in range(len(V)):
         t = int(vtet[i])
@@ -1277,20 +1272,20 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
                 raise _NoMaterial(f"surface row {i} has no fine material near it")
             vpiece[i] = -2 - t  # owner: its own element (decoded below)
             continue
-        if welded_mode:
-            chosen, _ = side_units(i, ((3, 2), (3, 1), (6, 1)))
-        else:
-            own, chosen = own_or_chosen(i, t, ((3, 2), (3, 1), (6, 1)))
-            if own is not None:
-                vpiece[i] = own
-                continue
-        if chosen is None:
-            raise _NoMaterial(f"surface row {i} has no fine material near it")
-        fallback += 1
-        best = deepest(i, chosen[:20])
-        if best is None:
-            raise AssertionError(f"surface row {i}: no piece near it")
-        vpiece[i] = best[1]
+        vpiece[i], fell_back[i] = owner(i, t)
+    if not welded_mode:  # owned only by its own sheet: a row whose owner holds none of it searches that sheet alone
+        unowned = []  # rows with material near them but none of their own sheet
+        for i in np.flatnonzero(~on_own_sheet(np.arange(len(V)), vpiece)).tolist():
+            q, fell_back[i] = owner(i, int(vtet[i]), hard=True)
+            if q is None:
+                unowned.append(i)
+            else:
+                vpiece[i] = q
+        if unowned:
+            raise GenerationError("side_unowned", f"{len(unowned)} surface rows have material near them but none on "
+                                  f"their own side of the surface (rows {unowned[:8]}{' ...' if len(unowned) > 8 else ''})",
+                                  rows=unowned[:20], count=len(unowned))
+    fallback = int(fell_back.sum())
 
     # --- welded: one element per kept lattice element, one node per lattice node ---------------------------------------
     if welded_mode:
@@ -1320,17 +1315,17 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
     tiny = [c for c in np.flatnonzero(vc).tolist() if c not in main]
     for i in np.flatnonzero(np.isin(comp[vown], tiny)).tolist():
         best = None
-        if not welded_mode:
+        if not welded_mode:  # a piece of a main component holding material of the row's own sheet
             units, _ = side_units(i, ((8, 1),))
             if units is not None:
-                best = deepest(i, units[:40], main)
+                best = deepest(i, units[:40], main, sided=True)
             if best is None:
                 gi = np.round((V[i] - origin) / dx).astype(int) - lo
                 g0 = np.maximum(gi - 8, 0)
                 cand = box_units(g0, gi + 9)
                 dist = np.linalg.norm(origin + imat[cand] * dx - V[i], axis=1)
                 cand = cand[np.lexsort((urank[cand], dist))][:40]
-                best = deepest(i, cand, main)
+                best = deepest(i, cand, main, sided=True)
         else:  # nearest element of a main component (by depth), any side: one copy per node
             cand_el = [e for e in range(nP) if comp[e] in main]
             dep = _barycentric(geo[Tm[cand_el]], np.repeat(V[i:i + 1], len(cand_el), 0)).min(1)
@@ -1403,22 +1398,94 @@ def _build(V, F, cell, FINE_DIV, tip, welded_mode, progress):
     etet = np.array([fe[p] for p in vown.tolist()], np.int64)
     bary = _barycentric(nodes[tets_fe[etet]], V)
     tet_cube = np.array([CB[t] for t in src_tet], np.int64)
-    # tips (split mode): the owner tets of accepted gap pairs whose two owner tets still share a node
+    # tips (split mode): the owner tets of accepted gap pairs whose two owner tets still share a node, on the seams that
+    # were cut (a region with at least one pair split); a region cut nowhere is locally the welded mesh: no tip, no opening
     core = []
     openings = []
     if not welded_mode and len(gap_pairs_rows):
         ta_, tb_ = etet[gap_pairs_rows[:, 0]], etet[gap_pairs_rows[:, 1]]
         still = np.array([len(set(tets_fe[x].tolist()) & set(tets_fe[y].tolist())) > 0 for x, y in zip(ta_, tb_)], bool)
-        core = sorted(set(ta_[still].tolist()) | set(tb_[still].tolist()))
-        openings = _openings(V, gap_pairs_rows, gp_region, still, ta_, tb_)
+        cut = np.isin(gp_region, gp_region[~still])
+        core = sorted(set(ta_[still & cut].tolist()) | set(tb_[still & cut].tolist()))
+        openings = _openings(V, gap_pairs_rows[cut], gp_region[cut], still[cut], ta_[cut], tb_[cut])
     return dict(nodes=nodes, tets=tets_fe, own_tet=etet, own_bary=bary, tip=np.array(core, np.int64),
                 tet_cube=tet_cube, origin=origin, surface_mm3=surf_vol, material_mm3=float(len(kept_units) * dx**3),
                 fallback_rows=fallback, openings=openings)
 
 
+def _seam_pairs(V, F, vnv, ue, be, vlab, tlab, used, ncomp, cell):
+    """Opening pairs from the surface alone (ADR-64 item 2): rows within GAP_R_MM whose normals `vnv` face each
+    other, farther apart along the surface (unique edges, mm) than max(1.5 d, 0.5 d + 3), off the rims of holes;
+    kept on a piece of genus >= 1 or in a region (pairs joined through rows or surface edges) with a pair half a
+    cell deep. `ue` are the unique surface edges, `be` the boundary ones. Returns (pairs (n, 2), region per pair)."""
+    nv = len(V)
+    gp = np.array(sorted(cKDTree(V).query_pairs(GAP_R_MM)), np.int64).reshape(-1, 2)
+    on_boundary = np.zeros(nv, bool)
+    on_boundary[be.ravel()] = True
+    if len(gp):
+        dd = V[gp[:, 1]] - V[gp[:, 0]]
+        eu = np.linalg.norm(dd, axis=1)
+        facing = ((np.einsum("ij,ij->i", vnv[gp[:, 0]], dd) > FACING * eu)
+                  & (np.einsum("ij,ij->i", vnv[gp[:, 1]], -dd) > FACING * eu))
+        gp, eu = gp[facing], eu[facing]
+    geod = np.zeros(0)
+    deep_mm = cell / 2
+    if len(gp):
+        SG = _surface_graph(V, F)
+        need = np.maximum(1.5 * eu, 0.5 * eu + 3.0)
+        limit = max(float(need.max()), cell / 2) + 0.5
+        geod = np.full(len(gp), np.inf)
+        srcs = np.unique(gp[:, 0])
+        for s0 in range(0, len(srcs), 400):
+            ch = srcs[s0:s0 + 400]
+            D = dijkstra(SG, indices=ch, limit=limit)
+            row = np.full(len(V), -1, np.int64)
+            row[ch] = np.arange(len(ch))
+            sel = np.flatnonzero(row[gp[:, 0]] >= 0)
+            geod[sel] = D[row[gp[sel, 0]], gp[sel, 1]]
+        far = geod > need
+        gp, geod = gp[far], geod[far]
+        nb = ~(on_boundary[gp[:, 0]] | on_boundary[gp[:, 1]])  # hole edges are not openings
+        gp, geod = gp[nb], geod[nb]
+    genus = {}
+    nloops = np.zeros(ncomp, int)
+    if len(be):
+        bv = np.unique(be)
+        bix = np.full(len(V), -1, np.int64)
+        bix[bv] = np.arange(len(bv))
+        _, bl = connected_components(coo_matrix((np.ones(len(be)), (bix[be[:, 0]], bix[be[:, 1]])),
+                                                shape=(len(bv), len(bv))), directed=False)
+        for loop in np.unique(bl):
+            nloops[vlab[bv[bl == loop][0]]] += 1
+        # independent boundary cycles = cycle rank E - V + C of the boundary graph
+        np.add.at(nloops, vlab[be[:, 0]], 1)
+        np.add.at(nloops, vlab[bv], -1)
+    for c in range(ncomp):
+        chi = int(((vlab == c) & used).sum()) - int((vlab[ue[:, 0]] == c).sum()) + int((tlab == c).sum())
+        genus[c] = (2 - chi - nloops[c]) // 2
+    gp_region = np.zeros(0, np.int64)
+    if len(gp):
+        vs = np.unique(gp)
+        ix_ = np.full(len(V), -1, np.int64)
+        ix_[vs] = np.arange(len(vs))
+        e2 = ue[(ix_[ue[:, 0]] >= 0) & (ix_[ue[:, 1]] >= 0)]
+        ei = np.concatenate([ix_[gp[:, 0]], ix_[e2[:, 0]]])
+        ej = np.concatenate([ix_[gp[:, 1]], ix_[e2[:, 1]]])
+        _, rl = connected_components(coo_matrix((np.ones(len(ei)), (ei, ej)), shape=(len(vs), len(vs))), directed=False)
+        reg = rl[ix_[gp[:, 0]]]
+        deep = np.zeros(rl.max() + 1, bool)
+        np.maximum.at(deep, reg, geod >= deep_mm)
+        holed = np.array([genus[int(vlab[a_])] >= 1 for a_ in gp[:, 0]], bool)
+        keep_gp = holed | deep[reg]
+        gp = gp[keep_gp]
+        gp_region = reg[keep_gp]
+    return gp, gp_region
+
+
 def _openings(V, pairs, region, still, ta, tb) -> list:
-    """Per opening (a kept region of gap pairs, in region order): pairs, pairs still welded, the length of the split
-    stretch (largest distance between the midpoints of two split pairs, mm) and the welded tip elements."""
+    """Per opening (a kept region of gap pairs with a split pair, in region order): pairs, pairs still welded, the
+    length of the split stretch (largest distance between the midpoints of two split pairs, mm) and the welded tip
+    elements."""
     out = []
     for r in np.unique(region).tolist():
         sel = region == r

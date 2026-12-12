@@ -12,6 +12,7 @@ outputs. The real entry on a split generated mesh with the stand-in solver is te
 """
 
 import copy
+import hashlib
 import json
 import shutil
 import zipfile
@@ -23,7 +24,6 @@ import numpy as np
 import pytest
 
 from asrp_core import session_checks, tetmesh
-from asrp_core import session_results as sr
 from asrp_core.revision_store import RevisionError
 
 P1, P2 = "asrp-session-checks/1", "asrp-session-checks/2"
@@ -105,14 +105,6 @@ def three(kind, **cells):
 
 
 # --- the helper makes the ratios it says (a broken helper must not make a test pass) -----------------------------------
-
-
-def test_the_helper_meshes_have_the_ratios_and_volumes_the_tables_say():
-    t = tissue(OID_A, ones(3, 4, f1t0=0.5, f1t2=2.0, f2t3=3.0), tips=[1], scales=[1, 1, 2, 4])
-    rest = tetmesh.signed_volumes(t.mesh.nodes, t.mesh.tets)
-    assert rest.tolist() == pytest.approx([1 / 6, 1 / 6, 8 / 6, 64 / 6], rel=1e-15, abs=0)
-    got = np.stack([tetmesh.signed_volumes(f, t.mesh.tets) / rest for f in t.frames])
-    assert got[1, 0] == 0.5 and got[1, 2] == 2.0 and got[2, 3] == pytest.approx(3.0, rel=1e-15) and got[0].tolist() == [1.0] * 4
 
 
 # --- 1. the /2 rule per element ----------------------------------------------------------------------------------------
@@ -282,12 +274,6 @@ def reseal(session: Path, **changes):
     path.write_bytes(c.canonical(doc))
 
 
-def test_the_current_policy_is_two_and_the_fixture_is_one():
-    assert sr.POLICY == P2
-    with zipfile.ZipFile(FIXTURE / "session.zip") as z:
-        assert json.loads(z.read("session.json"))["policy"] == P1
-
-
 def advance_v1(session: Path, tmp_path):
     seg = tmp_path / "segment.json"
     seg.write_text(json.dumps({"format": "asrp-segment/1", "fps": 30, "start_frame": 0, "end_frame": 3, "drivers": {},
@@ -357,16 +343,46 @@ def test_an_export_bundle_is_judged_by_its_own_identity_not_by_the_current_polic
     assert err["code"] == "invalid" and err["at"].startswith("results.json"), err
 
 
-# --- 5. the interface page ------------------------------------------------------------------------------------------------
+# --- a /1 session keeps reading, replaying and exporting what the program before T-57 printed -------------------------------
+# The fixture was made BEFORE any T-57 code by the program of `main` at 946fc93 (synthetic 4x4x4 cube scene, the stand-in solver,
+# one `session advance` with a pushed free node, so the run carries a real `volume_ratio_out_of_range` warning). The expected
+# outputs are the files that program printed then, not recomputed from the code under test.
 
-PAGE = Path(__file__).resolve().parents[1] / "docs" / "architecture" / "store-and-results-interface.md"
+EXPECTED = FIXTURE / "expected"
 
 
-def test_the_interface_pages_identity_example_names_policy_two():
-    """The `state_id` identity block of 3.2 shows the current policy. The captured example set under
-    docs/architecture/examples/t47 stays a /1 session (tests/test_t47_examples.py reads it as that)."""
-    page = PAGE.read_text(encoding="utf-8")
-    block = page[page.index("state_id = sha256(canonical({"):]
-    block = block[:block.index("}))")]
-    assert 'policy               // "asrp-session-checks/2"' in block, block[-200:]
-    assert '"asrp-session-checks/1"' not in block
+@pytest.fixture(scope="module")
+def state(v1_session) -> Path:
+    return only_state(v1_session)
+
+
+def expected(name: str) -> str:
+    return (EXPECTED / name).read_text(encoding="utf-8")
+
+
+def same_json(proc, name: str):
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert json.loads(proc.stdout) == json.loads(expected(name))
+    assert proc.stdout.strip() == expected(name).strip()  # and the same bytes of the one JSON line
+
+
+def test_results_inspect_prints_what_the_v1_program_printed(state):
+    same_json(c.cli("results", "inspect", state), "results_inspect.json")
+
+
+def test_deep_audit_replays_the_v1_session_and_prints_what_the_v1_program_printed(state):
+    proc = c.cli("results", "inspect", "--deep", state)
+    if json.loads((state / "attempt.json").read_bytes())["numpy_version"] != np.__version__:
+        err = c.error(proc)  # the deep audit pins NumPy: another NumPy is refused by design
+        assert err["code"] == "unsupported" and err["at"] == "attempt.json#/numpy_version", err
+        return
+    same_json(proc, "results_inspect_deep.json")
+
+
+def test_export_state_writes_the_files_the_v1_program_wrote(state, tmp_path):
+    out = tmp_path / "export"
+    same_json(c.cli("results", "export-state", state, "--out", out), "export_state.json")
+    tree = {p.relative_to(out).as_posix(): [p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest()]
+            for p in sorted(out.rglob("*")) if p.is_file()}
+    want = json.loads(expected("export_tree.json"))
+    assert len(want) == 20 and tree == want

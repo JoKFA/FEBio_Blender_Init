@@ -70,10 +70,10 @@
   "syn_dumbbell_short": {
    "content_sha256": "6a85d809a82fa6f3cec76babde7de8c9e997764caf0ff591699b7631a0f65e10",
    "ownership_sha256": "786ae5444f10b93dfac358070a0035c4c48b0169bcfa0f94ee256c2f33a20217",
-   "tip_sha256": "04a437ef82e69dd473cacf524302bec25cd4986194870affea50853b3f356c5a",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
    "tets": 24,
    "nodes": 20,
-   "tip_tets": 10,
+   "tip_tets": 0,
    "fine_halvings": 1,
    "stats": {
     "surface_components": 1,
@@ -104,10 +104,10 @@
   "syn_dumbbell_short_m": {
    "content_sha256": "3fa00703b8f07faf490ff0fe161ce8f273399f693fc8fd39305c28b21a59a2ad",
    "ownership_sha256": "80caf48946fc0db076b7b440233463c352d8543150d9115be119a7fbad9e2717",
-   "tip_sha256": "687687713747c357af3996084277949511a46993b9730d35fb70ac45bc1fa0af",
+   "tip_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
    "tets": 24,
    "nodes": 20,
-   "tip_tets": 10,
+   "tip_tets": 0,
    "fine_halvings": 1,
    "stats": {
     "surface_components": 1,

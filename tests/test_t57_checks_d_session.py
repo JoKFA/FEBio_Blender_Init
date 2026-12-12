@@ -14,7 +14,6 @@ warn, which is how a /1 session judged them (a /1 session cannot be advanced any
 import itertools
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import c02_support as c
 import numpy as np
@@ -22,9 +21,6 @@ import pytest
 import t47_session as ts
 import t57_store as s
 import test_t57_build as tb
-
-from asrp_core import session_checks
-from asrp_core.revision_store import RevisionError
 
 P1, P2 = "asrp-session-checks/1", "asrp-session-checks/2"
 FIRST_PUSHED, LAST = 5, 6  # the child segment runs 3..end; the push is on from frame 5 (absolute) to its end
@@ -200,21 +196,3 @@ def test_on_a_welded_generated_mesh_every_tet_past_two_is_refused(tmp_path):
     proc, before = fold.attempt(path, root, moved, "welded")
     fold.refused_at_d(proc, path, before, over)
 
-
-@pytest.mark.parametrize("kind", ["non_tip", "low"])
-def test_the_same_displacements_only_warn_under_policy_one_and_fail_under_policy_two(mouth, kind):
-    """What a /1 session did with these inputs, replayed through `evaluate` with the real build record and mesh (the
-    displacement of the refused case above, on frames 0..6 with the push from frame 5)."""
-    moved, _, _ = push_for(mouth.doc, kind)
-    nodes, oid = mouth.snap.meshes[mouth.oid].nodes, mouth.oid
-    frames = list(range(LAST + 1))
-    stack = np.repeat(nodes[None], len(frames), axis=0)
-    for n, v in moved.items():
-        stack[FIRST_PUSHED:, n] += v
-    shell = SimpleNamespace(**{**vars(mouth.snap), "embeddings": {oid: {}}, "attachments_by_id": {}})
-    args = (shell, dict(initialization=None, landmarks={}), frames, {}, np.zeros((len(frames), 0, 3)), {oid: stack}, {}, {})
-    codes = {w["code"] for w in session_checks.evaluate(*args, policy=P1)["warnings"]}
-    assert "volume_ratio_out_of_range" in codes and codes.isdisjoint({"volume_ratio_at_tip", "volume_ratio_unmarked_mesh"})
-    with pytest.raises(RevisionError) as caught:
-        session_checks.evaluate(*args, policy=P2)
-    assert caught.value.details["code"] == "invalid" and caught.value.details["at"].endswith(f"{oid}/checks/d")

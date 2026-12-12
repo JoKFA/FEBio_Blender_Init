@@ -4,13 +4,13 @@ downstream calls the generator (acceptance 3). Names and locations are pinned in
 Every store here is a one-tissue `LegacyFixture` scene (what `legacy-v1` builds) whose tissue surface is a committed T-49
 sample solid in mm, published by the real entry `scene edit set_tet_mesh`. Expectations come from the committed sample
 documents (`mouth.tetmesh.json`, `fold.tetmesh.json`, `expect.json`), written by S2 and judged there against geometry, not
-from the product's build output. The judge of the touching rows is a pure function that is itself shown to fail.
+from the product's build output.
 """
 
+import ast
 import json
 import shutil
 from pathlib import Path
-from types import SimpleNamespace
 
 import c02_support as c
 import numpy as np
@@ -133,33 +133,8 @@ def lower_side_moves_alone(e, nodes, a, b, truth):
     return int((np.abs(delta).max(axis=1) > 1e-12).sum())
 
 
-def swapped(e, a, b):
-    out = SimpleNamespace(tet=e.tet.copy(), nodes=e.nodes.copy(), bary=e.bary.copy(), distance_mm=e.distance_mm.copy())
-    for arr in (out.tet, out.nodes, out.bary, out.distance_mm):
-        arr[[a, b]] = arr[[b, a]]
-    return out
-
-
 DISJOINT = [(a, b) for a, b, shares in EXPECT["mouth"]["coincident_pairs"] if not shares]
 SHARING = [(a, b) for a, b, shares in EXPECT["mouth"]["coincident_pairs"] if shares]
-
-
-def test_the_judge_of_the_touching_rows_can_fail():
-    """Known bad inputs: the other side's ownership, and one tet for both rows (what a search by coordinates gives)."""
-    truth = committed("mouth")
-    good = SimpleNamespace(tet=truth.own_tet, nodes=truth.tets[truth.own_tet], bary=truth.own_bary,
-                           distance_mm=np.zeros(len(truth.own_tet)))
-    assert DISJOINT and len(DISJOINT) == 2
-    for a, b in DISJOINT:
-        assert lower_side_moves_alone(good, truth.nodes, a, b, truth) >= 1
-        assert lower_side_moves_alone(good, truth.nodes, b, a, truth) >= 1
-        with pytest.raises(AssertionError):
-            lower_side_moves_alone(swapped(good, a, b), truth.nodes, a, b, truth)
-        by_coordinate = swapped(good, a, b)
-        for arr in (by_coordinate.tet, by_coordinate.nodes, by_coordinate.bary):
-            arr[b] = arr[a]
-        with pytest.raises(AssertionError):
-            lower_side_moves_alone(by_coordinate, truth.nodes, a, b, truth)
 
 
 @pytest.mark.parametrize("pair", DISJOINT)
@@ -170,13 +145,6 @@ def test_moving_one_side_of_a_touching_pair_moves_only_that_surface(mouth, pair)
     assert np.allclose(mouth.V[a], mouth.V[b], atol=1e-12), "the two rows sit at the same rest coordinates"
     assert lower_side_moves_alone(e, nodes, a, b, truth) >= 1
     assert lower_side_moves_alone(e, nodes, b, a, truth) >= 1
-
-
-def test_the_build_fails_the_judge_when_the_ownership_is_swapped(mouth):
-    snap, _, e = mouth.built()
-    a, b = DISJOINT[0]
-    with pytest.raises(AssertionError):
-        lower_side_moves_alone(swapped(e, a, b), snap.meshes[mouth.oid].nodes, a, b, committed("mouth"))
 
 
 @pytest.mark.parametrize("pair", SHARING)
@@ -289,6 +257,40 @@ def test_seam_required_refuses_a_welded_mesh_and_a_split_that_found_nothing(mout
 
 
 # --- nothing downstream calls the generator (acceptance 3) ----------------------------------------------------------------
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+def reaches_tetgen(source: str, module: str) -> bool:
+    """Does this module import `asrp_core.tetgen` by any static or dynamic route a reader can see?"""
+    tree = ast.parse(source)
+    package = module.rsplit(".", 1)[0] if "." in module else ""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name.split(".")[-1] == "tetgen" and "asrp_core" in a.name for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                base = ".".join(filter(None, [package if node.level == 1 else package.rsplit(".", node.level - 1)[0], base]))
+            if base.split(".")[-1] == "tetgen" and "asrp_core" in base:
+                return True
+            if base in ("asrp_core", "") and any(a.name == "tetgen" for a in node.names):
+                return True
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name in ("import_module", "__import__") and any(
+                    isinstance(a, ast.Constant) and isinstance(a.value, str) and "tetgen" in a.value for a in node.args):
+                return True
+    return False
+
+
+def test_only_the_scene_tet_module_and_the_generator_itself_import_the_generator():
+    found = set()
+    for path in sorted((SRC / "asrp_core").rglob("*.py")):
+        name = ".".join(p for p in path.relative_to(SRC).with_suffix("").parts if p != "__init__")
+        if name != "asrp_core.tetgen" and reaches_tetgen(path.read_text(encoding="utf-8"), name):
+            found.add(name)
+    assert found == {"asrp_core.scene_tet"}, f"importers of tetgen: {sorted(found)}, expected exactly ['asrp_core.scene_tet']"
 
 
 def test_build_session_and_results_never_call_the_generator(mouth, tmp_path):

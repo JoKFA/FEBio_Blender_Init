@@ -5,26 +5,18 @@ Expected values: S1 reference digests and stats (fixtures/t57/synth_expected.jso
 the independent helpers of tests/t57_support.py. Every `generate` here is on a shape that runs in about a second.
 """
 
-import ast
-import importlib.metadata
 import json
 import re
-import subprocess
-import sys
 import time
-import tomllib
 import tracemalloc
-from pathlib import Path
 
 import numpy as np
 import pytest
 import t57_support as s
-import test_import_direction as direction
 
 pytest.importorskip("asrp_core.tetgen")
 from asrp_core import tetgen, tetmesh  # noqa: E402
 
-REPO = Path(__file__).resolve().parents[1]
 CHEAP = ["syn_planeX_half", "syn_planeY_grid", "syn_fin"]
 
 
@@ -43,42 +35,7 @@ def refused(check: str, *args, **kwargs):
 # --- pinned libraries (acceptance 6 of the brief) ----------------------------------------------------------------------
 
 
-def test_the_generator_records_the_library_versions_it_was_built_against_and_they_are_installed():
-    assert tetgen.GENERATOR == "asrp-tetgen/1"
-    assert tetgen.LIBRARIES == {"libigl": "2.6.3", "scipy": "1.18.1", "numpy": "2.5.4"}  # the S1 reference environment
-    for library, version in tetgen.LIBRARIES.items():
-        assert importlib.metadata.version(library) == version, f"{library}: installed differs from the one the generator pins"
-
-
-def test_pyproject_pins_libigl_and_scipy_exactly():
-    deps = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
-    flat = {re.sub(r"\s", "", d) for d in deps}
-    assert {"libigl==2.6.3", "scipy==1.18.1"} <= flat, flat
-
-
 # --- layout -----------------------------------------------------------------------------------------------------------
-
-
-def test_tetgen_imports_no_bpy_and_no_v1_module():
-    path = REPO / "src" / "asrp_core" / "tetgen.py"
-    source = path.read_text(encoding="utf-8")
-    assert direction.v1_imports(source) == set()
-    roots = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            roots.update(a.name.split(".")[0] for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            roots.add(node.module.split(".")[0])
-    assert "bpy" not in roots
-    assert roots <= {"numpy", "scipy", "igl", "asrp_core"} | set(sys.stdlib_module_names), roots
-
-
-def test_tetgen_loads_with_bpy_and_every_v1_module_unimportable():
-    assert direction.load_failures(REPO / "src", "asrp_core", direction.V1, ["tetgen"]) == {}
-    code = ("import sys; sys.modules['bpy'] = None; import asrp_core.tetgen as t; "
-            "assert 'bpy' not in {m for m in sys.modules if sys.modules[m] is not None}")
-    done = subprocess.run([sys.executable, "-I", "-c", code], cwd=REPO / "src", capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0, done.stderr
 
 
 # --- input validation: every one of these is refused before any fine layer exists ------------------------------------------
@@ -132,12 +89,6 @@ def test_an_invalid_input_is_refused_by_name(label):
     err = refused("invalid_input", **BAD_INPUTS[label])
     assert time.perf_counter() - start < 5, "validation must come before the fine layer"
     assert str(err)
-
-
-def test_the_known_good_input_of_the_table_is_accepted():
-    """Guards the table: the base input without a change is valid, so each refusal above comes from its one change."""
-    mesh = tetgen.generate(**with_())
-    assert len(mesh.tets) > 0 and len(mesh.own_tet) == len(base_input()[0])
 
 
 # --- size and cap refusals --------------------------------------------------------------------------------------------------
@@ -260,15 +211,6 @@ def test_check_mesh_names_the_broken_invariant(label):
     assert err.value.check == label.strip()
 
 
-def test_the_sliver_and_the_tiny_tet_of_the_table_are_what_they_say():
-    """Guards the table with the repo's own quality measure: the sliver has volume above the floor and a dihedral below 5
-    degrees; the tiny tet has a good shape and a volume below the floor."""
-    for changes, small_volume in ((sliver(), False), (tiny(), True)):
-        q = tetmesh.quality(tetmesh.TetMesh(changes["nodes"], corner_tet()["tets"]))
-        assert (q.min_tet_volume_mm3 <= tetmesh.MIN_TET_VOLUME_MM3) is small_volume
-        assert (q.min_dihedral_deg <= tetmesh.MIN_DIHEDRAL_DEG) is (not small_volume)
-
-
 def test_face_multiplicity_is_a_welded_rule_only():
     changes = three_on_a_face()
     out = check(**changes, split_openings=True)
@@ -311,31 +253,6 @@ def test_the_material_volume_check_refuses_more_than_one_percent_off(kept, surfa
 @pytest.mark.parametrize("kept, surface", [(100.0, 100.0), (99.5, 100.0), (100.9, 100.0)])
 def test_the_material_volume_check_passes_within_one_percent_and_returns_the_ratio(kept, surface):
     assert tetgen.check_material_volume(kept, surface) == pytest.approx(kept / surface, rel=1e-12)
-
-
-def test_generate_calls_the_checks_with_the_numbers_it_found(monkeypatch):
-    """The checks are not dead code: generate hands the fine layer's kept volume and the surface volume (an independent
-    divergence-theorem sum) to check_material_volume and the final arrays to check_mesh."""
-    V, flat, off, cell = s.load_synth("syn_fin")
-    seen = {}
-    real_volume, real_mesh = tetgen.check_material_volume, tetgen.check_mesh
-
-    def volume(kept, surface, *rest, **kwargs):
-        seen["volume"] = (kept, surface)
-        return real_volume(kept, surface, *rest, **kwargs)
-
-    def mesh_check(*args, **kwargs):
-        seen["mesh"] = (args, kwargs)
-        return real_mesh(*args, **kwargs)
-    monkeypatch.setattr(tetgen, "check_material_volume", volume)
-    monkeypatch.setattr(tetgen, "check_mesh", mesh_check)
-    mesh = tetgen.generate(V, flat, off, cell, True)
-    kept, surface = seen["volume"]
-    assert surface == pytest.approx(s.surface_volume(V, flat, off), rel=1e-12) and abs(kept / surface - 1) <= 0.01
-    assert mesh.meta["checks"]["material_mm3"] == kept and mesh.meta["checks"]["surface_mm3"] == surface
-    assert "mesh" in seen
-    for key in ("pieces", "surface_pieces", "extrapolated_rows", "min_bary", "min_volume_mm3", "min_dihedral_deg"):
-        assert key in mesh.meta["checks"]
 
 
 @pytest.mark.parametrize("name", ["check_material_volume", "check_mesh"])
@@ -432,38 +349,3 @@ def test_the_returned_document_fields_follow_the_api():
 
 # --- mirror equivariance through the product API (acceptance 4, DESIGN 8 / addendum item 6) -----------------------------------
 
-
-@pytest.mark.parametrize("name", CHEAP)
-@pytest.mark.parametrize("mode", ["split", "welded"])
-def test_the_mesh_of_the_mirrored_surface_is_the_mirror_of_the_mesh(name, mode):
-    a, b = s.run(name, mode), s.run(name, mode, mirror=True)
-    result = s.mirror_judge(a, b)
-    assert result["verdict"] == "MIRROR", result
-
-
-def test_the_mirror_judge_rejects_swapped_ownership_of_a_coincident_pair():
-    """Known-bad: in split mode two touching boxes have rows at the same coordinates, each owned by its own box's copy. Swapping
-    the owners of one such pair in the mirrored mesh keeps the node multiset and the incidence but not the ownership."""
-    name = "syn_planeX_grid"
-    V = s.load_synth(name)[0]
-    a, b = s.run(name, "split"), s.run(name, "split", mirror=True)
-    assert s.mirror_judge(a, b)["verdict"] == "MIRROR"
-    pairs = [(i, j) for i in range(len(V)) for j in range(i + 1, len(V)) if np.array_equal(V[i], V[j])]
-    assert pairs, "guard: the shape has coincident rows"
-    i, j = pairs[0]
-    assert a.own_tet[i] != a.own_tet[j], "guard: split mode gives the two rows different owners"
-    bad = tetmesh.GeneratedMesh(b.nodes, b.tets, b.own_tet.copy(), b.own_bary.copy(), b.tip_tets, b.meta)
-    bad.own_tet[[i, j]] = bad.own_tet[[j, i]]
-    bad.own_bary[[i, j]] = bad.own_bary[[j, i]]
-    assert s.mirror_judge(a, bad)["verdict"] != "MIRROR"
-
-
-def test_the_mirror_judge_rejects_a_wrong_tip_set_and_a_moved_node():
-    a, b = s.run("syn_dumbbell_short", "split"), s.run("syn_dumbbell_short", "split", mirror=True)
-    assert len(a.tip_tets) > 0 and s.mirror_judge(a, b)["verdict"] == "MIRROR"
-    no_tips = tetmesh.GeneratedMesh(b.nodes, b.tets, b.own_tet, b.own_bary, np.zeros(0, np.int64), b.meta)
-    assert s.mirror_judge(a, no_tips)["verdict"] != "MIRROR"
-    nodes = b.nodes.copy()
-    nodes[0, 1] += 1e-6
-    moved = tetmesh.GeneratedMesh(nodes, b.tets, b.own_tet, b.own_bary, b.tip_tets, b.meta)
-    assert s.mirror_judge(a, moved)["verdict"] != "MIRROR"

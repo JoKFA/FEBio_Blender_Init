@@ -86,9 +86,10 @@ def _cached_entry(root: Path, key: dict, key_sha256: str):
     try:
         raw = path.read_bytes()
         entry = json.loads(raw)
-    except (OSError, ValueError):
+        canonical = store.canonical(entry) == raw  # raises on text that parses to no JSON value (1e400 reads as inf)
+    except (OSError, ValueError, RecursionError):
         return None
-    ok = (isinstance(entry, dict) and store.canonical(entry) == raw and set(entry) == {"format", "key", "blob"}
+    ok = (isinstance(entry, dict) and canonical and set(entry) == {"format", "key", "blob"}
           and entry["format"] == CACHE_FORMAT and entry["key"] == key and isinstance(entry["blob"], str)
           and store.HEX64.fullmatch(entry["blob"]) is not None)
     return entry if ok else None
@@ -231,8 +232,10 @@ def check_creation(manifest: dict, blobs: dict) -> None:
                    actual=obj["id"])
 
 
-def write_cache_entry(root: Path, entry: dict) -> None:
-    """The one writer of `cache/tetmesh/`: the entry's canonical bytes under its key, replaced atomically."""
+def write_cache_entry(root: Path, entry: dict) -> bool:
+    """The one writer of `cache/tetmesh/`: the entry's canonical bytes under its key, replaced atomically. A usable
+    entry under the same key that names another blob is left as it is (False): something else wrote it after this
+    import looked, and it is not this writer's to replace."""
     root = Path(root)
     key_sha256 = tetmesh.generated_key_sha256(*(entry["key"][name] for name in CACHE_KEYS))
     data = store.canonical(entry)
@@ -240,26 +243,37 @@ def write_cache_entry(root: Path, entry: dict) -> None:
     store._mkdir(root, CACHE)
     path = store._store_path(root, f"{CACHE}/{key_sha256}.json")
     if path.is_file() and path.read_bytes() == data:
-        return
+        return True
+    held = _cached_entry(root, entry["key"], key_sha256)
+    if held is not None and held["blob"] != entry["blob"]:
+        return False
     with store._staging(root) as stage:
         staged = stage / "entry.json"
         store.write_new(staged, data)
         staged.replace(path)
+    return True
 
 
 def write_cache(root: Path, meshes: list[Mesh]) -> list[str]:
     """Write every mesh's cache entry (the hook `revision_store.publish` runs under the lock after the event). The
-    revision stands whatever happens here: a failure becomes a receipt warning, and the next import fills the gap."""
-    failed = []
+    revision stands whatever happens here: a failure or a same-key entry naming another blob becomes a receipt
+    warning."""
+    failed, kept = [], []
     for mesh in meshes:
         try:
-            write_cache_entry(root, mesh.entry)
+            if not write_cache_entry(root, mesh.entry):
+                kept.append(mesh.target.source_key)
         except (OSError, RevisionError) as exc:
             failed.append(f"{mesh.target.source_key}: {exc}")
-    if not failed:
-        return []
-    return [f"tet mesh cache not written for {len(failed)} of {len(meshes)} meshes ({failed[0]}); the next import "
-            "generates them again"]
+    warnings = []
+    if failed:
+        warnings.append(f"tet mesh cache not written for {len(failed)} of {len(meshes)} meshes ({failed[0]}); the next "
+                        "import generates them again")
+    if kept:
+        warnings.append(f"tet mesh cache not written for {len(kept)} of {len(meshes)} meshes ({', '.join(kept)}): the "
+                        "entry under the same key names another blob and was left as it is; an import that reads it "
+                        "is refused until it is removed")
+    return warnings
 
 
 @contextmanager

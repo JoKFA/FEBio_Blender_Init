@@ -146,12 +146,10 @@ HEAVY = {
     "tests/test_t47_review.py": T47_SLOW,
     "tests/test_t47_settings.py": T47_SLOW,
     "tests/test_t47_examples.py::test_export_state_accepts_a_relative_out_folder": T47_SLOW,  # 3 s, stand-in session
-    # T-57 S2: the product generator against the S1 reference arrays, bit for bit: 15 synthetic shapes (22 mirror runs) in both modes,
-    # and the 41 lab tissues in both modes (NOT VERIFIED without the Ziva capture). The generator's refusals, checks, mirror and
-    # layout tests run the generator many times (about 15 s); they run when T-57 code changes. The document tests stay in the
-    # everyday level (tests/test_t57_document.py).
+    # T-57 S2: the product generator against the S1 reference arrays, bit for bit: 11 synthetic shapes (and their mirror runs) in both modes,
+    # the tip rule, own-sheet and T-49 sample judges. The generator's refusals and checks run it many times (about 10 s); they run when
+    # T-57 code changes. The document tests stay in the everyday level (tests/test_t57_document.py).
     "tests/test_t57_synth.py": T57,
-    "tests/test_t57_lab.py": T57,
     # T-57 S5a: acceptance 6 on the real demo bundle through `import-bundle` and `scene edit set_tet_mesh` (41 tissues, both modes,
     # generated once each here); NOT VERIFIED without the capture. Guards what publishes a mesh, the scene layer and the helpers.
     "tests/test_t57_real.py": (*T57, *T57_S3, "tests/t57_real_support.py", "tests/t45_bundle.py", "tests/c02_support.py"),
@@ -218,7 +216,7 @@ SECONDS = {
     "tests/test_t47_continuation_real.py": 14, "tests/test_t47_session.py": 5, "tests/test_t47_harness_real.py": 4,
     "tests/test_t47_examples.py": 3,
     # T-57 S2, measured 2026-12-11 with the product generator (one process, ASRP_HEAVY=1).
-    "tests/test_t57_lab.py": 2, "tests/test_t57_real.py": 560, "tests/test_t57_synth.py": 35, "tests/test_t57_generator.py": 15,
+    "tests/test_t57_real.py": 560, "tests/test_t57_synth.py": 110, "tests/test_t57_generator.py": 10,
     "tests/test_t57_import.py": 120, "tests/test_t57_edit.py": 60, "tests/test_t57_build.py": 60,
     # T-57 S4, 2026-12-12 (one process, ASRP_HEAVY=1, with a reference rule; the real policy /2 code is not written yet).
     "tests/test_t57_checks_d_session.py": 14,
