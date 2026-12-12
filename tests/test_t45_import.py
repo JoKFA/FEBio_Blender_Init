@@ -13,6 +13,7 @@ import pytest
 import t45_bundle as t
 
 V = 40
+NT = len(t.closed_box()[0])  # a tissue is a closed solid since T-57 (it is meshed on import): its own vertex count
 # (edge, source geo, target geo, raw slot-0 table): one gradient reordered, one gradient with default 0, one plain
 # 0/1, one empty table, one fully listed, one with no slot 0.
 EDGES = [
@@ -20,7 +21,7 @@ EDGES = [
     ("zAttachGradB", "zGeoS2", "zGeoT1", {"default": 0.0, "indices": [1, 0], "values": [0.5, 1.0]}),
     ("zAttachPlain", "zGeoT1", "zGeoB1", {"default": 0.0, "indices": [0, 1, 2], "values": [1.0, 1.0, 1.0]}),
     ("zAttachEmpty", "zGeoT2", "zGeoT1", {"default": 1.0, "indices": [], "values": [], "implicit_default": True}),
-    ("zAttachFull", "zGeoT3", "zGeoB2", {"default": 0.0, "indices": list(range(V)), "values": [1.0] * V}),
+    ("zAttachFull", "zGeoT3", "zGeoB2", {"default": 0.0, "indices": list(range(NT)), "values": [1.0] * NT}),
     ("zAttachNone", "zGeoS1", "zGeoB4", None),
 ]
 FIBERS = [("zFiber1", "zTissue1"), ("zFiber2", "zTissue1"), ("zFiber3", "zTissue2"), ("zFiber4", "zTissue3")]
@@ -96,7 +97,7 @@ def test_a_capture_imports_and_inspects_with_exact_counts(rich):
     for g, row in b.geos.items():
         o, s = objects[ids[f"object/{g}"]], surfaces[ids[f"surface/{g}"]]
         assert o["role"] == (ROLE[b.attrs[g]["attributes"]["mode__label"]] if row["body"] else "reference_only")
-        assert (o["surface_id"], s["object_id"], s["vertex_count"], s["face_count"]) == (s["id"], o["id"], V, V - 2)
+        assert (o["surface_id"], s["object_id"], s["vertex_count"], s["face_count"]) == (s["id"], o["id"], len(b.shapes[g][0]), len(b.shapes[g][1]))
         assert s["reference_sha256"] == t.reference_sha256(*b.shapes[g]), "coordinates are mm, Z up, scaled by 0.962"
         assert row["body"] is None or o["display_name"] == row["body"]
     models = {mid: b.attrs[o["display_name"]]["attributes"]["material__label"] for o in v["objects"] for mid in o["material_ids"]}
@@ -107,7 +108,7 @@ def test_a_capture_imports_and_inspects_with_exact_counts(rich):
     owner = {row["body"]: ids[f"object/{g}"] for g, row in b.geos.items()}
     assert sorted((f["display_name"], f["object_id"]) for f in v["fibers"]) == sorted((n, owner[body]) for n, body in FIBERS)
     assert all({"source_only", "missing_fiber_direction"} <= set(f["handling"]) for f in v["fibers"])
-    want = {name: t.adopt(table, V)["gradient"] for name, _, _, table in EDGES}
+    want = {name: t.adopt(table, len(b.shapes[source][0]))["gradient"] for name, source, _, table in EDGES}
     assert {a["display_name"]: a["gradient"] for a in v["attachments"]} == want and sum(want.values()) == 2
     for a, (name, source, target, _) in zip(sorted(v["attachments"], key=lambda a: a["display_name"]), sorted(EDGES)):
         assert (a["display_name"], a["source_surface_id"], a["target_object_id"], a["target_surface_id"]) == (
@@ -121,8 +122,8 @@ def test_adopted_weights_and_every_handling_follow_the_drafts_rules(rich):
     m = t.manifest(store, revision)
     assert t.assert_fixed_handling(m) > 40 and t.assert_fixed_handling(c.ok(t.inspect(store, revision))) > 20
     by = {a["display_name"]: a for a in m["attachments"]}
-    for name, _, _, table in EDGES:
-        want, sw = t.adopt(table, V), by[name]["source_weights"]
+    for name, source, _, table in EDGES:
+        want, sw = t.adopt(table, len(b.shapes[source][0])), by[name]["source_weights"]
         assert (sw["status"], sw["handling"]) == (want["status"], want["handling"]), name
         assert (sw["listed_count"], sw["defaulted_count"], sw["positive_count"]) == (
             want["listed"], want["defaulted"], want["positive"]), name
@@ -144,7 +145,8 @@ def test_the_edge_query_traces_raw_and_adopted_values(rich, name):
     b, store, revision = rich
     v = t.view(store, revision)
     got = t.edge_query(store, revision, t.edge_id(v, name), b)
-    table, want = b.table(name), t.adopt(b.table(name), V)
+    source = next(e[1] for e in EDGES if e[0] == name)
+    table, want = b.table(name), t.adopt(b.table(name), len(b.shapes[source][0]))
     assert set(got) == {"adopted", "edge", "format", "raw", "revision", "store_id"}
     assert (got["format"], got["revision"], got["store_id"]) == ("asrp-edge-provenance/1", revision, v["store_id"])
     assert (got["edge"]["id"], got["edge"]["display_name"]) == (t.edge_id(v, name), name)

@@ -355,6 +355,10 @@ def _install_scene(staged: Path, target: Path) -> None:
     staged.rename(target)
 
 
+def _install_event(staged: Path, target: Path) -> None:
+    staged.rename(target)
+
+
 def _manifest_bytes(root: Path, revision: str) -> bytes:
     if not HEX64.fullmatch(revision):
         raise RevisionError("invalid", "Invalid revision SHA-256", revision)
@@ -391,15 +395,20 @@ def read_manifest(root: Path, revision: str) -> dict:
 
 
 def publish(root: Path, frozen, *, action: str, expected_store_id: str | None = None,
-            parent_revision: str | None = None, note: str | None = None, source_hint: str | None = None) -> dict:
-    """Install a frozen closure, then its manifest, then one event for this invocation."""
+            parent_revision: str | None = None, note: str | None = None, source_hint: str | None = None,
+            after=None) -> dict:
+    """Install a frozen closure, then its manifest, then one event for this invocation. `after(root)`, when given, runs
+    still under the writer lock once the event is installed and returns warnings for the receipt (not the event)."""
     if action == "edit" or expected_store_id is not None:
         open_store(root, expected_store_id)
     root.mkdir(parents=True, exist_ok=True)
     _store_for_import(root, expected_store_id, initialize=False)
     with _scene_writer(root):
         store_id = _store_for_import(root, expected_store_id, initialize=True)
-        return _publish(root, frozen, action, parent_revision, note, source_hint, store_id)
+        result = _publish(root, frozen, action, parent_revision, note, source_hint, store_id)
+        if after is not None:
+            result["warnings"] = [*result["warnings"], *after(root)]
+        return result
 
 
 def _publish(root, frozen, action, parent_revision, note, source_hint, store_id):
@@ -441,5 +450,5 @@ def _publish(root, frozen, action, parent_revision, note, source_hint, store_id)
         else:
             _install_scene(candidate, target)
 
-        event_file.rename(destination_event)
+        _install_event(event_file, destination_event)
     return dict(store_id=store_id, revision=revision, event_id=event_id, warnings=frozen.warnings)

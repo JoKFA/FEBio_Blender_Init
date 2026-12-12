@@ -57,6 +57,11 @@ T55 = (*T47_SLOW, *COMPARE, "src/asrp_core/motions.py", "src/asrp_core/lab_motio
 T57 = ("src/asrp_core/tetgen.py", "src/asrp_core/tetmesh.py", "src/asrp_core/scene_view.py", "tests/t57_support.py",
        "tests/fixtures/t57/", "tools/local_paths.py")
 
+# T-57 S3: the generator wired into the scene layer (import, edit, build). Everything that publishes a tissue mesh, builds it or
+# starts a session on it, plus the helpers that make the inputs.
+T57_S3 = (*T57, *T47_SLOW, "src/asrp_core/scene_tet.py", "src/asrp_core/scene_edit.py", "src/asrp_core/ziva_bundle.py",
+          "src/asrp_core/build_mesh.py", "tests/t57_store.py", "tests/cube_scene.py")
+
 HEAVY = {
     # Real solver runs.
     "tests/test_baseline.py": (*SOLVE, *ASSET, "tools/baseline.py"),         # 112 s; the sealed lips baselines C01
@@ -148,6 +153,19 @@ HEAVY = {
     "tests/test_t57_synth.py": T57,
     "tests/test_t57_lab.py": T57,
     "tests/test_t57_generator.py": T57,
+    # The real lips from the frozen lips-ours v2 store (a legacy-v1 build, about 27 s): these skipped as NOT VERIFIED on
+    # machines whose .local/paths.json named no baselines_v2, so they sat in the everyday level unnoticed.
+    **{f"tests/test_skinning.py::{name}": (*LAB_V2, *T46, "src/asrp_core/skinning.py") for name in (
+        "test_the_converted_matrices_put_the_rest_lips_back_within_a_thousandth_of_a_millimetre",
+        "test_the_fast_formula_equals_the_general_matrix_skinning_when_landmarks_move",
+        "test_our_result_matches_the_labs_own_formula_on_the_labs_own_files",
+        "test_the_comparison_can_fail_lab_weights_shifted_by_one_landmark_miss_the_threshold",
+        "test_the_real_geometry_matrix_takes_the_lips_back_to_their_local_space_and_out_again")},
+    # T-57 S3: import, cache, faults, set_tet_mesh, creation checks, the legacy-v1 build of generated meshes (two genus-1 and fold
+    # samples), and the session chain that must never call the generator. Child processes patch the generator and the publish seams.
+    "tests/test_t57_import.py": T57_S3,
+    "tests/test_t57_edit.py": T57_S3,
+    "tests/test_t57_build.py": T57_S3,
     # T-55: about 98 s together in the everyday level on 2026-12-11 (fix2 24 s, review_fixes 19 s, audit 11 s, compare,
     # tree, motion, run 9 to 10 s each, tools 5 s), which took that level to 126 s against its 60 s budget.
     "tests/test_t55_fix2.py": T55,
@@ -179,7 +197,7 @@ RESOURCE_HEAVY = (
 SECONDS = {
     "tests/test_t46_real.py": 319, "tests/test_baseline.py": 95, 
     "tests/test_t46_contract.py": 63, "tests/test_lab_facts.py": 63,
-    "tests/test_t45_real.py": 39, "tests/test_tetmesh.py": 38,
+    "tests/test_t45_real.py": 190, "tests/test_tetmesh.py": 38,
     "tests/test_compare_command.py": 23, 
     "tests/test_run.py": 19, "tests/test_t42_compare.py": 19,
     "tests/test_t45_refusals.py": 17, "tests/test_t45_import.py": 17,
@@ -196,6 +214,7 @@ SECONDS = {
     "tests/test_t47_examples.py": 3,
     # T-57 S2, measured 2026-12-11 with the product generator (one process, ASRP_HEAVY=1).
     "tests/test_t57_lab.py": 330, "tests/test_t57_synth.py": 35, "tests/test_t57_generator.py": 15,
+    "tests/test_t57_import.py": 120, "tests/test_t57_edit.py": 60, "tests/test_t57_build.py": 60,
     # T-55, the everyday-level times of 2026-12-11.
     "tests/test_t55_fix2.py": 24, "tests/test_t55_review_fixes.py": 19, "tests/test_t55_audit.py": 11,
     "tests/test_t55_compare.py": 10, "tests/test_t55_tree.py": 10, "tests/test_t55_motion.py": 10,

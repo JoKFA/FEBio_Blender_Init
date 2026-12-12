@@ -52,6 +52,8 @@ def _edit(args: argparse.Namespace) -> int:
             except FileNotFoundError as exc:
                 raise RevisionError("missing", "Patch file is missing", args.patch) from exc
         result = scene_edit.edit(Path(args.store).resolve(), args.revision, data, args.expect_store_id)
+    except KeyboardInterrupt:  # only before the publish: from there Ctrl+C waits (scene_tet.interrupts_deferred)
+        return error_exit(RevisionError("cancelled", "Cancelled by the user; nothing was published"))
     except RevisionError as exc:
         return error_exit(exc)
     except OSError as exc:
@@ -88,14 +90,23 @@ def add_scene_commands(sub) -> None:
 
 
 def _publish_import(args, adopt, action):
+    from asrp_core import scene_tet
+
     try:
         root, source = Path(args.store).resolve(), Path(args.source).resolve()
         if root.is_relative_to(source):
             raise RevisionError("invalid", "Store must be outside its source directory", "--store")
         if args.expect_store_id is not None:
             revision_store.open_store(root, args.expect_store_id)
-        result = revision_store.publish(root, adopt(source), action=action, expected_store_id=args.expect_store_id,
-                                        source_hint=str(source))
+        frozen = adopt(source)
+        meshes = scene_tet.import_meshes(root, frozen)  # before the writer lock; writes nothing
+        with scene_tet.interrupts_deferred() as caught:
+            result = revision_store.publish(root, frozen, action=action, expected_store_id=args.expect_store_id,
+                                            source_hint=str(source), after=lambda r: scene_tet.write_cache(r, meshes))
+        result["warnings"] = [*result["warnings"], *scene_tet.interrupted_warning(caught)]
+        result["tet_meshes"] = scene_tet.receipt(meshes)
+    except KeyboardInterrupt:  # only before the publish: from there Ctrl+C waits
+        return error_exit(RevisionError("cancelled", "Cancelled by the user; nothing was written"))
     except RevisionError as exc:
         return error_exit(exc)
     except OSError as exc:

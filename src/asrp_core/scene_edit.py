@@ -1,7 +1,8 @@
-"""Publish a child revision from a batch of renames and numeric changes.
+"""Publish a child revision from a batch of renames, numeric changes and tissue mesh switches.
 
 The child is made from the parent's verified closure and published through `revision_store.publish`, like any other
-revision. Only the declaration (when a number really changes) and the entity table (labels) differ from the parent.
+revision. Only the declaration (when a number really changes), the entity table (labels) and, for `set_tet_mesh`, the
+tissue's switch and generated mesh (scene_tet, ADR-64) differ from the parent.
 """
 
 import math
@@ -22,6 +23,7 @@ OP_KEYS = {
     "rename": {"op", "id", "display_name"},
     "set_material": {"op", "id", "field", "value"},
     "set_mass_damping": {"op", "value"},
+    "set_tet_mesh": {"op", "id", "split_openings"},
 }
 
 
@@ -91,9 +93,10 @@ def edit(root: Path, revision: str, patch: bytes, expected_store_id: str | None 
 def _edit_v2(root, revision, manifest, ops, note, expected_store_id):
     from types import SimpleNamespace
 
-    from asrp_core import scene_v2
+    from asrp_core import scene_tet, scene_v2
 
     payloads = dict(scene_v2.verified_blobs(root, manifest))
+    switches = []  # set_tet_mesh ops that change a tissue: their meshes are made once every op has passed
     entities = {row["id"]: row for kind in ("objects", "attachments", "drivers") for row in manifest[kind]}
     materials = {row["id"]: row for row in manifest["materials"]}
     references = {}
@@ -128,6 +131,17 @@ def _edit_v2(root, revision, manifest, ops, note, expected_store_id):
             if name == "rename":
                 row["display_name"] = _label(op["display_name"], at + ".display_name")
                 continue
+            if name == "set_tet_mesh":  # before the material path: any tissue model, no neo-Hookean needed
+                fields = row.get("fields", {})
+                if row.get("role") != "tissue" or "tet_size_mm" not in fields or row.get("surface_id") is None:
+                    raise _invalid("set_tet_mesh requires a tissue with tet_size_mm and a surface", at + ".id")
+                value = op["split_openings"]
+                if type(value) is not bool:
+                    raise _invalid("split_openings must be true or false", at + ".split_openings")
+                current = fields.get("split_openings")
+                if current is None or current["value"] is not value:  # the same value changes nothing, as for numbers
+                    switches.append((row, value, at + ".id"))
+                continue
             ids = row.get("material_ids", [])
             if row.get("role") != "tissue" or len(ids) != 1 or references[ids[0]] != 1:
                 raise _invalid("set_material requires a tissue with one unshared material", at + ".id")
@@ -145,8 +159,22 @@ def _edit_v2(root, revision, manifest, ops, note, expected_store_id):
                 param["source"].append(source)
             handling = set(param["handling"]) | {"asrp_setting"}
             param["handling"] = [code for code in scene_v2.HANDLING if code in handling]
+    targets = [scene_tet.target(root, manifest, payloads, row, value, at, dict(object_id=row["id"]))
+               for row, value, at in switches]
+    meshes = scene_tet.prepare(root, targets) if targets else []  # before the writer lock; writes nothing
+    for mesh in meshes:
+        scene_tet.set_switch(mesh.target.obj, mesh.target.split_openings)
+        mesh.target.obj["preferred_tet"] = scene_tet.descriptor(mesh)
+        payloads.setdefault(mesh.sha256, mesh.data)
     scene_v2.validate(manifest)  # a new revision passes today's import-time checks (ADR-56)
-    child =SimpleNamespace(manifest=manifest, blobs=payloads.items, warnings=manifest["warnings"])
-    result = revision_store.publish(root, child, action="edit", expected_store_id=expected_store_id,
-                                    parent_revision=revision, note=note)
-    return dict(result, parent_revision=revision)
+    scene_tet.check_creation(manifest, payloads)
+    child = SimpleNamespace(manifest=manifest, blobs=payloads.items, warnings=manifest["warnings"])
+    with scene_tet.interrupts_deferred() as caught:
+        result = revision_store.publish(root, child, action="edit", expected_store_id=expected_store_id,
+                                        parent_revision=revision, note=note,
+                                        after=(lambda r: scene_tet.write_cache(r, meshes)) if meshes else None)
+    result = dict(result, parent_revision=revision)
+    result["warnings"] = [*result["warnings"], *scene_tet.interrupted_warning(caught)]
+    if any(op["op"] == "set_tet_mesh" for op in ops):
+        result["tet_meshes"] = scene_tet.receipt(meshes)
+    return result

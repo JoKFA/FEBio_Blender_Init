@@ -26,11 +26,11 @@ def _encodable(value):
 
 
 def error_exit(error: RevisionError) -> int:
-    """Print the error object on stderr; 2 for a usage error, 1 for any other. No details value can make this
-    raise: a value that canonical JSON cannot hold is printed as text."""
+    """Print the error object on stderr; 2 for a usage error or a cancel (Ctrl+C), 1 for any other. No details value
+    can make this raise: a value that canonical JSON cannot hold is printed as text."""
     details = {key: _encodable(value) for key, value in error.details.items()}
     write_json(sys.stderr, details)
-    return 2 if details["code"] == "usage" else 1
+    return 2 if details["code"] in ("usage", "cancelled") else 1
 
 
 class JsonArgumentParser(argparse.ArgumentParser):

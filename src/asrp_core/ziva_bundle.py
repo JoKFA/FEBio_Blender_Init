@@ -339,7 +339,11 @@ def _materials(capture, scene, kinds, owners):
                                              ("model_compression_resistance", "compressionResistance", _scalar, None))))
         if body in body_tets:
             tet = capture.fields(body_tets[body])
-            obj["fields"].update(tet.optional((("tet_size_mm", "tetSz", _positive, lambda v: v * MM),)))
+            obj["fields"].update(tet.optional((("tet_size_mm", "tetSize", _positive, lambda v: v * MM),)))
+            # The tissue's mesh is generated at publish (ADR-64): welded unless `scene edit set_tet_mesh` says split.
+            # It stands in for the zTet node, so the source points there (the ADR-65 precedent).
+            obj["fields"]["split_openings"] = parameter(False, source(ATTRS, body_tets[body], "attributes"),
+                                                        handling=("asrp_setting",))
         if obj["role"] in ("skin", "tissue"):
             require(bool(obj["material_ids"]), ATTRS + "#" + pointer(body), "Soft body has no material")
         if reason := v2.blocking_reason("material_ids", obj["material_ids"]):

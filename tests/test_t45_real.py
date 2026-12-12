@@ -119,3 +119,30 @@ def test_the_23_empty_weight_tables_all_weigh_every_source_vertex(real):
     for name in empty:
         got = sw[m["source_to_id"][f"attachment/{name}"]]
         assert (got["status"], got["positive_count"]) == ("empty_sparse", source_vertices(raw, name)), name
+
+
+def test_the_default_import_publishes_the_welded_meshes_the_lab_reference_expects_for_all_41_tissues(real):
+    """T-57 S3: the one real import above generated every tissue. Its documents carry the digests S1 measured on the same
+    surfaces (fixtures/t57/lab_reference_digests.json: content, ownership and tips) and record the setting that made them.
+    No second real import: this test reads the store the fixture made."""
+    import t57_support as s57
+
+    from asrp_core import tetmesh
+
+    bundle, store, revision, raw = real
+    table = {g: row for g, row in s57.lab_table().items() if g != "_source"}
+    assert len(table) == COUNTS["tissue"] == 41
+    m = t.manifest(store, revision)
+    objects, surfaces = {o["id"]: o for o in m["objects"]}, {x["id"]: x for x in m["surfaces"]}
+    meshed = [o for o in m["objects"] if o["preferred_tet"] is not None]
+    assert len(meshed) == 41 and {o["role"] for o in meshed} == {"tissue"}, "every tissue has a mesh and nothing else does"
+    for geo, row in table.items():
+        obj = objects[m["source_to_id"][f"object/{geo}"]]
+        assert surfaces[obj["surface_id"]]["reference_sha256"] == row["surface_reference_sha256"], geo
+        assert obj["fields"]["split_openings"]["value"] is False and obj["fields"]["split_openings"]["handling"] == ["asrp_setting"]
+        assert obj["fields"]["tet_size_mm"]["value"] == pytest.approx(row["cell_mm"], rel=1e-12), geo
+        doc = tetmesh.loads_generated((store / "blobs" / obj["preferred_tet"]["blob"]["sha256"]).read_bytes())
+        got, want = s57.array_digests(doc), row["welded"]
+        assert {k: got[k] for k in ("content_sha256", "ownership_sha256", "tip_sha256", "tets", "nodes", "tip_tets")} == {
+            k: want[k] for k in ("content_sha256", "ownership_sha256", "tip_sha256", "tets", "nodes", "tip_tets")}, geo
+        assert doc.meta["params"]["fine_halvings"] == want["fine_halvings"] and doc.meta["params"]["split_openings"] is False

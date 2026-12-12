@@ -77,6 +77,12 @@ v2 `set_material` 的 `id` 取组织对象 UUID。组织须引用一个独享的
 {"format":"asrp-scene-patch/1","ops":[{"op":"set_material","id":"<tissue-object-uuid>","field":"E_mpa","value":0.018},{"op":"set_mass_damping","value":0.5}]}
 ~~~
 
+`[地基]` [T-57](../tasks/T-57.md) 起，`set_tet_mesh` 的 `id` 取组织对象 UUID，`split_openings` 取 `true` 或 `false`（只收 JSON 布尔）：按该组织的 `tet_size_mm` 和新开关重新生成网格（或取库内缓存），连同开关一起发布子版本，开关的处理加 `asrp_setting`。开关改了就是换网格，要重新建造、新开会话（[ADR-64](../decisions/ADR-64.md) 第 3 条）。关、开、再关得到与原来同一份网格。开关已是要设的值时与相同数值的编辑一样：不重新生成，对象不变，照常记新事件。补丁里有 `set_tet_mesh` 时回执多一项 `tet_meshes`（条目同 2.8 的导入回执，只列这次换上的网格）。生成期间有进度（格式同 2.8，`n` 是这次要换的网格块数），Ctrl+C 取消退出 `2`、不发布。新拒绝（`invalid`）：对象不存在、不是组织、没有 `tet_size_mm` 或没有表面（位置 `patch.ops[<i>].id`）；值不是布尔（`patch.ops[<i>].split_openings`）；网格没过检查（`patch.ops[<i>].id`，`actual` 带 `object_id`、`check`、`details`）。每次编辑都做 2.8 的组织网格创建期核对。
+
+~~~json
+{"format":"asrp-scene-patch/1","ops":[{"op":"set_tet_mesh","id":"<tissue-object-uuid>","split_openings":true}]}
+~~~
+
 ### 2.4 建造、普通运行与直调 FEBio
 
 ```text
@@ -188,7 +194,44 @@ asrp scene inspect R --store STORE [--expect-store-id U] [--edge ID --bundle DIR
 
 `BUNDLE` 是含 `seal.json` 的静态导出目录。导入返回 `revision`、`store_id`、`event_id`、`warnings`，历史事件的 `source_hint` 记下来源目录的绝对路径。每次导入分配新 ID，可共享字节相同的 blob。
 
-**导入时生成组织网格 `[地基]`**：现在 `import-bundle` 不写 `preferred_tet`，导入的组织只能在建造配置里选规则格子。[T-57](../tasks/T-57.md) 起，导入给每块软组织生成一次按表面判材料的格子写进 `preferred_tet`，在库内按输入摘要缓存，再导入同一表面不再生成。分不分开开口是按组织的开关，默认焊接；用 `scene edit` 改开关会发布新场景版本，并重新生成那块组织的网格（[ADR-64](../decisions/ADR-64.md)）。新选项、进度输出、取消和拒绝在 T-57 开工时补进本节。
+**导入时生成组织网格 `[地基]`**：[T-57](../tasks/T-57.md) 起，`import-bundle` 给每块软组织（`role: tissue`）生成一份格子网格，写进对象的 `preferred_tet`，格式 `asrp-tetmesh/2`（[ADR-64](../decisions/ADR-64.md)）。格边取该组织的 `tet_size_mm`（Ziva `tetSize` × `0.962`）；每块组织写上开关 `split_openings`，导入时为 `false`（焊接），处理标 `asrp_setting`。网格按“源表面摘要、生成器版本、格边、开关”在库内缓存（`cache/tetmesh/<key_sha256>.json`，只在发布时写，从不删）；再导入同一表面直接取缓存，不再生成。缓存条目读不出或形状不对时重新生成并重写；条目指向的网格 blob 不见了就重新生成，摘要与条目相符才补回。
+
+生成在占写锁之前、按清单里组织的顺序逐块完成。stderr 每块组织每一步一行进度，每块以 `done, <单元数> tets` 结束，取自缓存的只有这一行并带 ` (cache)`；成功时 stderr 没有别的内容。默认焊接时整脸约 140 s，全部打开开关约 180 s，最大一块组织约 20 s、峰值内存约 1.4 GB（16 核开发机，T-57 实测）。Ctrl+C 取消：退出 `2`，错误码 `cancelled`，库里什么也不写（新路径不建库），已生成的不进缓存；进入发布后 Ctrl+C 推迟到发布结束。
+
+T-49 样例捕获（两块组织）的真实输出，先导入新库，再把同一捕获导入同一库（摘要截短）：
+
+```text
+$ asrp import-bundle <capture> --store <store>
+progress   tet mesh 1/2 object/zGeoFold: fine layer 24
+progress   tet mesh 1/2 object/zGeoFold: winding numbers
+progress   tet mesh 1/2 object/zGeoFold: elements
+progress   tet mesh 1/2 object/zGeoFold: tips
+progress   tet mesh 1/2 object/zGeoFold: ownership
+progress   tet mesh 1/2 object/zGeoFold: split neighbours
+progress   tet mesh 1/2 object/zGeoFold: checks
+progress   tet mesh 1/2 object/zGeoFold: done, 137 tets
+progress   tet mesh 2/2 object/zGeoMouth: fine layer 24
+...
+progress   tet mesh 2/2 object/zGeoMouth: done, 127 tets
+{"event_id":"d60e29ce-…","revision":"955ca5a7…","store_id":"64344d7a-…","tet_meshes":[{"content_sha256":"38795072…","from_cache":false,"object_id":"a733d30a-…","source":"object/zGeoFold","split_openings":false,"tets":137},{"content_sha256":"25facd19…","from_cache":false,"object_id":"2996b952-…","source":"object/zGeoMouth","split_openings":false,"tets":127}],"warnings":[]}
+$ asrp import-bundle <capture> --store <store>
+progress   tet mesh 1/2 object/zGeoFold: done, 137 tets (cache)
+progress   tet mesh 2/2 object/zGeoMouth: done, 127 tets (cache)
+{"event_id":"37209f36-…","revision":"d9d0ee17…","store_id":"64344d7a-…","tet_meshes":[{"content_sha256":"38795072…","from_cache":true,…},{"content_sha256":"25facd19…","from_cache":true,…}],"warnings":[]}
+```
+
+回执多一项 `tet_meshes`：每块组织一条 `{object_id, source, content_sha256, tets, split_openings, from_cache}`（`source` 是来源键），没有组织时为 `[]`。发布后写缓存失败不撤销发布：照常返回版本身份，`warnings` 多一条以 `tet mesh cache not written` 开头的说明，下次导入补上。`scene inspect` 摘要里每个组织对象多一项 `tet_mesh: {split_openings, cell_mm}`（对象没有该字段时为 `null`），其他对象没有这一项。
+
+新拒绝（都不发布版本、不写库）：
+- `missing`：一块或多块组织没有 `tetSize`；一个错误列出全部，`actual` 为 `[{source, mesh}]`（来源键和网格名），这时一块也不生成。没有 body 的几何体导入为 `reference_only`，不需要 `tetSize`。
+- `invalid`：网格没过生成器的检查或被生成器拒绝，`actual` 为 `{source, mesh, check, details}`：`check` 是生成器的检查名（如 `positive_volume`、`min_dihedral`、`material_volume`、`size_limit`），`details` 是它的数值（块数、材料体积、被分开的表面邻点、最小体积、最小二面角等）。
+- `digest_mismatch`：缓存条目能读，但它指向的 blob 字节与名字不符，或文档的 `key_sha256` 与条目的键不符；坏 blob 不被覆盖，位置给出要修的文件。
+- `cancelled`（退出 `2`）：生成期间 Ctrl+C。
+- `store_busy`：生成完后发布时库被占用，本次生成作废。
+
+导入时的对象 ID 还没有发布，所以拒绝以来源键和网格名为准。
+
+**组织网格的创建期核对 `[地基]`**：生成新版本（导入、每次 `scene edit`，包括只改名）时，带 `split_openings` 的组织的 `preferred_tet` 必须是 `asrp-tetmesh/2`，且文档的 `source.surface_reference_sha256`、`params.cell_mm`、`params.split_openings` 与该版的表面摘要、`tet_size_mm`、`split_openings` 相同，否则 `invalid`，位置 `scene.json#/objects/<i>/preferred_tet`。`preferred_tet` 是 `asrp-tetmesh/2` 而对象缺 `split_openings` 或 `tet_size_mm` 时，位置指向缺的那个字段；非组织对象带 `split_openings` 时指向 `scene.json#/objects/<i>/fields/split_openings`。读已发布的版本不做这项核对（见下文完整性一段），建造另行核对它用的网格。
 
 v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)），列出物体、表面、材料（`id` 与 `model`）、粘连、纤维、驱动、坐标约定与计数。客户端按 ID 关联各表，物体的 `material_ids` 在 `materials` 里查模型名。每个驱动带 `channel`，即运动文件里这个驱动用的键；运动按它对到驱动 ID，`rename` 不改它（[ADR-63](../decisions/ADR-63.md)）。摘要校验清单与全部 blob 的 SHA-256，输出只含引用与计数。查边只接受静态导入来源，同时提供 `--edge` 和 `--bundle`。封存回归场景的原始 v1 路径不受支持，报 `unsupported_format`。目录可以搬移，内容须匹配该版的来源摘要。查边返回原始属性、连接、原始权重、采用权重及参与行。
 
@@ -210,7 +253,7 @@ v2 摘要返回 `asrp-scene-view/2`（[例子](examples/t45/scene-view-2.json)�
 v2 已知限制（调用方可见）：
 
 - **重导入换身份**：同一导出包再导入一次得到新 ID 和新 `R`，绑在旧版本上的结果和 `.blend` 引用不跟过去。想保留身份就在原版本上 `scene edit`，不要重导。重导还会多记一条历史事件，并从来源补回库里被删掉的同摘要 blob。
-- **v2 编辑范围**：可改名、编辑独享 neo-Hookean 材料的数值，以及场景已声明的质量阻尼。`[地基]` [T-50](../tasks/T-50.md) 起还可在 `neo-Hookean` 与 `StVK` 之间切换组织本构（[ADR-65](../decisions/ADR-65.md)）。
+- **v2 编辑范围**：可改名、编辑独享 neo-Hookean 材料的数值，以及场景已声明的质量阻尼。`[地基]` [T-50](../tasks/T-50.md) 起还可在 `neo-Hookean` 与 `StVK` 之间切换组织本构（[ADR-65](../decisions/ADR-65.md)）。`[地基]` [T-57](../tasks/T-57.md) 起还可用 `set_tet_mesh` 切换组织网格的开口开关（2.3）。
 - **运行范围**：按具名建造配置支持的场景和绑定运行。普通运行和显式会话用同一建造配置入口。
 - **Blender**：地基内部加载只读结果清单，见 [宿主约定](../06-ui.md)。
 - **写锁只管场景发布**：场景导入与编辑占用库写锁，会话写锁独立。
@@ -592,12 +635,13 @@ state_id = sha256(canonical({
 - 中断的导入、编辑或回放导出只留在临时目录，绝不在正式路径留下半个版本、半个 blob 或半份导出目录。
 - 场景库中已发布的 `store.json`、`blobs/`、`scenes/<R>/` 与 `history/` 永不覆写，也不随关闭文件、另存为或后续编辑自动删除。
 - 每次读取版本、视图、结果清单或导出回放都会按字节核对每个引用文件的长度与 SHA-256，单字节损坏即拒绝，绝不静默改用其他文件。
+- `import-bundle` 和 `scene edit` 的组织网格在占写锁之前生成完：生成失败、被拒绝或取消时库的字节不变，新路径不建库。网格缓存只在发布时写，写失败不撤销已发布的版本；缓存条目坏了就重新生成，指向坏 blob 的条目报 `digest_mismatch`，坏 blob 不被覆盖。
 - `scene edit` 在整批补丁全部合法前不落盘任何文件；任一操作非法都会整批拒绝，不产历史事件也不改宿主引用。
 - 同一规范化清单始终得到同一版本哈希并共享已有 blob，历史事件各自独立保存；修改清单内的显示名会得到新版本，通道键保持。
 - 请求不可用的结果层直接以 `layer_unavailable` 拒绝，绝不用 `physics` 冒充缺失的 `final`。
 - 宿主附着缓存前必须同时核对库与版本身份、逐点原始行号（`asrp_source_row`）、静止坐标与面连接，任一检查失败整体回滚并保持原画面不变。
 - `.blend` 只存绑定 Scene 的相对路径引用和文档/绑定标识，不存权威场景、数组或本机绝对路径；保存时缓存默认禁用，重开重新核验后才恢复。
-- 所有 JSON 命令失败时 stdout 为空、stderr 只输出一条结构化错误对象且无未捕获回溯；`export-playback` 与 `export-state` 拒绝时不遗留本次新建的目录。
+- 所有 JSON 命令失败时 stdout 为空、stderr 最后一行是一条结构化错误对象且无未捕获回溯（生成组织网格的 `import-bundle` 和 `scene edit` 在它之前只会有 `progress   ` 开头的进度行）；`export-playback` 与 `export-state` 拒绝时不遗留本次新建的目录。
 - 每个会话同一时刻只有一个写入者（`advance` 或 `clear-archive`）；另一个写入者立刻收到 `session_busy`，只读核验与导出不被写锁阻塞。进程退出或被强杀时操作系统释放锁，残留的 `.writer.lock` 不会卡住后续写入。
 - 会话创建时锁定的求解设置、输出计划、提交规则和建造身份被封存：创建之后手工改过其中任何一项，`advance` 与 `clear-archive` 都在动手前拒绝（`digest_mismatch`），不会用另一套设置算出一个仍记着原设置的状态；`advance` 对 `SESSION` 路径的 ASCII 与 100 个字符限制和 `create` 一致。
 - 父状态的目录、历史样本、结果数组与续算缓存永不被子段改写。续算总是在全新的私有尝试目录里用父缓存的已校验副本和相对文件名运行；把整个会话目录搬到另一条 ASCII 路径后仍可继续续算。

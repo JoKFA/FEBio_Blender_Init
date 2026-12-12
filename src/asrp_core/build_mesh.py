@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from asrp_core import legacy_v1, tetmesh
+from asrp_core import embed, legacy_v1, scene_view, tetmesh
 from asrp_core import revision_store as store
 from asrp_core import scene_v2 as v2
 from asrp_core.asset.coords import triangulate
@@ -16,6 +16,8 @@ from asrp_core.revision_store import RevisionError
 FORMAT = "asrp-build-profile/1"
 LEGACY = "legacy-v1"
 PROFILE_AT = "profile.json#"
+OWNERSHIP_TOL_MM = 1e-9  # the generator's own bound on how far the stored weights may put a rest row (tetgen.WEIGHT_TOL)
+TET_FACES = ((1, 2, 3), (0, 3, 2), (0, 1, 3), (0, 2, 1))  # the four faces of a tet, by corner
 
 
 def profile(argument, objects):
@@ -102,11 +104,58 @@ def _archive_mesh(data, member, at, actual):
         raise RevisionError("invalid", str(exc), at + "/tets", actual=actual) from exc
 
 
+def _generated(preferred, data, obj, rest, at, actual):
+    """The `asrp-tetmesh/2` document a build reads (ADR-64): its digests, ranges and tips (`loads_generated`), then the
+    record against this object. The side of every row was proven by the generator; nothing here searches by coordinates.
+    A document that is not this revision's surface rows, cell or switch is `digest_mismatch` at `preferred_tet`."""
+    try:
+        doc = tetmesh.loads_generated(data)
+    except tetmesh.GeneratedMeshError as exc:
+        raise RevisionError(exc.code, f"Invalid generated tet mesh: {exc}", at + "/blob",
+                            actual={**actual, "check": exc.check, "pointer": exc.at}) from exc
+    if doc.meta["content_sha256"] != preferred["content_sha256"]:
+        raise RevisionError("digest_mismatch", "Preferred tet content digest differs", at + "/content_sha256",
+                            preferred["content_sha256"], {**actual, "sha256": doc.meta["content_sha256"]})
+    vertices, faces, fields = rest["vertices_mm"], rest["faces"], obj["fields"]
+    made = doc.meta["source"], doc.meta["params"]
+    wanted = dict(surface_reference_sha256=scene_view.reference_sha256(vertices, faces), vertex_count=len(vertices),
+                  face_count=len(faces))
+    switch = fields.get("split_openings", {}).get("value")
+    if (made[0] != wanted or made[1]["cell_mm"] != fields.get("tet_size_mm", {}).get("value")
+            or made[1]["split_openings"] is not switch):
+        raise RevisionError("digest_mismatch", "The tet mesh was generated from another surface, row order, cell or switch",
+                            at, made[0]["surface_reference_sha256"], {**actual, "sha256": wanted["surface_reference_sha256"]})
+    corners = doc.nodes[doc.tets[doc.own_tet]]
+    gap = np.linalg.norm(np.einsum("vj,vjk->vk", doc.own_bary, corners) - np.asarray(vertices, dtype=float), axis=1)
+    worst = int(np.argmax(gap))
+    v2.require(gap[worst] <= OWNERSHIP_TOL_MM, at, "The stored ownership does not reproduce the rest surface",
+               actual={**actual, "row": worst})
+    return doc
+
+
+def owned_embedding(doc, vertices) -> embed.Embedding:
+    """The display embedding from the stored ownership: each row's owner tet and weights as the document gives them.
+    `distance_mm` is the row's distance to its own tet (0 when no weight is negative)."""
+    nodes = doc.tets[doc.own_tet]
+    distance = np.zeros(len(doc.own_tet))
+    points = np.asarray(vertices, dtype=float)
+    for row in np.flatnonzero(doc.own_bary.min(axis=1) < 0):
+        corners = doc.nodes[nodes[row]]
+        distance[row] = tetmesh.distance_to_triangles(points[row][None], corners[list(TET_FACES)])[0]
+    return embed.Embedding(doc.own_tet.copy(), nodes, doc.own_bary.copy(), distance)
+
+
 def select(rule, profile_path, scene, obj, surface, rest, blobs, at):
+    """The tissue's mesh for this build: (mesh, record details, separation, the generated document or None)."""
     vertices = rest["vertices_mm"]
     triangles = triangulate(rest["faces"])
     actual = {"object_id": obj["id"], "profile": rule}
     source, source_sha, selected_sha = rule["source"], None, None
+    preferred = obj["preferred_tet"] if source == "scene_preferred" else None
+    if preferred is not None and preferred["blob"]["format"] == v2.TET_GENERATED:
+        source_sha = preferred["blob"]["sha256"]
+        doc = _generated(preferred, blobs[source_sha], obj, rest, at, actual)
+        return _select_generated(rule, doc, source_sha, actual, at)
     if source == "lattice":
         cell, shift = rule["cell_mm"], rule["shift_mm"]
         mesh = tetmesh.lattice_tetrahedralize(vertices, triangles, cell, shift)
@@ -161,4 +210,26 @@ def select(rule, profile_path, scene, obj, surface, rest, blobs, at):
                    archived_content_sha256=meta.get("content_sha256"), content_sha256=digest,
                    generator=meta.get("generator", params.get("tool", "asrp-lattice/1" if settings else "archived")),
                    lattice=settings, metadata=meta, quality=asdict(checked))
-    return mesh, details, "required" if seam else "not_applicable"
+    return mesh, details, "required" if seam else "not_applicable", None
+
+
+def _select_generated(rule, doc, source_sha, actual, at):
+    """A generated mesh passed its generator's checks when it was made (ADR-64). Its boundary may be non-manifold where
+    welded rows touch, so `tetmesh.check` and the lip-seam checks do not apply; the floors still do. `seam: required`
+    takes only a mesh whose switch is on and where some opening really was split."""
+    mesh = tetmesh.TetMesh(doc.nodes, doc.tets)
+    validate_mesh(mesh, at, actual)
+    quality = tetmesh.quality(mesh)
+    v2.require(quality.min_dihedral_deg > tetmesh.MIN_DIHEDRAL_DEG and quality.min_tet_volume_mm3 > tetmesh.MIN_TET_VOLUME_MM3,
+               at + "/quality", f"Generated mesh below the quality floors: {quality}", actual=actual)
+    seam = rule["seam"] == "required"
+    if seam:
+        split = doc.meta["params"]["split_openings"] is True and any(
+            o["pairs"] > o["welded_pairs"] for o in doc.meta["openings"])
+        v2.require(split, at + "/separation", "The generated mesh has no split opening", actual=actual)
+    meta = doc.meta
+    details = dict(object_id=actual["object_id"], kind=tetmesh.KIND_GENERATED, source=rule["source"],
+                   source_sha256=source_sha, archived_content_sha256=meta["content_sha256"],
+                   content_sha256=tetmesh.content_sha256(mesh.nodes, mesh.tets), generator=meta["generator"],
+                   lattice=None, metadata=meta, quality=meta["checks"])
+    return mesh, details, "required" if seam else "not_applicable", doc

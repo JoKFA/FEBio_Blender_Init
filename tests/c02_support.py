@@ -192,7 +192,7 @@ def ok(proc: subprocess.CompletedProcess) -> dict:
 
 def imported(proc: subprocess.CompletedProcess) -> dict:
     out = ok(proc)
-    assert set(out) == {"store_id", "revision", "event_id", "warnings"}, out
+    assert set(out) - {"tet_meshes"} == {"store_id", "revision", "event_id", "warnings"}, out  # T-57: tet_meshes
     assert is_uuid4(out["store_id"]) and is_uuid4(out["event_id"]), out
     assert HEX64.fullmatch(out["revision"]), out
     assert isinstance(out["warnings"], list) and all(isinstance(w, str) for w in out["warnings"]), out
@@ -205,10 +205,12 @@ def error(proc: subprocess.CompletedProcess, exit_code: int = 1) -> dict:
     assert proc.returncode == exit_code, f"exit {proc.returncode}, wanted {exit_code}\nstdout: {proc.stdout}\nstderr: {proc.stderr}"
     assert proc.stdout == "", f"a failed command printed on stdout: {proc.stdout!r}"
     assert proc.stderr.endswith("\n"), f"stderr is not one JSON object and a LF: {proc.stderr!r}"
+    *progress, last = proc.stderr.splitlines()  # T-57: generation progress lines come first, the error is the last line
+    assert all(line.startswith("progress   ") for line in progress), f"unexpected stderr lines: {progress}"
     try:
-        err = json.loads(proc.stderr)
+        err = json.loads(last)
     except json.JSONDecodeError as e:
-        raise AssertionError(f"stderr is not one JSON object ({e}): {proc.stderr!r}") from None
+        raise AssertionError(f"the last stderr line is not one JSON object ({e}): {proc.stderr!r}") from None
     assert isinstance(err, dict) and set(err) == ERROR_KEYS, err
     return err
 

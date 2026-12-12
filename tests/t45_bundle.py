@@ -62,6 +62,42 @@ def origin_digest(root: Path) -> str:
     return c.sha("".join(f"{p}\t{files[p]['sha256']}\n" for p in sorted(files)).encode("utf-8"))
 
 
+def closed_box(z=0.0, size=8.0, n=2):
+    """A closed solid for a soft tissue: a box of `size` scene units cut into n x n quads per face (two outward
+    triangles each), turned slightly so no grid plane of the mesh generator lies in a face. (rows, faces)."""
+    import math
+    rows, index = [], {}
+
+    def row(p):
+        key = tuple(round(c, 9) for c in p)
+        if key not in index:
+            index[key] = len(rows)
+            rows.append(p)
+        return index[key]
+
+    ca, sa, cb, sb = math.cos(0.11), math.sin(0.11), math.cos(0.07), math.sin(0.07)
+
+    def at(axis, side, a, b):
+        p = [0.0, 0.0, 0.0]
+        p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3] = size * side, size * a / n, size * b / n
+        return row(p)
+
+    faces = []
+    for axis in range(3):
+        for side in (0, 1):
+            for i in range(n):
+                for j in range(n):
+                    q = [at(axis, side, i, j), at(axis, side, i + 1, j), at(axis, side, i + 1, j + 1), at(axis, side, i, j + 1)]
+                    q = q[::-1] if side == 0 else q
+                    faces += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+    turned = []
+    for x, y, w in rows:  # Rz(0.11) then Ry(0.07), then a fixed offset
+        x, y = ca * x - sa * y, sa * x + ca * y
+        x, w = cb * x + sb * w, -sb * x + cb * w
+        turned.append((x + 0.31, y + 0.17, w + 0.23 + z))
+    return turned, faces
+
+
 def adopt(table, vertices: int) -> dict:
     """What is adopted from one raw weight table (None = no slot 0), for a source with `vertices` rows.
 
@@ -110,12 +146,14 @@ class Bundle:
         self.maps[src]["connections"]["out"].append(plug)
         self.maps[dst]["connections"]["in"].append(plug)
 
-    def geo(self, name, mode, body, z=0, mat=None, like=None):
+    def geo(self, name, mode, body, z=0, mat=None, like=None, tet=4.2, shape=None):
         """A geo, its OBJ and (when `body` is a node name) its body; soft bodies also get a tet (tissue) and a material.
-        `like` copies another geo's rows and faces (a second geo of identical shape under another name)."""
+        `like` copies another geo's rows and faces (a second geo of identical shape under another name). A tissue is a
+        closed box (`closed_box`) unless `shape` = (rows, faces) is given; its `tetSize` is `tet` (None leaves it out)."""
         n = self.verts
         rows = [(0, 0, z), (1, 0, z), (0, 1, z)] + [(i, i % 7, z) for i in range(3, n)]
-        self.shapes[name] = self.shapes[like] if like else (rows, [[i, i + 1, i + 2] for i in range(n - 2)])
+        flat = (rows, [[i, i + 1, i + 2] for i in range(n - 2)])
+        self.shapes[name] = self.shapes[like] if like else shape or (closed_box(z) if mode == "tissue" else flat)
         rows, faces = self.shapes[name]
         self.node(name, "zGeo", {"mode__label": mode})
         self.geos[name] = dict(file=f"{name}.obj", body=body, body_type=MODES[mode] if body else None, scene_mesh=None,
@@ -131,7 +169,7 @@ class Bundle:
         self.mat_of[body] = mat
         self.node(mat, "zMaterial", dict(MATERIAL))
         if mode == "tissue":
-            self.node(f"zTet_{body}", "zTet", {"tetSz": 2.0})
+            self.node(f"zTet_{body}", "zTet", {} if tet is None else {"tetSize": tet})
             self.wire(body, f"zTet_{body}", "iGeo")
             self.wire(f"zTet_{body}", mat, "iGeo")
         else:

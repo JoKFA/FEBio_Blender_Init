@@ -11,6 +11,7 @@ FORMAT = "asrp-scene/2"
 REST = "asrp-rest-mesh/1"
 WEIGHTS = "asrp-weights/1"
 TET = "asrp-tetmesh/1"
+TET_GENERATED = "asrp-tetmesh/2"  # a tissue mesh generated when the revision was published (ADR-64)
 SKIN = "asrp-skin/1"
 # what a display binding's `final` is laid on: the surface's `physics` layer, or its rest shape
 BASES = ("physics", "rest")
@@ -227,7 +228,7 @@ ROW_SCHEMAS = dict(
     drivers=_row("id display_name hinge blend", channel=valid_channel, absent_means_rest=PARAM),
 )
 FIELD_NAMES = {
-    "objects": "enabled model_compression_resistance collisions tet_size_mm motion mass_t",
+    "objects": "enabled model_compression_resistance collisions tet_size_mm split_openings motion mass_t",
     "materials": "model E_mpa nu density_t_per_mm3 volume_conservation",
     "attachments": "kind mode correspondence maintain_offset K_n_per_mm3 stiffness_n_per_mm damping envelope",
     "solver": "analysis fps damping gravity_mm_per_s2",
@@ -253,7 +254,7 @@ def _vec3(value):
 
 
 VALUE_CHECKS = {
-    "enabled": _bool, "collisions": _bool, "maintain_offset": _bool, "tet_size_mm": _positive,
+    "enabled": _bool, "collisions": _bool, "maintain_offset": _bool, "tet_size_mm": _positive, "split_openings": _bool,
     "model_compression_resistance": _nonnegative, "motion": _one_of("fixed", "prescribed"), "mass_t": _positive,
     "model": _one_of(*MATERIAL_PARAMS, "StVK", "BaraffWitkinZiva"), "E_mpa": _positive,
     "nu": lambda v: number(v) and 0 <= v < 0.5, "density_t_per_mm3": _positive, "volume_conservation": _nonnegative,
@@ -291,10 +292,11 @@ def descriptors(manifest):
         yield row["blob"]
 
 
-def _blob(value, fmt, at):
+def _blob(value, fmt, at, *others):
     _shape(value, BLOB, at)
-    if value["format"] != fmt:
-        raise RevisionError("unsupported_format", "Unexpected blob format", at + "/format", fmt, value["format"])
+    if value["format"] != fmt and value["format"] not in others:
+        raise RevisionError("unsupported_format", "Unexpected blob format", at + "/format",
+                            [fmt, *others] if others else fmt, value["format"])
 
 
 def _link(value, rows, at, *, nullable=False):
@@ -409,7 +411,9 @@ def validate(manifest, *, admit=True):
         tet = row["preferred_tet"]
         if tet is not None:
             _shape(tet, dict(blob=BLOB, content_sha256=digest), path + "/preferred_tet")
-            _blob(tet["blob"], TET, path + "/preferred_tet/blob")
+            _blob(tet["blob"], TET, path + "/preferred_tet/blob", TET_GENERATED)
+        if admit:
+            _tet_fields(row, path)
     for i, row in enumerate(manifest["surfaces"]):
         path = at + pointer("surfaces", i)
         owner = _link(row["object_id"], objects, path + "/object_id")
@@ -481,6 +485,17 @@ def validate(manifest, *, admit=True):
         _shape(binding["rest_positions_mm"]["value"], [_vec3], path + "/rest_positions_mm/value")
 
 
+def _tet_fields(row, path):
+    """Creation rules of a generated tissue mesh that the manifest alone can check (P1-13). Whether the document agrees
+    with the object needs the blob: scene_tet.check_creation does that, on import and on every edit."""
+    fields, tet = row["fields"], row["preferred_tet"]
+    if "split_openings" in fields:
+        require(row["role"] == "tissue", path + "/fields/split_openings", "Only a tissue takes split_openings")
+    if tet is not None and tet["blob"]["format"] == TET_GENERATED:
+        for key in ("split_openings", "tet_size_mm"):
+            require(key in fields, path + pointer("fields", key), f"A generated tet mesh needs the object's {key}")
+
+
 def verified_blobs(root, manifest):
     validate(manifest, admit=False)
     return _verified_blobs(root, descriptors(manifest))
@@ -520,6 +535,16 @@ def read_weights(data, surface, at):
     return payload["weights"], payload["legacy_order"]
 
 
+def _object_view(row):
+    """An object row of the summary; a tissue also shows its mesh switch and cell size (null when absent)."""
+    out = project(row, OBJECT_KEYS)
+    if row["role"] == "tissue":
+        fields = row["fields"]
+        out["tet_mesh"] = {key: fields[name]["value"] if name in fields else None
+                           for key, name in (("split_openings", "split_openings"), ("cell_mm", "tet_size_mm"))}
+    return out
+
+
 def view(manifest, store_id, revision):
     edges = [dict(project(row, EDGE_KEYS), **{key: {k: v for k, v in row[key].items() if k != "source"}
                                             for key in MAP_KEYS}) for row in manifest["attachments"]]
@@ -528,7 +553,7 @@ def view(manifest, store_id, revision):
                 coordinates=project(manifest["coordinates"], " ".join(COORDINATES)),
                 counts=dict(counts, attachments=len(edges), gradient_attachments=sum(e["gradient"] for e in edges),
                             fibers=len(manifest["fibers"])),
-                objects=[project(row, OBJECT_KEYS) for row in manifest["objects"]],
+                objects=[_object_view(row) for row in manifest["objects"]],
                 materials=[dict(id=row["id"], model=row["fields"]["model"]["value"]) for row in manifest["materials"]],
                 surfaces=[project(row, SURFACE_KEYS) for row in manifest["surfaces"]], attachments=edges,
                 fibers=manifest["fibers"], drivers=[project(row, "id display_name channel") for row in manifest["drivers"]],

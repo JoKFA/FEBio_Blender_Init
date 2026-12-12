@@ -29,6 +29,8 @@ AT = NAME + "#"
 DOFS = ("x", "y", "z", "Ru", "Rv", "Rw")
 MATERIAL = ("density_t_per_mm3", "E_mpa", "nu")
 PHYSICAL = ("fps", "gravity_mm_per_s2", "damping")
+EMBEDDING = "asrp-tet-embedding/1"  # display rows found in the tets by coordinates (asrp-tetmesh/1 meshes)
+SCENE_OWNERSHIP = "scene_ownership"  # display rows read from a generated mesh's stored ownership (ADR-64)
 
 
 def unsupported(at, message, actual=None):
@@ -228,7 +230,9 @@ def _bindings(manifest, blobs, embeddings):
     return out
 
 
-def _seal_surfaces(root, manifest, payloads, blobs, embeddings):
+def _seal_surfaces(root, manifest, payloads, blobs, embeddings, owned=None):
+    """`owned` maps a surface ID to the `ownership_sha256` of the generated document its embedding was read from."""
+    owned = owned or {}
     out = []
     bindings = _bindings(manifest, blobs, embeddings)
     for row in manifest["surfaces"]:
@@ -240,10 +244,12 @@ def _seal_surfaces(root, manifest, payloads, blobs, embeddings):
                     vertex_count=row["vertex_count"], face_count=row["face_count"], rest=rest,
                     order_scope="archived_reference", embedding=None, display_binding=None)
         if (e := embeddings.get(row["id"])) is not None:
-            info["embedding"] = dict(algorithm="asrp-tet-embedding/1",
+            info["embedding"] = dict(algorithm=EMBEDDING,
                                      **{key: array_file(payloads, f"{base}/{key}.npy", dtype, getattr(e, key))
                                         for key, dtype in (("tet", "<i8"), ("nodes", "<i8"), ("bary", "<f8"),
                                                            ("distance_mm", "<f8"))})
+            if row["id"] in owned:
+                info["embedding"].update(algorithm=SCENE_OWNERSHIP, ownership_sha256=owned[row["id"]])
         if row["id"] in bindings:
             declared, data = bindings[row["id"]]
             info["display_binding"] = dict(surface_id=row["id"], base=declared,
@@ -286,9 +292,13 @@ def _make(root, revision, store_id, manifest, profile_argument):
     v2.validate(manifest)
     surface = next(row for row in manifest["surfaces"] if row["id"] == tissue["surface_id"])
     rest = v2.read_surface(root, surface, blobs[surface["mesh"]["sha256"]])
-    mesh, detail, seam = build_mesh.select(rule, profile_path, manifest, tissue, surface, rest, blobs, at)
+    mesh, detail, seam, generated = build_mesh.select(rule, profile_path, manifest, tissue, surface, rest, blobs, at)
     display = np.asarray(rest["vertices_mm"], dtype=float)
-    e = embed.embed(mesh, display)
+    if generated is None:
+        e, owned = embed.embed(mesh, display), {}
+    else:  # the stored ownership, never a search by coordinates (ADR-64)
+        e, owned = build_mesh.owned_embedding(generated, display), {surface["id"]: generated.meta["ownership_sha256"]}
+        detail["tip_tets"] = generated.tip_tets.tolist()
     h = float(tetmesh.quality(mesh).median_edge_mm)
     worst = int(np.argmax(e.distance_mm))
     v2.require(e.distance_mm[worst] <= legacy_v1.MAX_DISTANCE_EDGES * h,
@@ -313,7 +323,7 @@ def _make(root, revision, store_id, manifest, profile_argument):
     detail.update(nodes=array_file(payloads, "mesh/nodes.npy", "<f8", mesh.nodes),
                   tets=array_file(payloads, "mesh/tets.npy", "<i8", mesh.tets),
                   median_edge_mm=h, spring_offset_febio=delta)
-    surfaces = _seal_surfaces(root, manifest, payloads, blobs, {surface["id"]: e})
+    surfaces = _seal_surfaces(root, manifest, payloads, blobs, {surface["id"]: e}, owned)
     attachments = _seal_edges(payloads, edges, groups, hard, display, e, numbering, delta)
     profile_ref = member(payloads, "profile.json", build_mesh.FORMAT, profile_bytes)
     effective = dict(implementation=build_mesh.LEGACY, start_id=start_id,
@@ -449,6 +459,13 @@ def _decode(record, payloads, refs):
             raise RevisionError("digest_mismatch", "Tet array digest differs", at + "/content_sha256",
                                 info["content_sha256"], real_digest)
         build_mesh.validate_mesh(mesh, at, dict(object_id=oid))
+        if info["kind"] == tetmesh.KIND_GENERATED:
+            tips = info.get("tip_tets")
+            v2.require(isinstance(tips, list) and all(type(x) is int and 0 <= x < len(mesh.tets) for x in tips)
+                       and all(a < b for a, b in zip(tips, tips[1:])), at + "/tip_tets",
+                       "Expected the mesh's tip tets: strictly increasing tet indices", actual=oid)
+        else:
+            v2.require("tip_tets" not in info, at + "/tip_tets", "Only a generated mesh has tip tets", actual=oid)
         chosen = profile["effective"]["meshes"].get(oid)
         v2.require(isinstance(chosen, dict) and all(chosen[key] == info[key] for key in
                    ("kind", "content_sha256", "lattice")), AT + "/profile/effective")
@@ -492,6 +509,12 @@ def _decode(record, payloads, refs):
             v2.require(np.all((embedding.tet >= 0) & (embedding.tet < len(mesh.tets))) and
                        np.array_equal(mesh.tets[embedding.tet], embedding.nodes) and np.all(embedding.distance_mm >= 0)
                        and np.allclose(embedding.bary.sum(axis=1), 1.0, rtol=0, atol=1e-9), at + "/embedding")
+            if mesh_records[oid]["kind"] == tetmesh.KIND_GENERATED:
+                v2.require(e["algorithm"] == SCENE_OWNERSHIP and e["ownership_sha256"]
+                           == tetmesh.ownership_sha256(embedding.tet, embedding.bary), at + "/embedding",
+                           "A generated mesh's embedding is its stored ownership")
+            else:
+                v2.require(e["algorithm"] == EMBEDDING and "ownership_sha256" not in e, at + "/embedding")
             embeddings.setdefault(oid, {})[identity] = embedding
         if bound := surface["display_binding"]:
             # `physics` under an object without a mesh here is legal: its final is unavailable (object_not_solved)
