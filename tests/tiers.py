@@ -152,6 +152,9 @@ HEAVY = {
     # everyday level (tests/test_t57_document.py).
     "tests/test_t57_synth.py": T57,
     "tests/test_t57_lab.py": T57,
+    # T-57 S5a: acceptance 6 on the real demo bundle through `import-bundle` and `scene edit set_tet_mesh` (41 tissues, both modes,
+    # generated once each here); NOT VERIFIED without the capture. Guards what publishes a mesh, the scene layer and the helpers.
+    "tests/test_t57_real.py": (*T57, *T57_S3, "tests/t57_real_support.py", "tests/t45_bundle.py", "tests/c02_support.py"),
     "tests/test_t57_generator.py": T57,
     # The real lips from the frozen lips-ours v2 store (a legacy-v1 build, about 27 s): these skipped as NOT VERIFIED on
     # machines whose .local/paths.json named no baselines_v2, so they sat in the everyday level unnoticed.
@@ -191,7 +194,7 @@ RESOURCE_HEAVY = (
     "tests/test_tetmesh.py",                 # the saved lip mesh settling in FEBio
     "tests/test_t47_lips_real.py",           # a real lip session chain, its one-go input and a cold start
     "tests/test_t47_baseline_root.py",       # the sealed lips-ours trajectory as one real session root
-    "tests/test_t57_lab.py",                 # the generator on the 41 lab tissues, both modes (S1: about 9 min a mode, sequential)
+    "tests/test_t57_real.py",                # the real import and the all-on edit of the 41 lab tissues (about 8 min)
 )
 
 # Seconds each file took in a release run on the development machine (main c79f99a, 2026-12-08, one process).
@@ -215,7 +218,7 @@ SECONDS = {
     "tests/test_t47_continuation_real.py": 14, "tests/test_t47_session.py": 5, "tests/test_t47_harness_real.py": 4,
     "tests/test_t47_examples.py": 3,
     # T-57 S2, measured 2026-12-11 with the product generator (one process, ASRP_HEAVY=1).
-    "tests/test_t57_lab.py": 330, "tests/test_t57_synth.py": 35, "tests/test_t57_generator.py": 15,
+    "tests/test_t57_lab.py": 2, "tests/test_t57_real.py": 560, "tests/test_t57_synth.py": 35, "tests/test_t57_generator.py": 15,
     "tests/test_t57_import.py": 120, "tests/test_t57_edit.py": 60, "tests/test_t57_build.py": 60,
     # T-57 S4, 2026-12-12 (one process, ASRP_HEAVY=1, with a reference rule; the real policy /2 code is not written yet).
     "tests/test_t57_checks_d_session.py": 14,

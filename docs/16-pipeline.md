@@ -79,9 +79,14 @@ uv run asrp run REVISION SEGMENT --store STORE --expect-store-id UUID --profile 
 
 ```
 progress   creating the session
-progress   solving the root segment in ...\runs\se928f
+progress   solving the root segment in ...\runs\sface8
+progress   solving frame 1 / 46
+（中间每隔几帧一行进度，略）
+progress   solving frame 46 / 46
+progress   checking
+progress   publishing
 progress   exporting the state
-{"export":"...\\runs\\se928f\\export\\results.json","results":"...\\runs\\se928f\\states\\ed1393ec...\\results.json","session_id":"32ac5e79-...","state_id":"ed1393ec...","warnings":["volume_ratio_out_of_range"],...}
+{"export":"...\\runs\\sface8\\export\\results.json","export_sha256":"145ef2bb...","results":"...\\runs\\sface8\\states\\387b87e0...\\results.json","results_sha256":"4ebc71db...","session":"...\\runs\\sface8","session_id":"ced13a6b-...","state_id":"387b87e0...","warnings":["volume_ratio_unmarked_mesh"]}
 ```
 
 要从一个状态接着往下算（多段运动），用显式会话：
@@ -97,7 +102,7 @@ uv run asrp results export-state RESULTS --out OUT
 
 ```
 $ uv run asrp session advance session_01 --parent root --segment motions/segment.json
-{"parent_state_id":null,"results":"states/ab46eff9.../results.json","reused":false,"session_id":"d5b27c9c-...","state_id":"ab46eff9...","warnings":["volume_ratio_out_of_range"]}
+{"parent_state_id":null,"results":"states/2a32bde9.../results.json","results_sha256":"01b092c1...","reused":false,"session_id":"356252a2-...","state_id":"2a32bde9...","warnings":["volume_ratio_unmarked_mesh"]}
 ```
 
 ## 5. ⑤ 导出回放，在 Blender 里播放
